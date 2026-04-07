@@ -1,0 +1,532 @@
+import { Injectable, Logger } from "@nestjs/common";
+import type { OnModuleDestroy, OnModuleInit } from "@nestjs/common";
+import { QueueEvents, Worker } from "bullmq";
+
+import { readFile } from "node:fs/promises";
+
+import {
+  IMPORT_QUEUE_NAME,
+  ImportQueuePayloadSchema,
+  RUN_IMPORT_JOB
+} from "@schedulepro/contracts";
+import { prisma } from "@schedulepro/db";
+
+import { RedisConnection } from "../../integrations/redis/redis.connection";
+import { JobProgressService } from "../../services/job-progress.service";
+
+@Injectable()
+export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(ImportQueueWorker.name);
+  private worker: Worker | null = null;
+  private queueEvents: QueueEvents | null = null;
+
+  constructor(
+    private readonly redisConnection: RedisConnection,
+    private readonly jobProgressService: JobProgressService
+  ) {}
+
+  async onModuleInit() {
+    const connection = this.redisConnection.getClient();
+
+    this.queueEvents = new QueueEvents(IMPORT_QUEUE_NAME, { connection });
+    this.worker = new Worker(
+      IMPORT_QUEUE_NAME,
+      async (job) => {
+        if (job.name !== RUN_IMPORT_JOB) {
+          this.logger.warn(`Skipping unsupported import job name: ${job.name}`);
+          return;
+        }
+
+        const payload = ImportQueuePayloadSchema.parse(job.data);
+        await this.processImportJob(payload.importJobId);
+      },
+      {
+        connection,
+        concurrency: 1
+      }
+    );
+
+    this.worker.on("completed", (job) => {
+      if (job) {
+        this.jobProgressService.report(job.id ?? "unknown", "import-completed");
+      }
+    });
+
+    this.worker.on("failed", (job, error) => {
+      this.jobProgressService.report(
+        job?.id ?? "unknown",
+        `import-failed:${error.message}`
+      );
+    });
+
+    this.logger.log("Import queue worker booted");
+  }
+
+  async onModuleDestroy() {
+    await this.queueEvents?.close();
+    await this.worker?.close();
+  }
+
+  private async processImportJob(importJobId: string) {
+    const importJob = await prisma.importJob.findUnique({
+      where: { id: importJobId }
+    });
+
+    if (!importJob) {
+      throw new Error(`Import job ${importJobId} not found`);
+    }
+
+    await prisma.importJob.update({
+      where: { id: importJobId },
+      data: {
+        status: "PROCESSING",
+        startedAt: new Date()
+      }
+    });
+
+    try {
+      let fileBuffer: Buffer;
+
+      if (importJob.fileUrl.startsWith("file://")) {
+        // Local file saved by the API
+        const localPath = importJob.fileUrl.replace("file://", "");
+        fileBuffer = await readFile(localPath);
+      } else {
+        // Remote URL
+        const fileResponse = await fetch(importJob.fileUrl);
+        if (!fileResponse.ok) {
+          throw new Error(
+            `Failed to download file: ${fileResponse.status} ${fileResponse.statusText}`
+          );
+        }
+        fileBuffer = Buffer.from(await fileResponse.arrayBuffer());
+      }
+      let activitiesCreated = 0;
+
+      switch (importJob.format) {
+        case "CSV":
+          activitiesCreated = await this.parseCsv(
+            importJob.projectId,
+            fileBuffer
+          );
+          break;
+        case "XLSX":
+          activitiesCreated = await this.parseXlsx(
+            importJob.projectId,
+            fileBuffer
+          );
+          break;
+        case "XER":
+          activitiesCreated = await this.parseXer(
+            importJob.projectId,
+            fileBuffer,
+            importJobId
+          );
+          break;
+        default:
+          throw new Error(`Unsupported import format: ${importJob.format}`);
+      }
+
+      await prisma.importJob.update({
+        where: { id: importJobId },
+        data: {
+          status: "COMPLETED",
+          activitiesCreated,
+          finishedAt: new Date()
+        }
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Unexpected import error";
+
+      await prisma.importJob.update({
+        where: { id: importJobId },
+        data: {
+          status: "FAILED",
+          errorLog: message,
+          finishedAt: new Date()
+        }
+      });
+
+      throw error;
+    }
+  }
+
+  // ── Parsers ─────────────────────────────────────
+  // Each parser downloads, parses, and bulk-creates activities.
+  // Full parsing logic will be implemented with format-specific
+  // libraries (e.g., csv-parse, exceljs) in a follow-up.
+
+  private async parseCsv(
+    projectId: string,
+    fileBuffer: Buffer
+  ): Promise<number> {
+    const text = fileBuffer.toString("utf-8");
+    const lines = text.split("\n").filter((l) => l.trim().length > 0);
+
+    if (lines.length < 2) {
+      throw new Error("CSV file must have a header row and at least one data row");
+    }
+
+    const header = lines[0].split(",").map((h) => h.trim().toLowerCase());
+    const codeIdx = header.indexOf("code");
+    const nameIdx = header.indexOf("name");
+    const durationIdx = header.indexOf("duration");
+
+    if (codeIdx === -1 || nameIdx === -1) {
+      throw new Error(
+        "CSV must have at minimum 'code' and 'name' columns"
+      );
+    }
+
+    const rows = lines.slice(1);
+    const activities = rows.map((row) => {
+      const cols = row.split(",").map((c) => c.trim());
+      return {
+        projectId,
+        code: cols[codeIdx] ?? "",
+        name: cols[nameIdx] ?? "",
+        duration: durationIdx !== -1 ? parseInt(cols[durationIdx], 10) || 0 : 0,
+        status: "NOT_STARTED" as const
+      };
+    });
+
+    const result = await prisma.activity.createMany({
+      data: activities,
+      skipDuplicates: true
+    });
+
+    return result.count;
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  private async parseXlsx(projectId: string, fileBuffer: Buffer): Promise<number> {
+    throw new Error(
+      "XLSX import requires the exceljs package. Install it and implement parseXlsx."
+    );
+  }
+
+  private async parseXer(projectId: string, fileBuffer: Buffer, importJobId?: string): Promise<number> {
+    const text = fileBuffer.toString("utf-8");
+    const lines = text.split("\n");
+
+    // ── Parse XER tables ──
+    // XER format: %T <tablename>, %F <fields...>, %R <values...>
+    const tables: Record<string, { fields: string[]; rows: Record<string, string>[] }> = {};
+    let currentTable = "";
+    let currentFields: string[] = [];
+
+    for (const line of lines) {
+      const parts = line.replace(/\r$/, "").split("\t");
+      if (parts[0] === "%T") {
+        currentTable = parts[1];
+        tables[currentTable] = { fields: [], rows: [] };
+      } else if (parts[0] === "%F" && currentTable) {
+        currentFields = parts.slice(1);
+        tables[currentTable].fields = currentFields;
+      } else if (parts[0] === "%R" && currentTable && currentFields.length > 0) {
+        const values = parts.slice(1);
+        const row: Record<string, string> = {};
+        for (let i = 0; i < currentFields.length; i++) {
+          row[currentFields[i]] = values[i] ?? "";
+        }
+        tables[currentTable].rows.push(row);
+      }
+    }
+
+    const taskTable = tables["TASK"];
+    if (!taskTable || taskTable.rows.length === 0) {
+      throw new Error("XER file does not contain a TASK table or has no tasks");
+    }
+
+    this.logger.log(`XER parsed: ${taskTable.rows.length} tasks`);
+
+    // ── Create a new project from XER PROJECT table ──
+    const projectTable = tables["PROJECT"];
+    if (projectTable && projectTable.rows.length > 0) {
+      const p6Project = projectTable.rows[0];
+      const projectName = p6Project.proj_short_name || "Imported Project";
+
+      // Parse P6 dates
+      const parseP6Date = (s: string): Date | null => {
+        if (!s || s.trim() === "") return null;
+        const match = s.match(/^(\d{4}-\d{2}-\d{2})/);
+        return match ? new Date(match[1] + "T00:00:00Z") : null;
+      };
+
+      const startDate = parseP6Date(p6Project.plan_start_date) ?? parseP6Date(p6Project.scd_end_date);
+      const finishDate = parseP6Date(p6Project.plan_end_date) ?? parseP6Date(p6Project.scd_end_date);
+
+      // Get the org from the original project
+      const originalProject = await prisma.project.findUnique({
+        where: { id: projectId },
+        select: { organizationId: true }
+      });
+
+      if (originalProject) {
+        const newProject = await prisma.project.create({
+          data: {
+            organizationId: originalProject.organizationId,
+            name: projectName,
+            status: "ACTIVE",
+            startDate,
+            finishDate,
+          }
+        });
+
+        this.logger.log(`Created new project "${projectName}" (${newProject.id}) from XER`);
+        projectId = newProject.id;
+
+        // Update the import job to point to the new project
+        if (importJobId) {
+          await prisma.importJob.update({
+            where: { id: importJobId },
+            data: { projectId: newProject.id }
+          });
+        }
+      }
+    }
+
+    // ── Helper: parse XER date "2026-04-01 08:00" → Date ──
+    const parseXerDate = (s: string): Date | null => {
+      if (!s || s.trim() === "") return null;
+      const match = s.match(/^(\d{4}-\d{2}-\d{2})/);
+      return match ? new Date(match[1] + "T00:00:00Z") : null;
+    };
+
+    // ── Map XER status codes to our status enum ──
+    const mapStatus = (code: string): "NOT_STARTED" | "IN_PROGRESS" | "COMPLETE" => {
+      switch (code) {
+        case "TK_Complete": return "COMPLETE";
+        case "TK_Active": return "IN_PROGRESS";
+        default: return "NOT_STARTED";
+      }
+    };
+
+    // ── Map XER task types to Prisma ActivityType enum ──
+    const mapActivityType = (tt: string): "TASK" | "MILESTONE" | "LOE" | "SUMMARY" => {
+      switch (tt) {
+        case "TT_Mile": return "MILESTONE";
+        case "TT_FinMile": return "MILESTONE";
+        case "TT_LOE": return "LOE";
+        case "TT_WBS": return "SUMMARY";
+        default: return "TASK";
+      }
+    };
+
+    // ── Map XER dependency types ──
+    const mapDepType = (pt: string): "FS" | "SS" | "FF" | "SF" => {
+      switch (pt) {
+        case "PR_FS": return "FS";
+        case "PR_SS": return "SS";
+        case "PR_FF": return "FF";
+        case "PR_SF": return "SF";
+        default: return "FS";
+      }
+    };
+
+    // ── Create WBS nodes if PROJWBS table exists ──
+    const wbsTable = tables["PROJWBS"];
+    const xerWbsIdToDbId: Record<string, string> = {};
+
+    if (wbsTable && wbsTable.rows.length > 0) {
+      // First pass: upsert all WBS nodes without parent references
+      for (const wbs of wbsTable.rows) {
+        if (wbs.proj_node_flag === "Y") continue; // Skip project root node
+        const code = wbs.wbs_short_name || `WBS-${wbs.wbs_id}`;
+        const dbWbs = await prisma.wBSNode.upsert({
+          where: { projectId_code: { projectId, code } },
+          create: {
+            projectId,
+            code,
+            name: wbs.wbs_name || wbs.wbs_short_name || "",
+            sortOrder: parseInt(wbs.seq_num, 10) || 0
+          },
+          update: {
+            name: wbs.wbs_name || wbs.wbs_short_name || ""
+          }
+        });
+        xerWbsIdToDbId[wbs.wbs_id] = dbWbs.id;
+      }
+
+      // Second pass: set parent references
+      for (const wbs of wbsTable.rows) {
+        if (wbs.proj_node_flag === "Y") continue;
+        const dbId = xerWbsIdToDbId[wbs.wbs_id];
+        const parentDbId = wbs.parent_wbs_id ? xerWbsIdToDbId[wbs.parent_wbs_id] : null;
+        if (dbId && parentDbId) {
+          await prisma.wBSNode.update({
+            where: { id: dbId },
+            data: { parentId: parentDbId }
+          });
+        }
+      }
+      this.logger.log(`Created ${Object.keys(xerWbsIdToDbId).length} WBS nodes`);
+    }
+
+    // ── Create activities ──
+    const xerTaskIdToDbId: Record<string, string> = {};
+    const hoursPerDay = 8; // Standard P6 calendar
+
+    for (const task of taskTable.rows) {
+      const targetDurationHrs = parseFloat(task.target_drtn_hr_cnt) || 0;
+      const durationDays = Math.round(targetDurationHrs / hoursPerDay);
+      const totalFloatHrs = parseFloat(task.total_float_hr_cnt) || 0;
+      const freeFloatHrs = parseFloat(task.free_float_hr_cnt) || 0;
+      const totalFloatDays = Math.round(totalFloatHrs / hoursPerDay);
+      const freeFloatDays = Math.round(freeFloatHrs / hoursPerDay);
+
+      const earlyStart = parseXerDate(task.early_start_date);
+      const earlyFinish = parseXerDate(task.early_end_date);
+      const lateStart = parseXerDate(task.late_start_date);
+      const lateFinish = parseXerDate(task.late_end_date);
+      const plannedStart = parseXerDate(task.target_start_date) ?? earlyStart;
+      const plannedFinish = parseXerDate(task.target_end_date) ?? earlyFinish;
+      const actualStart = parseXerDate(task.act_start_date);
+      const actualFinish = parseXerDate(task.act_end_date);
+
+      const wbsId = task.wbs_id ? xerWbsIdToDbId[task.wbs_id] : undefined;
+
+      const code = task.task_code || `T-${task.task_id}`;
+      const actData = {
+        projectId,
+        code,
+        name: task.task_name || "",
+        duration: durationDays,
+        status: mapStatus(task.status_code),
+        activityType: mapActivityType(task.task_type),
+        percentComplete: parseInt(task.phys_complete_pct, 10) || 0,
+        plannedStart,
+        plannedFinish,
+        actualStart,
+        actualFinish,
+        earlyStart,
+        earlyFinish,
+        lateStart,
+        lateFinish,
+        totalFloat: totalFloatDays,
+        freeFloat: freeFloatDays,
+        isCritical: totalFloatDays <= 0,
+        ...(wbsId ? { wbsId } : {})
+      };
+
+      const activity = await prisma.activity.upsert({
+        where: { projectId_code: { projectId, code } },
+        create: actData,
+        update: { ...actData, projectId: undefined, code: undefined }
+      });
+      xerTaskIdToDbId[task.task_id] = activity.id;
+    }
+
+    this.logger.log(`Created ${Object.keys(xerTaskIdToDbId).length} activities`);
+
+    // ── Create resources from RSRC table ──
+    const rsrcTable = tables["RSRC"];
+    const xerRsrcIdToDbId: Record<string, string> = {};
+
+    if (rsrcTable && rsrcTable.rows.length > 0) {
+      for (const rsrc of rsrcTable.rows) {
+        const rsrcName = rsrc.rsrc_name || rsrc.rsrc_short_name || `Resource-${rsrc.rsrc_id}`;
+        const rsrcTypeRaw = (rsrc.rsrc_type || "").toUpperCase();
+        const resourceType =
+          rsrcTypeRaw === "RT_EQUIP" ? "EQUIPMENT" :
+          rsrcTypeRaw === "RT_MAT" ? "MATERIAL" :
+          "LABOR";
+        const maxUnits = parseFloat(rsrc.max_qty_per_hr) || 1.0;
+
+        const resource = await prisma.resource.upsert({
+          where: { projectId_name: undefined } as never,
+          create: {
+            projectId: projectId,
+            name: rsrcName,
+            resourceType: resourceType as "LABOR" | "MATERIAL" | "EQUIPMENT",
+            maxUnits,
+          },
+          update: {}
+        }).catch(async () => {
+          // Fallback: check if exists, else create
+          const existing = await prisma.resource.findFirst({
+            where: { projectId: projectId, name: rsrcName }
+          });
+          if (existing) return existing;
+          return prisma.resource.create({
+            data: {
+              projectId: projectId,
+              name: rsrcName,
+              resourceType: resourceType as "LABOR" | "MATERIAL" | "EQUIPMENT",
+              maxUnits,
+            }
+          });
+        });
+        xerRsrcIdToDbId[rsrc.rsrc_id] = resource.id;
+      }
+      this.logger.log(`Created ${Object.keys(xerRsrcIdToDbId).length} resources`);
+    }
+
+    // ── Create resource assignments from TASKRSRC table ──
+    const taskRsrcTable = tables["TASKRSRC"];
+    let assignmentsCreated = 0;
+
+    if (taskRsrcTable && taskRsrcTable.rows.length > 0) {
+      for (const tr of taskRsrcTable.rows) {
+        const activityId = xerTaskIdToDbId[tr.task_id];
+        const resourceId = xerRsrcIdToDbId[tr.rsrc_id];
+        if (!activityId || !resourceId) continue;
+
+        const units = parseFloat(tr.target_qty_per_hr) || parseFloat(tr.remain_qty_per_hr) || 1.0;
+        const cost = parseFloat(tr.target_cost) || parseFloat(tr.act_reg_cost) || 0;
+
+        try {
+          await prisma.resourceAssignment.upsert({
+            where: { activityId_resourceId: { activityId, resourceId } },
+            create: { activityId, resourceId, units, cost },
+            update: { units, cost }
+          });
+          assignmentsCreated++;
+        } catch {
+          // skip duplicates or invalid refs
+        }
+      }
+      this.logger.log(`Created ${assignmentsCreated} resource assignments`);
+    }
+
+    // ── Create dependencies from TASKPRED table ──
+    const predTable = tables["TASKPRED"];
+    let depsCreated = 0;
+
+    if (predTable && predTable.rows.length > 0) {
+      for (const pred of predTable.rows) {
+        const successorId = xerTaskIdToDbId[pred.task_id];
+        const predecessorId = xerTaskIdToDbId[pred.pred_task_id];
+        if (!successorId || !predecessorId) continue;
+
+        const lagHrs = parseFloat(pred.lag_hr_cnt) || 0;
+        const lagDays = Math.round(lagHrs / hoursPerDay);
+
+        // Use upsert to avoid unique constraint on (predecessorId, successorId)
+        const existing = await prisma.dependency.findFirst({
+          where: { predecessorId, successorId }
+        });
+        if (existing) {
+          await prisma.dependency.update({
+            where: { id: existing.id },
+            data: { type: mapDepType(pred.pred_type), lagDays }
+          });
+        } else {
+          await prisma.dependency.create({
+            data: {
+              predecessorId,
+              successorId,
+              type: mapDepType(pred.pred_type),
+              lagDays
+            }
+          });
+        }
+        depsCreated++;
+      }
+      this.logger.log(`Created ${depsCreated} dependencies`);
+    }
+
+    return Object.keys(xerTaskIdToDbId).length;
+  }
+}

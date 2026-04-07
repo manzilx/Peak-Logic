@@ -1,0 +1,73 @@
+{
+  "description": "TIA scenario: simple chain A->B->C with one employer delay on B (10d extension). Tests that TIA correctly measures the impact.",
+  "project": {
+    "id": 4,
+    "name": "TIA Test Project",
+    "start_date": "2026-01-05"
+  },
+  "calendar": {
+    "id": 4,
+    "project_id": 4,
+    "name": "Standard 5-Day",
+    "work_days": 31,
+    "hours_per_day": 8.0,
+    "is_default": true
+  },
+  "calendar_exceptions": [],
+  "wbs_nodes": [
+    { "id": 30, "project_id": 4, "parent_id": null, "code": "1", "name": "Root", "sort_order": 0 }
+  ],
+  "activities": [
+    { "id": 30, "wbs_id": 30, "calendar_id": 4, "activity_code": "D100", "name": "Foundation",   "duration": 10, "status": "Not Started" },
+    { "id": 31, "wbs_id": 30, "calendar_id": 4, "activity_code": "D200", "name": "Superstructure","duration": 20, "status": "Not Started" },
+    { "id": 32, "wbs_id": 30, "calendar_id": 4, "activity_code": "D300", "name": "Finishes",     "duration": 10, "status": "Not Started" }
+  ],
+  "dependencies": [
+    { "id": 30, "predecessor_id": 30, "successor_id": 31, "dependency_type": "FS", "lag": 0 },
+    { "id": 31, "predecessor_id": 31, "successor_id": 32, "dependency_type": "FS", "lag": 0 }
+  ],
+  "baseline": {
+    "id": 1,
+    "project_id": 4,
+    "name": "Original Plan",
+    "activities": [
+      { "activity_id": 30, "planned_start": "2026-01-05", "planned_finish": "2026-01-16", "duration": 10, "total_float": 0, "is_critical": true },
+      { "activity_id": 31, "planned_start": "2026-01-19", "planned_finish": "2026-02-13", "duration": 20, "total_float": 0, "is_critical": true },
+      { "activity_id": 32, "planned_start": "2026-02-16", "planned_finish": "2026-02-27", "duration": 10, "total_float": 0, "is_critical": true }
+    ]
+  },
+  "delay_events": [
+    {
+      "id": 1,
+      "project_id": 4,
+      "name": "Late Material Delivery",
+      "description": "Steel delivery delayed by supplier",
+      "delay_type": "duration_extension",
+      "responsibility": "employer",
+      "category": "material",
+      "start_date": "2026-01-19",
+      "duration_days": 10,
+      "status": "approved",
+      "affected_activity_ids": [31]
+    }
+  ],
+  "expected": {
+    "_comment": "Baseline finish: Feb 27. Delay adds 10d to B (critical), pushing project by 10d. All activities critical, so delay is pure impact.",
+    "baseline_finish": "2026-02-27",
+    "tia": {
+      "net_eot": 10,
+      "total_employer_delay": 10,
+      "total_contractor_delay": 0,
+      "total_neutral_delay": 0,
+      "delay_impacts": [
+        {
+          "delay_event_name": "Late Material Delivery",
+          "impact_days": 10,
+          "was_critical": true,
+          "eot_entitled": 10,
+          "responsibility": "employer"
+        }
+      ]
+    }
+  }
+}

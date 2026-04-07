@@ -1,0 +1,43 @@
+{
+  "description": "Basic diamond network: A -> B,C -> D. All FS dependencies, Mon-Fri calendar, no holidays.",
+  "project": {
+    "id": 1,
+    "name": "Diamond Network",
+    "start_date": "2026-01-05"
+  },
+  "calendar": {
+    "id": 1,
+    "project_id": 1,
+    "name": "Standard 5-Day",
+    "work_days": 31,
+    "hours_per_day": 8.0,
+    "is_default": true
+  },
+  "calendar_exceptions": [],
+  "wbs_nodes": [
+    { "id": 1, "project_id": 1, "parent_id": null, "code": "1", "name": "Root", "sort_order": 0 }
+  ],
+  "activities": [
+    { "id": 1, "wbs_id": 1, "calendar_id": 1, "activity_code": "A100", "name": "Activity A", "duration": 5,  "status": "Not Started" },
+    { "id": 2, "wbs_id": 1, "calendar_id": 1, "activity_code": "A200", "name": "Activity B", "duration": 10, "status": "Not Started" },
+    { "id": 3, "wbs_id": 1, "calendar_id": 1, "activity_code": "A300", "name": "Activity C", "duration": 3,  "status": "Not Started" },
+    { "id": 4, "wbs_id": 1, "calendar_id": 1, "activity_code": "A400", "name": "Activity D", "duration": 5,  "status": "Not Started" }
+  ],
+  "dependencies": [
+    { "id": 1, "predecessor_id": 1, "successor_id": 2, "dependency_type": "FS", "lag": 0 },
+    { "id": 2, "predecessor_id": 1, "successor_id": 3, "dependency_type": "FS", "lag": 0 },
+    { "id": 3, "predecessor_id": 2, "successor_id": 4, "dependency_type": "FS", "lag": 0 },
+    { "id": 4, "predecessor_id": 3, "successor_id": 4, "dependency_type": "FS", "lag": 0 }
+  ],
+  "expected": {
+    "_comment": "Project start Mon 2026-01-05. A: 5d Mon-Fri => ES=Jan05, EF=Jan09. B: 10d Mon-Fri => ES=Jan12, EF=Jan23. C: 3d => ES=Jan12, EF=Jan14. D: waits for B (Jan23 > Jan14) => ES=Jan26, EF=Jan30. Critical: A->B->D. C has float.",
+    "project_finish": "2026-01-30",
+    "activities": {
+      "A100": { "early_start": "2026-01-05", "early_finish": "2026-01-09", "late_start": "2026-01-05", "late_finish": "2026-01-09", "total_float": 0, "is_critical": true },
+      "A200": { "early_start": "2026-01-12", "early_finish": "2026-01-23", "late_start": "2026-01-12", "late_finish": "2026-01-23", "total_float": 0, "is_critical": true },
+      "A300": { "early_start": "2026-01-12", "early_finish": "2026-01-14", "late_start": "2026-01-21", "late_finish": "2026-01-23", "total_float": 7, "is_critical": false },
+      "A400": { "early_start": "2026-01-26", "early_finish": "2026-01-30", "late_start": "2026-01-26", "late_finish": "2026-01-30", "total_float": 0, "is_critical": true }
+    },
+    "critical_path_codes": ["A100", "A200", "A400"]
+  }
+}

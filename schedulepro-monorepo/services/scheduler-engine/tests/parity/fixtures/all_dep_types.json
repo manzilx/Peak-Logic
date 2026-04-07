@@ -1,0 +1,42 @@
+{
+  "description": "Tests all 4 dependency types (FS, SS, FF, SF) with lags. Linear chain A->B->C->D with mixed dep types.",
+  "project": {
+    "id": 2,
+    "name": "All Dependency Types",
+    "start_date": "2026-02-02"
+  },
+  "calendar": {
+    "id": 2,
+    "project_id": 2,
+    "name": "Standard 5-Day",
+    "work_days": 31,
+    "hours_per_day": 8.0,
+    "is_default": true
+  },
+  "calendar_exceptions": [],
+  "wbs_nodes": [
+    { "id": 10, "project_id": 2, "parent_id": null, "code": "1", "name": "Root", "sort_order": 0 }
+  ],
+  "activities": [
+    { "id": 10, "wbs_id": 10, "calendar_id": 2, "activity_code": "B100", "name": "Design",      "duration": 10, "status": "Not Started" },
+    { "id": 11, "wbs_id": 10, "calendar_id": 2, "activity_code": "B200", "name": "Procurement",  "duration": 15, "status": "Not Started" },
+    { "id": 12, "wbs_id": 10, "calendar_id": 2, "activity_code": "B300", "name": "Construction", "duration": 20, "status": "Not Started" },
+    { "id": 13, "wbs_id": 10, "calendar_id": 2, "activity_code": "B400", "name": "Commissioning","duration": 5,  "status": "Not Started" }
+  ],
+  "dependencies": [
+    { "id": 10, "predecessor_id": 10, "successor_id": 11, "dependency_type": "SS", "lag": 5 },
+    { "id": 11, "predecessor_id": 11, "successor_id": 12, "dependency_type": "FS", "lag": 3 },
+    { "id": 12, "predecessor_id": 10, "successor_id": 12, "dependency_type": "FF", "lag": 0 },
+    { "id": 13, "predecessor_id": 12, "successor_id": 13, "dependency_type": "FS", "lag": 0 }
+  ],
+  "expected": {
+    "_comment": "A=Design 10d from Feb02. B=Procurement SS+5 from A => ES=Feb09. A->C has FF+0 (C finishes when A finishes or later). B->C is FS+3. C=20d, D=FS from C. Critical path traverses the longest chain.",
+    "activities": {
+      "B100": { "early_start": "2026-02-02", "early_finish": "2026-02-13", "is_critical": true },
+      "B200": { "early_start": "2026-02-09", "early_finish": "2026-02-27", "is_critical": true },
+      "B300": { "early_start": "2026-03-05", "early_finish": "2026-04-01", "is_critical": true },
+      "B400": { "early_start": "2026-04-02", "early_finish": "2026-04-08", "is_critical": true }
+    },
+    "project_finish": "2026-04-08"
+  }
+}

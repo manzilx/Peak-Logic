@@ -1,0 +1,283 @@
+import type {
+  ComputeJob,
+  CreateComputeJob,
+  ProjectSummary,
+  Activity,
+  CreateActivity,
+  UpdateActivity,
+  WbsNode,
+  Calendar,
+  CreateCalendar,
+  Dependency,
+  CreateDependency,
+  Resource,
+  CreateResource,
+  Baseline,
+  CreateBaseline,
+  UpdateBaseline,
+  BaselineComparison,
+  DelayEvent,
+  CreateDelayEvent,
+  ImportJob,
+  CreateImportJob,
+  ExportJob,
+  CreateExportJob
+} from "@schedulepro/contracts";
+
+export interface ApiClientOptions {
+  headers?: Record<string, string>;
+}
+
+export class ApiClient {
+  private readonly headers: Record<string, string>;
+
+  constructor(
+    private readonly baseUrl: string,
+    options?: ApiClientOptions
+  ) {
+    this.headers = options?.headers ?? {};
+  }
+
+  // ── Helpers ───────────────────────────────────
+
+  private async get<T>(path: string): Promise<T> {
+    const response = await fetch(`${this.baseUrl}${path}`, {
+      cache: "no-store",
+      headers: { ...this.headers }
+    });
+    if (!response.ok) {
+      throw new Error(`GET ${path} failed with ${response.status}`);
+    }
+    return (await response.json()) as T;
+  }
+
+  private async post<T>(path: string, body: unknown): Promise<T> {
+    const response = await fetch(`${this.baseUrl}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...this.headers },
+      body: JSON.stringify(body)
+    });
+    if (!response.ok) {
+      throw new Error(`POST ${path} failed with ${response.status}`);
+    }
+    return (await response.json()) as T;
+  }
+
+  private async patch<T>(path: string, body: unknown): Promise<T> {
+    const response = await fetch(`${this.baseUrl}${path}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", ...this.headers },
+      body: JSON.stringify(body)
+    });
+    if (!response.ok) {
+      throw new Error(`PATCH ${path} failed with ${response.status}`);
+    }
+    return (await response.json()) as T;
+  }
+
+  private async del(path: string): Promise<void> {
+    const response = await fetch(`${this.baseUrl}${path}`, {
+      method: "DELETE",
+      headers: { ...this.headers }
+    });
+    if (!response.ok) {
+      throw new Error(`DELETE ${path} failed with ${response.status}`);
+    }
+  }
+
+  // ── Projects ──────────────────────────────────
+
+  async getProjects(): Promise<ProjectSummary[]> {
+    return this.get("/projects");
+  }
+
+  async getProject(id: string): Promise<ProjectSummary> {
+    return this.get(`/projects/${id}`);
+  }
+
+  async deleteProject(id: string): Promise<void> {
+    return this.del(`/projects/${id}`);
+  }
+
+  // ── Compute Jobs ──────────────────────────────
+
+  async listComputeJobs(projectId?: string): Promise<ComputeJob[]> {
+    const query = projectId
+      ? `?projectId=${encodeURIComponent(projectId)}`
+      : "";
+    return this.get(`/compute-jobs${query}`);
+  }
+
+  async createComputeJob(input: CreateComputeJob): Promise<ComputeJob> {
+    return this.post("/compute-jobs", input);
+  }
+
+  // ── Activities ────────────────────────────────
+
+  async listActivities(
+    projectId: string,
+    params?: { page?: number; pageSize?: number; status?: string; isCritical?: boolean; search?: string }
+  ): Promise<{ data: Activity[]; total: number; page: number; pageSize: number }> {
+    const qs = new URLSearchParams({ projectId });
+    if (params?.page) qs.set("page", String(params.page));
+    if (params?.pageSize) qs.set("pageSize", String(params.pageSize));
+    if (params?.status) qs.set("status", params.status);
+    if (params?.isCritical !== undefined) qs.set("isCritical", String(params.isCritical));
+    if (params?.search) qs.set("search", params.search);
+    const result = await this.get<{ items: Activity[]; total: number; page: number; pageSize: number }>(`/activities?${qs}`);
+    return { data: result.items, total: result.total, page: result.page, pageSize: result.pageSize };
+  }
+
+  async getActivity(id: string): Promise<Activity> {
+    return this.get(`/activities/${id}`);
+  }
+
+  async createActivity(input: CreateActivity): Promise<Activity> {
+    return this.post("/activities", input);
+  }
+
+  async updateActivity(id: string, input: UpdateActivity): Promise<Activity> {
+    return this.patch(`/activities/${id}`, input);
+  }
+
+  async deleteActivity(id: string): Promise<void> {
+    return this.del(`/activities/${id}`);
+  }
+
+  async bulkImportActivities(body: {
+    projectId: string;
+    wbs: Array<{ code: string; name: string; parentCode?: string | null }>;
+    activities: Array<{ code: string; name: string; wbsCode: string; duration: number; activityType?: string }>;
+    dependencies: Array<{ predecessorCode: string; successorCode: string; type?: string; lag?: number }>;
+  }): Promise<{ wbsCreated: number; activitiesCreated: number; dependenciesCreated: number }> {
+    return this.post("/activities/bulk-import", body);
+  }
+
+  async getActivityStats(projectId: string) {
+    return this.get<{
+      totalActivities: number;
+      criticalCount: number;
+      nearCriticalCount: number;
+      completeCount: number;
+      inProgressCount: number;
+      notStartedCount: number;
+      percentComplete: number;
+    }>(`/activities/stats?projectId=${projectId}`);
+  }
+
+  // ── WBS ───────────────────────────────────────
+
+  async getWbsTree(projectId: string): Promise<unknown[]> {
+    return this.get(`/wbs/tree?projectId=${encodeURIComponent(projectId)}`);
+  }
+
+  async listWbsNodes(projectId: string): Promise<WbsNode[]> {
+    return this.get(`/wbs?projectId=${encodeURIComponent(projectId)}`);
+  }
+
+  // ── Calendars ─────────────────────────────────
+
+  async listCalendars(projectId: string): Promise<Calendar[]> {
+    return this.get(`/calendars?projectId=${encodeURIComponent(projectId)}`);
+  }
+
+  async createCalendar(input: CreateCalendar): Promise<Calendar> {
+    return this.post("/calendars", input);
+  }
+
+  // ── Dependencies ──────────────────────────────
+
+  async listDependencies(projectId: string): Promise<Dependency[]> {
+    return this.get(`/dependencies?projectId=${encodeURIComponent(projectId)}`);
+  }
+
+  async createDependency(input: CreateDependency): Promise<Dependency> {
+    return this.post("/dependencies", input);
+  }
+
+  // ── Resources ─────────────────────────────────
+
+  async listResources(projectId: string): Promise<Resource[]> {
+    return this.get(`/resources?projectId=${encodeURIComponent(projectId)}`);
+  }
+
+  async listResourcesWithAssignments(projectId: string): Promise<unknown[]> {
+    return this.get(`/resources/with-assignments?projectId=${encodeURIComponent(projectId)}`);
+  }
+
+  async createResource(input: CreateResource): Promise<Resource> {
+    return this.post("/resources", input);
+  }
+
+  // ── Baselines ─────────────────────────────────
+
+  async listBaselines(projectId: string): Promise<Baseline[]> {
+    return this.get(`/baselines?projectId=${encodeURIComponent(projectId)}`);
+  }
+
+  async createBaseline(input: CreateBaseline): Promise<Baseline> {
+    return this.post("/baselines", input);
+  }
+
+  async updateBaseline(id: string, input: UpdateBaseline): Promise<Baseline> {
+    return this.patch(`/baselines/${id}`, input);
+  }
+
+  async setActiveBaseline(id: string, projectId: string): Promise<{ success: boolean }> {
+    return this.post(`/baselines/${id}/set-active`, { projectId });
+  }
+
+  async compareBaseline(id: string): Promise<BaselineComparison[]> {
+    return this.get(`/baselines/${id}/compare`);
+  }
+
+  async compareTwoBaselines(baselineAId: string, baselineBId: string): Promise<BaselineComparison[]> {
+    return this.get(`/baselines/compare?baselineA=${encodeURIComponent(baselineAId)}&baselineB=${encodeURIComponent(baselineBId)}`);
+  }
+
+  // ── Delay Events ──────────────────────────────
+
+  async listDelayEvents(projectId: string): Promise<DelayEvent[]> {
+    return this.get(`/delay-events?projectId=${encodeURIComponent(projectId)}`);
+  }
+
+  async createDelayEvent(input: CreateDelayEvent): Promise<DelayEvent> {
+    return this.post("/delay-events", input);
+  }
+
+  async updateDelayEvent(id: string, input: Partial<CreateDelayEvent>): Promise<DelayEvent> {
+    return this.patch(`/delay-events/${id}`, input);
+  }
+
+  async deleteDelayEvent(id: string): Promise<void> {
+    return this.del(`/delay-events/${id}`);
+  }
+
+  // ── Imports ───────────────────────────────────
+
+  async listImportJobs(projectId: string): Promise<ImportJob[]> {
+    return this.get(`/imports?projectId=${encodeURIComponent(projectId)}`);
+  }
+
+  async getImportJob(id: string): Promise<ImportJob> {
+    return this.get(`/imports/${id}`);
+  }
+
+  async createImportJob(input: CreateImportJob): Promise<ImportJob> {
+    return this.post("/imports", input);
+  }
+
+  // ── Exports ───────────────────────────────────
+
+  async listExportJobs(projectId: string): Promise<ExportJob[]> {
+    return this.get(`/exports?projectId=${encodeURIComponent(projectId)}`);
+  }
+
+  async getExportJob(id: string): Promise<ExportJob> {
+    return this.get(`/exports/${id}`);
+  }
+
+  async createExportJob(input: CreateExportJob): Promise<ExportJob> {
+    return this.post("/exports", input);
+  }
+}

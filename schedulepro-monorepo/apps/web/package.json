@@ -1,0 +1,31 @@
+{
+  "name": "@schedulepro/web",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "next dev --port 3000",
+    "build": "next build",
+    "lint": "eslint src --ext .ts,.tsx",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node -e \"console.log('Add Playwright and component tests next')\""
+  },
+  "dependencies": {
+    "@ai-sdk/openai": "^3.0.50",
+    "@ai-sdk/react": "^3.0.148",
+    "@ai-sdk/xai": "^3.0.77",
+    "@schedulepro/contracts": "workspace:*",
+    "@schedulepro/sdk": "workspace:*",
+    "@schedulepro/ui": "workspace:*",
+    "ai": "^6.0.146",
+    "next": "^15.5.2",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1",
+    "tldraw": "^4.5.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.3.1",
+    "@types/react": "^19.1.12",
+    "@types/react-dom": "^19.1.9"
+  }
+}

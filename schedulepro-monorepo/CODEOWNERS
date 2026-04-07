@@ -1,0 +1,19 @@
+# Replace these placeholder teams with your actual GitHub teams.
+
+* @schedulepro/platform-api
+
+/apps/web/ @schedulepro/web-product @schedulepro/tech-leads
+/apps/api/ @schedulepro/platform-api @schedulepro/tech-leads
+/apps/worker/ @schedulepro/platform-api @schedulepro/platform-sre
+/services/scheduler-engine/ @schedulepro/compute-data @schedulepro/platform-api
+/packages/config/ @schedulepro/platform-api
+/packages/contracts/ @schedulepro/platform-api @schedulepro/web-product
+/packages/domain/ @schedulepro/platform-api @schedulepro/compute-data
+/packages/db/ @schedulepro/platform-api @schedulepro/platform-sre
+/packages/ui/ @schedulepro/web-product
+/packages/sdk/ @schedulepro/platform-api
+/packages/testing/ @schedulepro/platform-api @schedulepro/compute-data
+/infra/ @schedulepro/platform-sre @schedulepro/tech-leads
+/docs/architecture/ @schedulepro/tech-leads
+/docs/adr/ @schedulepro/tech-leads
+/docs/runbooks/ @schedulepro/platform-sre

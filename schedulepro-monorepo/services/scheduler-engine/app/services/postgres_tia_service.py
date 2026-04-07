@@ -1,0 +1,602 @@
+"""SCL Protocol Time Impact Analysis (TIA) for Postgres-backed projects.
+
+Implements the Society of Construction Law Delay and Disruption Protocol
+"Time Impact Analysis" methodology:
+
+1. Take a baseline/current CPM schedule
+2. For each delay event (chronologically ordered):
+   a. Insert the delay into the network (extend duration / delay start)
+   b. Re-run CPM on the impacted schedule
+   c. Compare project finish before vs after → that delta is the delay's impact
+   d. Attribute the impact to employer/contractor/neutral per Malmaison rules
+3. Produce a waterfall of cumulative delays and net EOT entitlement
+
+Malmaison approach for concurrent delays:
+- If an employer delay runs concurrently with a contractor delay, the
+  contractor is not penalised and the employer delay is still counted
+  for EOT purposes (dominant cause applies to employer delays).
+"""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import date
+from typing import Dict, List, Optional, Set
+
+from sqlalchemy.orm import Session
+
+from app.adapters.postgres_runtime import postgres_session_factory
+from app.adapters.postgres_models import (
+    Activity,
+    Calendar,
+    CalendarException,
+    DelayEvent,
+    DelayEventActivity,
+    Dependency,
+    Project,
+)
+from app.schemas.tia import (
+    DelayImpactResponse,
+    RunTiaRequest,
+    RunTiaResponse,
+    WaterfallStep,
+)
+from app.services.inmemory_cpm import run_inmemory_cpm
+
+
+def _load_project_data(session: Session, project_id: str) -> dict:
+    """Load all schedule data needed for TIA into plain dicts."""
+    project = session.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise ValueError(f"Project {project_id} not found")
+
+    activities_orm = (
+        session.query(Activity)
+        .filter(Activity.projectId == project_id)
+        .all()
+    )
+    act_ids = {a.id for a in activities_orm}
+
+    dependencies_orm = (
+        session.query(Dependency)
+        .filter(
+            Dependency.predecessorId.in_(act_ids),
+            Dependency.successorId.in_(act_ids),
+        )
+        .all()
+    )
+
+    calendars_orm = (
+        session.query(Calendar)
+        .filter(Calendar.projectId == project_id)
+        .all()
+    )
+
+    activities = []
+    for a in activities_orm:
+        activities.append({
+            "id": a.id,
+            "code": a.code,
+            "name": a.name,
+            "calendarId": a.calendarId,
+            "duration": a.duration or 0,
+            "actualStart": a.actualStart,
+            "actualFinish": a.actualFinish,
+            "plannedStart": a.plannedStart,
+            "plannedFinish": a.plannedFinish,
+            "earlyStart": a.earlyStart,
+            "earlyFinish": a.earlyFinish,
+            "totalFloat": a.totalFloat,
+            "isCritical": a.isCritical or False,
+            "status": a.status or "NOT_STARTED",
+            "constraintType": a.constraintType,
+            "constraintDate": a.constraintDate,
+        })
+
+    dependencies = []
+    for d in dependencies_orm:
+        dependencies.append({
+            "id": d.id,
+            "predecessorId": d.predecessorId,
+            "successorId": d.successorId,
+            "type": d.type or "FS",
+            "lagDays": d.lagDays or 0,
+        })
+
+    calendars = []
+    for c in calendars_orm:
+        exceptions = []
+        for exc in c.exceptions:
+            exceptions.append({
+                "date": exc.date,
+                "isWorking": exc.isWorking or False,
+            })
+        calendars.append({
+            "id": c.id,
+            "workDays": c.workDays or 31,
+            "exceptions": exceptions,
+        })
+
+    project_start = project.startDate or date.today()
+
+    return {
+        "project_start": project_start,
+        "activities": activities,
+        "dependencies": dependencies,
+        "calendars": calendars,
+    }
+
+
+def _load_delay_events(
+    session: Session,
+    project_id: str,
+    delay_event_ids: Optional[List[str]] = None,
+) -> List[dict]:
+    """Load delay events with their affected activities, sorted chronologically."""
+    query = (
+        session.query(DelayEvent)
+        .filter(DelayEvent.projectId == project_id)
+    )
+    if delay_event_ids:
+        query = query.filter(DelayEvent.id.in_(delay_event_ids))
+
+    events_orm = query.order_by(DelayEvent.startDate.asc()).all()
+
+    events = []
+    for ev in events_orm:
+        affected_acts = (
+            session.query(DelayEventActivity)
+            .filter(DelayEventActivity.delayEventId == ev.id)
+            .all()
+        )
+        events.append({
+            "id": ev.id,
+            "name": ev.name,
+            "description": ev.description or "",
+            "delayType": (ev.delayType or "DURATION_EXTENSION").upper(),
+            "responsibility": (ev.responsibility or "EMPLOYER").upper(),
+            "category": (ev.category or "OTHER").upper(),
+            "startDate": ev.startDate,
+            "durationDays": ev.durationDays or 0,
+            "status": (ev.status or "DRAFT").upper(),
+            "affectedActivityIds": [a.activityId for a in affected_acts],
+        })
+
+    return events
+
+
+def _apply_delay_to_activities(
+    activities: List[dict],
+    dependencies: List[dict],
+    delay_event: dict,
+    cal_cache,
+    cpm_result=None,
+) -> None:
+    """Apply a single delay event to the schedule (mutates activities & dependencies in place).
+
+    Delay types:
+    - DURATION_EXTENSION: Add durationDays to each affected activity's duration
+    - LATE_START: Push each affected activity's start forward by durationDays
+      from its current CPM early start (site access restriction, permit delay, etc.)
+    - SUSPENSION: Insert a synthetic predecessor activity that blocks all affected
+      activities for the suspension duration. This correctly models work stoppage
+      without multiplying the delay across serial activities.
+    - ADDED_ACTIVITY: Insert a synthetic predecessor (same as suspension)
+    """
+    affected_ids = set(delay_event["affectedActivityIds"])
+    delay_type = delay_event["delayType"]
+    delay_days = delay_event["durationDays"]
+    delay_start = delay_event["startDate"]
+    if isinstance(delay_start, str):
+        delay_start = date.fromisoformat(delay_start)
+
+    if delay_type == "DURATION_EXTENSION":
+        # Each activity genuinely takes longer
+        for act in activities:
+            if act["id"] in affected_ids:
+                act["duration"] = (act.get("duration", 0) or 0) + delay_days
+
+    elif delay_type in ("SUSPENSION", "ADDED_ACTIVITY"):
+        # Insert a synthetic predecessor that all affected activities must wait for.
+        # This models "no work can proceed until the suspension/added work is done"
+        # without inflating each activity's duration individually.
+        synth_id = f"__DELAY_{delay_event['id']}"
+
+        # Use the calendar of the first affected activity
+        cal_id = None
+        for act in activities:
+            if act["id"] in affected_ids:
+                cal_id = act.get("calendarId")
+                break
+
+        activities.append({
+            "id": synth_id,
+            "code": f"DELAY-{delay_event['name'][:20]}",
+            "name": delay_event["name"],
+            "calendarId": cal_id,
+            "duration": delay_days,
+            "actualStart": None,
+            "actualFinish": None,
+            "plannedStart": delay_start,  # SNET constraint via plannedStart
+            "plannedFinish": None,
+            "earlyStart": None,
+            "earlyFinish": None,
+            "totalFloat": None,
+            "isCritical": False,
+            "status": "NOT_STARTED",
+            "constraintType": None,
+            "constraintDate": None,
+        })
+
+        # Add FS dependencies: synthetic → each affected activity
+        for aid in affected_ids:
+            dependencies.append({
+                "id": f"__DEP_{synth_id}_{aid}",
+                "predecessorId": synth_id,
+                "successorId": aid,
+                "type": "FS",
+                "lagDays": 0,
+            })
+
+    elif delay_type == "LATE_START":
+        # Push the activity's start forward by delay_days from its current
+        # CPM early start.  This models a restriction that prevents the
+        # activity from progressing for delay_days working days.
+        for act in activities:
+            if act["id"] not in affected_ids:
+                continue
+
+            cid = act.get("calendarId")
+
+            # Determine current start from CPM result, then raw fields
+            current_start = None
+            if cpm_result and act["id"] in cpm_result.early_start:
+                current_start = cpm_result.early_start[act["id"]]
+            if current_start is None:
+                current_start = act.get("plannedStart") or act.get("earlyStart")
+            if current_start and isinstance(current_start, str):
+                current_start = date.fromisoformat(current_start)
+
+            if current_start:
+                new_start = cal_cache.add_days(current_start, delay_days, cid)
+                act["plannedStart"] = new_start
+            else:
+                new_start = cal_cache.add_days(delay_start, delay_days, cid)
+                act["plannedStart"] = new_start
+
+
+def _detect_concurrency(
+    events: List[dict], current_idx: int
+) -> List[str]:
+    """Find delay events that overlap in time with the current one (Malmaison)."""
+    current = events[current_idx]
+    c_start = current["startDate"]
+    if isinstance(c_start, str):
+        c_start = date.fromisoformat(c_start)
+    c_end_ord = c_start.toordinal() + current["durationDays"]
+
+    concurrent = []
+    for i, ev in enumerate(events):
+        if i == current_idx:
+            continue
+        ev_start = ev["startDate"]
+        if isinstance(ev_start, str):
+            ev_start = date.fromisoformat(ev_start)
+        ev_end_ord = ev_start.toordinal() + ev["durationDays"]
+
+        # Check overlap
+        if ev_start.toordinal() < c_end_ord and ev_end_ord > c_start.toordinal():
+            concurrent.append(ev["name"])
+
+    return concurrent
+
+
+def _generate_narrative(
+    event: dict,
+    impact_days: int,
+    float_before: int,
+    float_after: int,
+    was_critical: bool,
+    concurrent_names: List[str],
+    eot_entitled: int,
+    affected_codes: List[str],
+) -> str:
+    """Generate a human-readable narrative per SCL Protocol."""
+    resp = event["responsibility"]
+    parts = []
+
+    codes_str = ", ".join(affected_codes[:5])
+    if len(affected_codes) > 5:
+        codes_str += f" (+{len(affected_codes) - 5} more)"
+
+    parts.append(
+        f"Delay event \"{event['name']}\" ({event['delayType'].replace('_', ' ').title()}) "
+        f"affects activities: {codes_str}."
+    )
+
+    if event["durationDays"] > 0:
+        parts.append(
+            f"Duration: {event['durationDays']} working days from "
+            f"{event['startDate'] if isinstance(event['startDate'], str) else event['startDate'].isoformat()}."
+        )
+
+    if was_critical:
+        parts.append("Affected activities were on the critical path.")
+    else:
+        parts.append(
+            f"Affected activities had {float_before}d total float before the delay."
+        )
+
+    if impact_days > 0:
+        parts.append(
+            f"Net impact on project completion: +{impact_days} calendar days."
+        )
+    else:
+        parts.append("No impact on project completion date (absorbed by float).")
+
+    if concurrent_names:
+        parts.append(
+            f"Concurrent with: {', '.join(concurrent_names)}. "
+            "Per Malmaison approach, dominant cause analysis applied."
+        )
+
+    if resp == "EMPLOYER":
+        if eot_entitled > 0:
+            parts.append(
+                f"Employer-responsible delay — Contractor entitled to {eot_entitled}d EOT."
+            )
+        else:
+            parts.append("Employer-responsible delay — no EOT impact (absorbed by float).")
+    elif resp == "CONTRACTOR":
+        parts.append("Contractor-responsible delay — no EOT entitlement.")
+        if concurrent_names:
+            employer_concurrent = any(
+                True for n in concurrent_names
+                # We can't check responsibility here, but the note is informational
+            )
+            if employer_concurrent:
+                parts.append(
+                    "Note: Concurrent employer delays may shield contractor from LD liability."
+                )
+    else:
+        parts.append("Neutral/force majeure delay — EOT may be granted per contract terms.")
+
+    return " ".join(parts)
+
+
+def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
+    """Run SCL Protocol Time Impact Analysis against Postgres data."""
+    factory = postgres_session_factory()
+    session = factory()
+
+    try:
+        # Load all project data
+        data = _load_project_data(session, payload.project_id)
+
+        # Load delay events (chronologically sorted)
+        events = _load_delay_events(
+            session,
+            payload.project_id,
+            payload.delay_event_ids,
+        )
+
+        if not events:
+            return RunTiaResponse(
+                project_id=payload.project_id,
+                status="completed",
+                errors=["No delay events found for this project"],
+            )
+
+        # Step 1: Run baseline CPM (pre-delay state)
+        baseline_activities = deepcopy(data["activities"])
+        baseline_cpm = run_inmemory_cpm(
+            baseline_activities,
+            data["dependencies"],
+            data["calendars"],
+            data["project_start"],
+        )
+
+        if baseline_cpm.errors:
+            return RunTiaResponse(
+                project_id=payload.project_id,
+                status="failed",
+                errors=baseline_cpm.errors,
+            )
+
+        baseline_finish = baseline_cpm.project_finish
+
+        # Build code lookup
+        act_code_map: Dict[str, str] = {
+            a["id"]: a.get("code", a["id"]) for a in data["activities"]
+        }
+
+        # Step 2: Iterative delay insertion per SCL Protocol
+        # Start with a clean copy — each delay builds on the previous
+        current_activities = deepcopy(data["activities"])
+        current_dependencies = deepcopy(data["dependencies"])
+        current_finish = baseline_finish
+
+        delay_impacts: List[DelayImpactResponse] = []
+        waterfall_steps: List[WaterfallStep] = []
+        total_employer = 0
+        total_contractor = 0
+        total_neutral = 0
+
+        from app.services.inmemory_cpm import InMemoryCalCache
+        cal_cache = InMemoryCalCache(data["calendars"])
+
+        # Reuse baseline CPM as the initial "pre" state — avoids redundant
+        # re-computation at the start of each iteration.  After each delay
+        # event the post_cpm becomes the next iteration's pre_cpm.
+        prev_cpm = baseline_cpm
+
+        for idx, event in enumerate(events):
+            finish_before = current_finish
+
+            # Reuse previous CPM result instead of running a redundant pass
+            pre_cpm = prev_cpm
+
+            # Get float for affected activities before the delay
+            affected_ids = set(event["affectedActivityIds"])
+            affected_codes = [
+                act_code_map.get(aid, aid)
+                for aid in event["affectedActivityIds"]
+            ]
+
+            was_any_critical = any(
+                pre_cpm.is_critical.get(aid, False) for aid in affected_ids
+            )
+            min_float_before = min(
+                (pre_cpm.total_float.get(aid, 0) for aid in affected_ids),
+                default=0,
+            )
+
+            # Apply the delay event to the current schedule
+            _apply_delay_to_activities(current_activities, current_dependencies, event, cal_cache, pre_cpm)
+
+            # Re-run CPM on the impacted schedule
+            post_cpm = run_inmemory_cpm(
+                deepcopy(current_activities),
+                deepcopy(current_dependencies),
+                data["calendars"],
+                data["project_start"],
+            )
+
+            if post_cpm.errors:
+                continue
+
+            prev_cpm = post_cpm
+            current_finish = post_cpm.project_finish
+            finish_after = current_finish
+
+            # Calculate impact in working days (not calendar days)
+            impact_days = 0
+            if finish_before and finish_after:
+                if finish_after > finish_before:
+                    impact_days = cal_cache.days_between(finish_before, finish_after, None)
+                elif finish_after < finish_before:
+                    impact_days = -cal_cache.days_between(finish_after, finish_before, None)
+
+            min_float_after = min(
+                (post_cpm.total_float.get(aid, 0) for aid in affected_ids),
+                default=0,
+            )
+            float_consumed = max(0, min_float_before - min_float_after)
+
+            # Detect concurrency (Malmaison)
+            concurrent = _detect_concurrency(events, idx)
+
+            # EOT entitlement per SCL Protocol
+            resp = event["responsibility"]
+            eot_entitled = 0
+
+            if resp == "EMPLOYER":
+                # Employer delay → contractor gets EOT for the full impact
+                eot_entitled = impact_days
+                total_employer += impact_days
+            elif resp == "CONTRACTOR":
+                # Contractor delay → no EOT
+                # But under Malmaison: if concurrent employer delay exists,
+                # contractor is shielded (employer delay is dominant)
+                eot_entitled = 0
+                total_contractor += impact_days
+            else:  # NEUTRAL
+                # Neutral/force majeure — EOT per contract terms
+                eot_entitled = impact_days
+                total_neutral += impact_days
+
+            # Concurrent employer delay check (Malmaison dominant cause)
+            concurrent_employer = False
+            for ci, cev in enumerate(events):
+                if ci != idx and cev["responsibility"] == "EMPLOYER":
+                    cev_start = cev["startDate"]
+                    if isinstance(cev_start, str):
+                        cev_start = date.fromisoformat(cev_start)
+                    ev_start = event["startDate"]
+                    if isinstance(ev_start, str):
+                        ev_start = date.fromisoformat(ev_start)
+                    cev_end = cev_start.toordinal() + cev["durationDays"]
+                    ev_end = ev_start.toordinal() + event["durationDays"]
+                    if cev_start.toordinal() < ev_end and cev_end > ev_start.toordinal():
+                        concurrent_employer = True
+                        break
+
+            concurrency_note = ""
+            if concurrent:
+                if resp == "CONTRACTOR" and concurrent_employer:
+                    concurrency_note = (
+                        "Concurrent employer delay detected — per Malmaison approach, "
+                        "contractor not liable for LDs during this period."
+                    )
+                elif resp == "EMPLOYER":
+                    concurrency_note = (
+                        "Concurrent delays present — employer delay remains valid for EOT "
+                        "per dominant cause principle."
+                    )
+                else:
+                    concurrency_note = f"Concurrent with {len(concurrent)} other event(s)."
+
+            narrative = _generate_narrative(
+                event,
+                impact_days,
+                min_float_before,
+                min_float_after,
+                was_any_critical,
+                concurrent,
+                eot_entitled,
+                affected_codes,
+            )
+
+            delay_impacts.append(DelayImpactResponse(
+                delay_event_id=0,  # Schema expects int; use index
+                delay_event_name=event["name"],
+                responsibility=resp.lower(),
+                category=event["category"].lower(),
+                delay_type=event["delayType"].lower(),
+                start_date=event["startDate"].isoformat() if isinstance(event["startDate"], date) else event["startDate"],
+                duration_days=event["durationDays"],
+                affected_activity_codes=affected_codes,
+                project_finish_before=finish_before.isoformat() if finish_before else None,
+                project_finish_after=finish_after.isoformat() if finish_after else None,
+                impact_days=impact_days,
+                was_critical=was_any_critical,
+                float_before=min_float_before,
+                float_after=min_float_after,
+                float_consumed=float_consumed,
+                eot_entitled=eot_entitled,
+                eot_reason=f"{'Employer' if resp == 'EMPLOYER' else 'Neutral' if resp == 'NEUTRAL' else 'Contractor'}-responsible: {'+' + str(eot_entitled) + 'd EOT' if eot_entitled > 0 else 'no EOT'}",
+                concurrent_with=concurrent,
+                concurrency_note=concurrency_note,
+                narrative=narrative,
+            ))
+
+            waterfall_steps.append(WaterfallStep(
+                event_name=event["name"],
+                delta_days=impact_days,
+                responsibility=resp.lower(),
+            ))
+
+        # Net EOT = employer delays + neutral delays
+        net_eot = total_employer + total_neutral
+
+        return RunTiaResponse(
+            project_id=payload.project_id,
+            status="completed",
+            baseline_finish=baseline_finish.isoformat() if baseline_finish else None,
+            impacted_finish=current_finish.isoformat() if current_finish else None,
+            total_employer_delay=total_employer,
+            total_contractor_delay=total_contractor,
+            total_neutral_delay=total_neutral,
+            net_eot=net_eot,
+            delay_impacts=delay_impacts,
+            waterfall_steps=waterfall_steps,
+        )
+
+    except ValueError as e:
+        return RunTiaResponse(
+            project_id=payload.project_id,
+            status="failed",
+            errors=[str(e)],
+        )
+    finally:
+        session.close()

@@ -1,0 +1,16 @@
+{
+  "name": "@schedulepro/contracts",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "lint": "eslint src --ext .ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node -e \"console.log('No contract tests yet')\""
+  },
+  "dependencies": {
+    "zod": "^4.1.5"
+  }
+}

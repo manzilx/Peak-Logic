@@ -1,0 +1,29 @@
+node_modules
+.turbo
+.next
+dist
+coverage
+.DS_Store
+.env
+.env.local
+.env.*.local
+.env.production
+.env.staging
+__pycache__
+.pytest_cache
+.venv
+venv
+*.pyc
+*.pyo
+*.pyd
+*.sqlite
+*.db
+
+# Uploaded files
+apps/api/uploads/
+
+# ChromaDB data
+services/scheduler-engine/chroma_data/
+
+# Build info
+*.tsbuildinfo

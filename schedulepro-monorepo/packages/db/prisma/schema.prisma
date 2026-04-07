@@ -1,0 +1,519 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ──────────────────────────────────────────────
+// Organization & Auth
+// ──────────────────────────────────────────────
+
+model Organization {
+  id        String               @id @default(cuid())
+  name      String
+  createdAt DateTime             @default(now())
+  updatedAt DateTime             @updatedAt
+  members   OrganizationMember[]
+  projects  Project[]
+}
+
+model User {
+  id          String               @id @default(cuid())
+  email       String               @unique
+  displayName String
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+  memberships OrganizationMember[]
+  computeJobs ComputeJob[]         @relation("ComputeJobCreatedBy")
+}
+
+model OrganizationMember {
+  id             String       @id @default(cuid())
+  organizationId String
+  userId         String
+  role           MemberRole   @default(EDITOR)
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@index([organizationId, role])
+}
+
+// ──────────────────────────────────────────────
+// Project
+// ──────────────────────────────────────────────
+
+model Project {
+  id              String        @id @default(cuid())
+  organizationId  String
+  legacyProjectId Int?          @unique
+  name            String
+  description     String?
+  status          ProjectStatus @default(DRAFT)
+  startDate       DateTime?     @db.Date
+  finishDate      DateTime?     @db.Date
+  dataDate        DateTime?     @db.Date
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  organization    Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  calendars       Calendar[]
+  wbsNodes        WBSNode[]
+  activities      Activity[]
+  resources       Resource[]
+  baselines       Baseline[]
+  delayEvents     DelayEvent[]
+  computeJobs     ComputeJob[]
+  importJobs      ImportJob[]
+  exportJobs      ExportJob[]
+
+  @@index([organizationId, status])
+}
+
+// ──────────────────────────────────────────────
+// Calendar & Exceptions
+// ──────────────────────────────────────────────
+
+model Calendar {
+  id          String              @id @default(cuid())
+  projectId   String
+  name        String
+  workDays    Int                 @default(31) // Bitmask: Mon=1, Tue=2, Wed=4, Thu=8, Fri=16, Sat=32, Sun=64
+  hoursPerDay Float               @default(8.0)
+  isDefault   Boolean             @default(false)
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+  project     Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  exceptions  CalendarException[]
+  activities  Activity[]
+  resources   Resource[]
+
+  @@index([projectId])
+}
+
+model CalendarException {
+  id          String   @id @default(cuid())
+  calendarId  String
+  date        DateTime @db.Date
+  isWorking   Boolean  @default(false)
+  description String   @default("")
+  calendar    Calendar @relation(fields: [calendarId], references: [id], onDelete: Cascade)
+
+  @@unique([calendarId, date])
+}
+
+// ──────────────────────────────────────────────
+// WBS (Work Breakdown Structure)
+// ──────────────────────────────────────────────
+
+model WBSNode {
+  id         String     @id @default(cuid())
+  projectId  String
+  parentId   String?
+  code       String
+  name       String
+  sortOrder  Int        @default(0)
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+  project    Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  parent     WBSNode?   @relation("WBSHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
+  children   WBSNode[]  @relation("WBSHierarchy")
+  activities Activity[]
+
+  @@unique([projectId, code])
+  @@index([projectId, parentId])
+}
+
+// ──────────────────────────────────────────────
+// Activity
+// ──────────────────────────────────────────────
+
+model Activity {
+  id              String          @id @default(cuid())
+  projectId       String
+  wbsId           String?
+  calendarId      String?
+  code            String
+  name            String
+  description     String          @default("")
+  activityType    ActivityType    @default(TASK)
+  duration        Int             @default(0) // working days
+  percentComplete Float           @default(0.0)
+  status          ActivityStatus  @default(NOT_STARTED)
+
+  // Planned dates (user-entered or imported)
+  plannedStart    DateTime?       @db.Date
+  plannedFinish   DateTime?       @db.Date
+
+  // Actual dates
+  actualStart     DateTime?       @db.Date
+  actualFinish    DateTime?       @db.Date
+
+  // Computed by CPM engine
+  earlyStart      DateTime?       @db.Date
+  earlyFinish     DateTime?       @db.Date
+  lateStart       DateTime?       @db.Date
+  lateFinish      DateTime?       @db.Date
+  totalFloat      Int?
+  freeFloat       Int?
+  isCritical      Boolean         @default(false)
+
+  // Constraint
+  constraintType  ConstraintType?
+  constraintDate  DateTime?       @db.Date
+
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  project         Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  wbsNode         WBSNode?        @relation(fields: [wbsId], references: [id], onDelete: SetNull)
+  calendar        Calendar?       @relation(fields: [calendarId], references: [id], onDelete: SetNull)
+
+  predecessors        Dependency[]          @relation("DependencySuccessor")
+  successors          Dependency[]          @relation("DependencyPredecessor")
+  resourceAssignments ResourceAssignment[]
+  baselineActivities  BaselineActivity[]
+  delayEventLinks     DelayEventActivity[]
+
+  @@unique([projectId, code])
+  @@index([projectId, status])
+  @@index([projectId, isCritical])
+  @@index([wbsId])
+}
+
+// ──────────────────────────────────────────────
+// Dependency
+// ──────────────────────────────────────────────
+
+model Dependency {
+  id            String         @id @default(cuid())
+  predecessorId String
+  successorId   String
+  type          DependencyType @default(FS)
+  lagDays       Int            @default(0) // working days, can be negative
+  predecessor   Activity       @relation("DependencyPredecessor", fields: [predecessorId], references: [id], onDelete: Cascade)
+  successor     Activity       @relation("DependencySuccessor", fields: [successorId], references: [id], onDelete: Cascade)
+
+  @@unique([predecessorId, successorId, type, lagDays])
+}
+
+// ──────────────────────────────────────────────
+// Resource & Assignment
+// ──────────────────────────────────────────────
+
+model Resource {
+  id           String               @id @default(cuid())
+  projectId    String
+  name         String
+  resourceType ResourceType         @default(LABOR)
+  maxUnits     Float                @default(1.0) // 1.0 = 100%
+  costPerHour  Float                @default(0.0)
+  calendarId   String?
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+  project      Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  calendar     Calendar?            @relation(fields: [calendarId], references: [id], onDelete: SetNull)
+  assignments  ResourceAssignment[]
+
+  @@index([projectId])
+}
+
+model ResourceAssignment {
+  id         String   @id @default(cuid())
+  activityId String
+  resourceId String
+  units      Float    @default(1.0) // 1.0 = 100%
+  cost       Float    @default(0.0)
+  activity   Activity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  resource   Resource @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+
+  @@unique([activityId, resourceId])
+}
+
+// ──────────────────────────────────────────────
+// Baseline & Snapshot
+// ──────────────────────────────────────────────
+
+model Baseline {
+  id           String             @id @default(cuid())
+  projectId    String
+  name         String
+  description  String             @default("")
+  baselineType BaselineType       @default(ORIGINAL)
+  isActive     Boolean            @default(false)
+  approvedBy   String?
+  approvedAt   DateTime?
+  createdAt    DateTime           @default(now())
+  project      Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  activities   BaselineActivity[]
+
+  @@index([projectId])
+  @@index([projectId, isActive])
+}
+
+model BaselineActivity {
+  id            String   @id @default(cuid())
+  baselineId    String
+  activityId    String
+  plannedStart  DateTime @db.Date
+  plannedFinish DateTime @db.Date
+  duration      Int
+  totalFloat    Int?
+  isCritical    Boolean  @default(false)
+  baseline      Baseline @relation(fields: [baselineId], references: [id], onDelete: Cascade)
+  activity      Activity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+
+  @@unique([baselineId, activityId])
+}
+
+// ──────────────────────────────────────────────
+// Delay Events (SCL Protocol Time Impact Analysis)
+// ──────────────────────────────────────────────
+
+model DelayEvent {
+  id             String             @id @default(cuid())
+  projectId      String
+  name           String
+  description    String             @default("")
+  delayType      DelayType          @default(DURATION_EXTENSION)
+  responsibility Responsibility     @default(EMPLOYER)
+  category       DelayCategory      @default(OTHER)
+  startDate      DateTime           @db.Date
+  durationDays   Int                // working days
+  status         DelayEventStatus   @default(DRAFT)
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  project        Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  affectedActivities DelayEventActivity[]
+
+  @@index([projectId, status])
+}
+
+model DelayEventActivity {
+  id           String     @id @default(cuid())
+  delayEventId String
+  activityId   String
+  delayEvent   DelayEvent @relation(fields: [delayEventId], references: [id], onDelete: Cascade)
+  activity     Activity   @relation(fields: [activityId], references: [id], onDelete: Cascade)
+
+  @@unique([delayEventId, activityId])
+}
+
+// ──────────────────────────────────────────────
+// Compute Jobs
+// ──────────────────────────────────────────────
+
+model ComputeJob {
+  id           String           @id @default(cuid())
+  projectId    String
+  type         ComputeJobType
+  status       ComputeJobStatus @default(QUEUED)
+  createdById  String?
+  params       Json?
+  result       Json?
+  errorMessage String?
+  startedAt    DateTime?
+  finishedAt   DateTime?
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+  project      Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdBy    User?            @relation("ComputeJobCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([projectId, status, type])
+}
+
+// ──────────────────────────────────────────────
+// Import Job
+// ──────────────────────────────────────────────
+
+model ImportJob {
+  id           String          @id @default(cuid())
+  projectId    String
+  format       ImportFormat
+  status       ImportJobStatus @default(PENDING)
+  fileName     String
+  fileUrl      String
+  activitiesCreated Int        @default(0)
+  errorLog     String?
+  startedAt    DateTime?
+  finishedAt   DateTime?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  project      Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, status])
+}
+
+// ──────────────────────────────────────────────
+// Export Job
+// ──────────────────────────────────────────────
+
+model ExportJob {
+  id           String          @id @default(cuid())
+  projectId    String
+  format       ExportFormat
+  status       ExportJobStatus @default(PENDING)
+  fileName     String
+  fileUrl      String?
+  fileSize     Int?
+  errorLog     String?
+  startedAt    DateTime?
+  finishedAt   DateTime?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  project      Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, status])
+}
+
+// ──────────────────────────────────────────────
+// Audit Log
+// ──────────────────────────────────────────────
+
+model AuditLog {
+  id             String   @id @default(cuid())
+  organizationId String
+  actorId        String
+  action         String
+  entityType     String
+  entityId       String
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, createdAt])
+}
+
+// ──────────────────────────────────────────────
+// Enums
+// ──────────────────────────────────────────────
+
+enum ProjectStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+enum MemberRole {
+  OWNER
+  ADMIN
+  EDITOR
+  VIEWER
+}
+
+enum ActivityType {
+  TASK
+  MILESTONE
+  LOE
+  SUMMARY
+}
+
+enum ActivityStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  COMPLETE
+}
+
+enum ConstraintType {
+  ASAP
+  ALAP
+  SNET // Start No Earlier Than
+  SNLT // Start No Later Than
+  FNET // Finish No Earlier Than
+  FNLT // Finish No Later Than
+  MSO  // Must Start On
+  MFO  // Must Finish On
+}
+
+enum DependencyType {
+  FS
+  SS
+  FF
+  SF
+}
+
+enum ResourceType {
+  LABOR
+  MATERIAL
+  EQUIPMENT
+}
+
+enum DelayType {
+  DURATION_EXTENSION
+  LATE_START
+  SUSPENSION
+  ADDED_ACTIVITY
+}
+
+enum Responsibility {
+  EMPLOYER
+  CONTRACTOR
+  NEUTRAL
+}
+
+enum DelayCategory {
+  ACCESS
+  DESIGN
+  WEATHER
+  VARIATION
+  RFI
+  MATERIAL
+  SUBCONTRACTOR
+  PERMIT
+  OTHER
+}
+
+enum DelayEventStatus {
+  DRAFT
+  APPROVED
+  REJECTED
+}
+
+enum BaselineType {
+  ORIGINAL
+  REBASELINE
+  FORECAST
+}
+
+enum ComputeJobType {
+  CPM
+  TIA
+  MONTE_CARLO
+  OPTIONEERING
+  RESOURCE_LEVELING
+}
+
+enum ComputeJobStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum ImportFormat {
+  XER
+  XLSX
+  CSV
+}
+
+enum ImportJobStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+enum ExportFormat {
+  PDF
+  XLSX
+  CSV
+  JSON
+}
+
+enum ExportJobStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}

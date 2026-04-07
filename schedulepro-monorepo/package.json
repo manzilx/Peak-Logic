@@ -1,0 +1,35 @@
+{
+  "name": "schedulepro-monorepo",
+  "private": true,
+  "packageManager": "pnpm@10.14.0",
+  "engines": {
+    "node": ">=24.0.0",
+    "python": ">=3.12"
+  },
+  "scripts": {
+    "bootstrap": "./scripts/bootstrap.sh",
+    "bootstrap:engine": "./scripts/bootstrap-engine.sh",
+    "dev": "./scripts/run-with-env.sh corepack pnpm -r --parallel --if-present dev",
+    "dev:engine": "./scripts/run-with-env.sh ./.venv-engine/bin/python -m uvicorn app.main:app --app-dir services/scheduler-engine --host 127.0.0.1 --port 8000",
+    "dev:engine:reload": "WATCHFILES_FORCE_POLLING=true ./scripts/run-with-env.sh ./.venv-engine/bin/python -m uvicorn app.main:app --reload --reload-dir services/scheduler-engine/app --app-dir services/scheduler-engine --host 127.0.0.1 --port 8000",
+    "docker:up": "docker compose -f infra/docker/compose.yaml up -d --wait",
+    "docker:down": "docker compose -f infra/docker/compose.yaml down",
+    "db:generate": "./scripts/run-with-env.sh corepack pnpm --filter @schedulepro/db exec prisma generate",
+    "db:push": "./scripts/run-with-env.sh corepack pnpm --filter @schedulepro/db exec prisma db push",
+    "db:seed": "./scripts/run-with-env.sh corepack pnpm --filter @schedulepro/db exec node prisma/seed.mjs",
+    "build": "corepack pnpm -r --if-present build",
+    "lint": "corepack pnpm -r --if-present lint",
+    "typecheck": "corepack pnpm -r --if-present typecheck",
+    "test": "corepack pnpm -r --if-present test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.35.0",
+    "@swc/core": "^1.15.21",
+    "@swc/register": "^0.1.10",
+    "eslint": "^9.35.0",
+    "ts-node": "^10.9.2",
+    "turbo": "^2.5.6",
+    "typescript": "^5.9.2",
+    "typescript-eslint": "^8.42.0"
+  }
+}
