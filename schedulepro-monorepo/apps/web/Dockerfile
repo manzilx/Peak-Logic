@@ -9,11 +9,13 @@ COPY apps/web/package.json apps/web/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/sdk/package.json packages/sdk/
 COPY packages/ui/package.json packages/ui/
+COPY packages/config/package.json packages/config/
 RUN pnpm install --frozen-lockfile --filter @schedulepro/web...
 
 # ── Build ──────────────────────────────────────
 FROM deps AS build
 COPY tsconfig.base.json ./
+COPY packages/config packages/config
 COPY packages/contracts packages/contracts
 COPY packages/sdk packages/sdk
 COPY packages/ui packages/ui
@@ -25,7 +27,6 @@ FROM base AS runtime
 ENV NODE_ENV=production
 COPY --from=build /app/apps/web/.next/standalone ./
 COPY --from=build /app/apps/web/.next/static ./apps/web/.next/static
-COPY --from=build /app/apps/web/public ./apps/web/public
 
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \

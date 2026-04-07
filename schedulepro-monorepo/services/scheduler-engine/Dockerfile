@@ -6,7 +6,7 @@ COPY services/scheduler-engine/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 # ── Copy source ────────────────────────────────
-COPY services/scheduler-engine/ ./
+COPY services/scheduler-engine/app ./app
 
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \

@@ -9,24 +9,22 @@ COPY apps/worker/package.json apps/worker/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/db/package.json packages/db/
 COPY packages/domain/package.json packages/domain/
+COPY packages/config/package.json packages/config/
 RUN pnpm install --frozen-lockfile --filter @schedulepro/worker...
 
-# ── Build ──────────────────────────────────────
+# ── Build (prisma generate + copy source) ──────
 FROM deps AS build
 COPY tsconfig.base.json ./
+COPY packages/config packages/config
 COPY packages/contracts packages/contracts
 COPY packages/db packages/db
 COPY packages/domain packages/domain
 COPY apps/worker apps/worker
 RUN pnpm --filter @schedulepro/db exec prisma generate
-RUN pnpm --filter @schedulepro/worker run build
 
-# ── Runtime ────────────────────────────────────
+# ── Runtime (ts-node) ──────────────────────────
 FROM base AS runtime
 ENV NODE_ENV=production
-COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/packages/db ./packages/db
-COPY --from=build /app/apps/worker/dist ./apps/worker/dist
-COPY --from=build /app/apps/worker/package.json ./apps/worker/
+COPY --from=build /app ./
 
-CMD ["node", "apps/worker/dist/main.js"]
+CMD ["node", "--loader", "ts-node/esm", "apps/worker/src/main.ts"]
