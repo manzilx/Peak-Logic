@@ -24,4 +24,4 @@ RUN pnpm --filter @schedulepro/db exec prisma generate
 ENV NODE_ENV=production
 EXPOSE 4000
 
-CMD ["node", "--loader", "ts-node/esm", "--require", "reflect-metadata", "apps/api/src/main.ts"]
+CMD ["npx", "tsx", "apps/api/src/main.ts"]

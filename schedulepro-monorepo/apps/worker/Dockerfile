@@ -23,4 +23,4 @@ RUN pnpm --filter @schedulepro/db exec prisma generate
 # ── Run ────────────────────────────────────────
 ENV NODE_ENV=production
 
-CMD ["node", "--loader", "ts-node/esm", "apps/worker/src/main.ts"]
+CMD ["npx", "tsx", "apps/worker/src/main.ts"]
