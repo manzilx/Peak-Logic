@@ -1,20 +1,14 @@
-import { createOpenAI } from "@ai-sdk/openai";
-import { streamText } from "ai";
-import {
-  XAI_API_KEY,
-  XAI_BASE_URL,
-  GROK_MODEL,
-  SCHEDULER_ENGINE_URL,
-} from "../../../lib/ai/config";
-
-function getXai() {
-  return createOpenAI({
-    apiKey: XAI_API_KEY,
-    baseURL: XAI_BASE_URL,
-  });
-}
-
 export async function POST(req: Request) {
+  const { createOpenAI } = await import("@ai-sdk/openai");
+  const { streamText } = await import("ai");
+
+  const XAI_API_KEY = process.env.XAI_API_KEY ?? "";
+  const XAI_BASE_URL = "https://api.x.ai/v1";
+  const GROK_MODEL = process.env.GROK_MODEL ?? "grok-3-fast";
+  const SCHEDULER_ENGINE_URL = process.env.SCHEDULER_ENGINE_URL ?? "http://localhost:8000";
+
+  const xai = createOpenAI({ apiKey: XAI_API_KEY, baseURL: XAI_BASE_URL });
+
   const { messages, projectId } = await req.json();
 
   // Retrieve RAG context from the engine
@@ -70,7 +64,7 @@ Format dates and durations clearly.
 If you cannot determine something from the data provided, say so clearly.`;
 
   const result = streamText({
-    model: getXai()(GROK_MODEL),
+    model: xai(GROK_MODEL),
     system: systemPrompt,
     messages,
     temperature: 0.3,

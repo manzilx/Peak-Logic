@@ -1,13 +1,6 @@
 "use server";
 
-import { generateObject } from "ai";
-import { createXai } from "@ai-sdk/xai";
 import { z } from "zod";
-import { XAI_API_KEY, GROK_MODEL } from "../../../../../lib/ai/config";
-
-function getXai() {
-  return createXai({ apiKey: XAI_API_KEY });
-}
 
 // ── Zod schema for AI leveling output ────────
 
@@ -70,9 +63,14 @@ export async function aiLevelingAction(input: {
   overallocations: OverallocationInput[];
   resources: ResourceSummary[];
 }) {
-  // Build a compact text representation of the schedule state
+  const { generateObject } = await import("ai");
+  const { createXai } = await import("@ai-sdk/xai");
+
+  const xai = createXai({ apiKey: process.env.XAI_API_KEY ?? "" });
+  const model = process.env.GROK_MODEL ?? "grok-3-fast";
+
   const overallocationText = input.overallocations
-    .slice(0, 15) // Limit to top 15 to stay within token budget
+    .slice(0, 15)
     .map((o) => {
       const acts = o.conflictingActivities
         .slice(0, 8)
@@ -121,7 +119,7 @@ Analyze these resource overallocations and provide a leveling plan. Key rules:
 7. For material resources with maxUnits=1, overallocation means concurrent deliveries — suggest staggering.`;
 
   const result = await generateObject({
-    model: getXai()(GROK_MODEL),
+    model: xai(model),
     schema: LevelingRecommendationSchema,
     prompt,
     temperature: 0.2,

@@ -1,14 +1,7 @@
 "use server";
 
-import { generateObject } from "ai";
-import { createXai } from "@ai-sdk/xai";
 import { AiScheduleOutputSchema } from "../../../../../lib/whiteboard/ai/schedule-output-schema";
 import { buildSchedulePrompt } from "../../../../../lib/whiteboard/ai/prompt-builder";
-import { XAI_API_KEY, GROK_MODEL, SCHEDULER_ENGINE_URL } from "../../../../../lib/ai/config";
-
-function getXai() {
-  return createXai({ apiKey: XAI_API_KEY });
-}
 
 export async function generateScheduleAction(input: {
   projectType: string;
@@ -21,10 +14,15 @@ export async function generateScheduleAction(input: {
   durationMonths: number;
   notes: string;
 }) {
+  const { generateObject } = await import("ai");
+  const { createXai } = await import("@ai-sdk/xai");
+
+  const xai = createXai({ apiKey: process.env.XAI_API_KEY ?? "" });
+  const model = process.env.GROK_MODEL ?? "grok-3-fast";
   const prompt = buildSchedulePrompt(input);
 
   const result = await generateObject({
-    model: getXai()(GROK_MODEL),
+    model: xai(model),
     schema: AiScheduleOutputSchema,
     prompt,
     temperature: 0.3,
@@ -34,7 +32,7 @@ export async function generateScheduleAction(input: {
   return result.object;
 }
 
-const ENGINE_URL = SCHEDULER_ENGINE_URL;
+const ENGINE_URL = process.env.SCHEDULER_ENGINE_URL ?? "http://localhost:8000";
 
 export async function runCpmOnWhiteboardAction(projectId: string) {
   const res = await fetch(`${ENGINE_URL}/cpm/run`, {
