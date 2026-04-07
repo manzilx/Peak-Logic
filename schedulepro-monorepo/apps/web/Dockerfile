@@ -20,6 +20,11 @@ COPY packages/contracts packages/contracts
 COPY packages/sdk packages/sdk
 COPY packages/ui packages/ui
 COPY apps/web apps/web
+
+# Next.js inlines NEXT_PUBLIC_* at build time
+ARG NEXT_PUBLIC_API_URL
+ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
+
 RUN pnpm --filter @schedulepro/web run build
 
 # ── Runtime ────────────────────────────────────
