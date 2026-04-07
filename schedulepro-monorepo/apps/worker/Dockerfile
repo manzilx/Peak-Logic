@@ -1,9 +1,8 @@
-FROM node:20-alpine AS base
+FROM node:20-alpine
 RUN corepack enable && corepack prepare pnpm@9 --activate
 WORKDIR /app
 
 # ── Install deps ───────────────────────────────
-FROM base AS deps
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
 COPY apps/worker/package.json apps/worker/
 COPY packages/contracts/package.json packages/contracts/
@@ -12,8 +11,7 @@ COPY packages/domain/package.json packages/domain/
 COPY packages/config/package.json packages/config/
 RUN pnpm install --frozen-lockfile --filter @schedulepro/worker...
 
-# ── Build (prisma generate + copy source) ──────
-FROM deps AS build
+# ── Copy source + prisma generate ──────────────
 COPY tsconfig.base.json ./
 COPY packages/config packages/config
 COPY packages/contracts packages/contracts
@@ -22,9 +20,7 @@ COPY packages/domain packages/domain
 COPY apps/worker apps/worker
 RUN pnpm --filter @schedulepro/db exec prisma generate
 
-# ── Runtime (ts-node) ──────────────────────────
-FROM base AS runtime
+# ── Run ────────────────────────────────────────
 ENV NODE_ENV=production
-COPY --from=build /app ./
 
 CMD ["node", "--loader", "ts-node/esm", "apps/worker/src/main.ts"]
