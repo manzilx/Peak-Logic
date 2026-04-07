@@ -7,10 +7,12 @@ import {
   SCHEDULER_ENGINE_URL,
 } from "../../../lib/ai/config";
 
-const xai = createOpenAI({
-  apiKey: XAI_API_KEY,
-  baseURL: XAI_BASE_URL,
-});
+function getXai() {
+  return createOpenAI({
+    apiKey: XAI_API_KEY,
+    baseURL: XAI_BASE_URL,
+  });
+}
 
 export async function POST(req: Request) {
   const { messages, projectId } = await req.json();
@@ -68,7 +70,7 @@ Format dates and durations clearly.
 If you cannot determine something from the data provided, say so clearly.`;
 
   const result = streamText({
-    model: xai(GROK_MODEL),
+    model: getXai()(GROK_MODEL),
     system: systemPrompt,
     messages,
     temperature: 0.3,

@@ -6,9 +6,9 @@ import { AiScheduleOutputSchema } from "../../../../../lib/whiteboard/ai/schedul
 import { buildSchedulePrompt } from "../../../../../lib/whiteboard/ai/prompt-builder";
 import { XAI_API_KEY, GROK_MODEL, SCHEDULER_ENGINE_URL } from "../../../../../lib/ai/config";
 
-const xai = createXai({
-  apiKey: XAI_API_KEY,
-});
+function getXai() {
+  return createXai({ apiKey: XAI_API_KEY });
+}
 
 export async function generateScheduleAction(input: {
   projectType: string;
@@ -24,7 +24,7 @@ export async function generateScheduleAction(input: {
   const prompt = buildSchedulePrompt(input);
 
   const result = await generateObject({
-    model: xai(GROK_MODEL),
+    model: getXai()(GROK_MODEL),
     schema: AiScheduleOutputSchema,
     prompt,
     temperature: 0.3,

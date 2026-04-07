@@ -5,7 +5,9 @@ import { createXai } from "@ai-sdk/xai";
 import { z } from "zod";
 import { XAI_API_KEY, GROK_MODEL } from "../../../../../lib/ai/config";
 
-const xai = createXai({ apiKey: XAI_API_KEY });
+function getXai() {
+  return createXai({ apiKey: XAI_API_KEY });
+}
 
 // ── Zod schema for AI leveling output ────────
 
@@ -119,7 +121,7 @@ Analyze these resource overallocations and provide a leveling plan. Key rules:
 7. For material resources with maxUnits=1, overallocation means concurrent deliveries — suggest staggering.`;
 
   const result = await generateObject({
-    model: xai(GROK_MODEL),
+    model: getXai()(GROK_MODEL),
     schema: LevelingRecommendationSchema,
     prompt,
     temperature: 0.2,

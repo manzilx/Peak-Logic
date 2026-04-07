@@ -6,9 +6,9 @@ import { XAI_API_KEY, GROK_MODEL, SCHEDULER_ENGINE_URL } from "../../../../../li
 
 const ENGINE_URL = SCHEDULER_ENGINE_URL;
 
-const xai = createXai({
-  apiKey: XAI_API_KEY,
-});
+function getXai() {
+  return createXai({ apiKey: XAI_API_KEY });
+}
 
 export async function runTiaAction(input: {
   projectId: string;
@@ -46,7 +46,7 @@ export async function aiChatAction(input: {
   }
 
   const result = await generateText({
-    model: xai(GROK_MODEL),
+    model: getXai()(GROK_MODEL),
     system: systemPrompt,
     messages: input.messages.map((m) => ({
       role: m.role as "user" | "assistant",
