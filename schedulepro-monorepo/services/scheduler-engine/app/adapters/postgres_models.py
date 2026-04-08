@@ -296,6 +296,36 @@ class Dependency(Base):
         return self.lagDays or 0
 
 
+class Baseline(Base):
+    __tablename__ = "Baseline"
+
+    id = Column(String, primary_key=True)
+    projectId = Column("projectId", String, ForeignKey("Project.id"), nullable=False)
+    name = Column(String, nullable=False)
+    description = Column(String, default="")
+    baselineType = Column("baselineType", String, default="ORIGINAL")
+    isActive = Column("isActive", Boolean, default=False)
+    createdAt = Column("createdAt", DateTime)
+
+    activities = relationship("BaselineActivity", back_populates="baseline", foreign_keys="BaselineActivity.baselineId")
+
+
+class BaselineActivity(Base):
+    __tablename__ = "BaselineActivity"
+
+    id = Column(String, primary_key=True)
+    baselineId = Column("baselineId", String, ForeignKey("Baseline.id"), nullable=False)
+    activityId = Column("activityId", String, ForeignKey("Activity.id"), nullable=False)
+    plannedStart = Column("plannedStart", Date)
+    plannedFinish = Column("plannedFinish", Date)
+    duration = Column(Integer, default=0)
+    totalFloat = Column("totalFloat", Integer)
+    isCritical = Column("isCritical", Boolean, default=False)
+
+    baseline = relationship("Baseline", back_populates="activities", foreign_keys=[baselineId])
+    activity = relationship("Activity", foreign_keys=[activityId])
+
+
 class DelayEvent(Base):
     __tablename__ = "DelayEvent"
 

@@ -28,6 +28,8 @@ from sqlalchemy.orm import Session
 from app.adapters.postgres_runtime import postgres_session_factory
 from app.adapters.postgres_models import (
     Activity,
+    Baseline,
+    BaselineActivity,
     Calendar,
     CalendarException,
     DelayEvent,
@@ -124,6 +126,54 @@ def _load_project_data(session: Session, project_id: str) -> dict:
         "activities": activities,
         "dependencies": dependencies,
         "calendars": calendars,
+    }
+
+
+def _load_baseline_activities(
+    session: Session,
+    project_id: str,
+    baseline_id: Optional[str] = None,
+) -> Optional[dict]:
+    """Load activities from the ORIGINAL (or specified) baseline.
+
+    Returns a dict mapping activityId → baseline snapshot data,
+    or None if no suitable baseline exists.
+    """
+    if baseline_id:
+        bl = session.query(Baseline).filter(Baseline.id == baseline_id).first()
+    else:
+        # Find the ORIGINAL baseline (BL-0) for this project
+        bl = (
+            session.query(Baseline)
+            .filter(
+                Baseline.projectId == project_id,
+                Baseline.baselineType == "ORIGINAL",
+            )
+            .order_by(Baseline.createdAt.asc())
+            .first()
+        )
+
+    if not bl:
+        return None
+
+    bl_activities = (
+        session.query(BaselineActivity)
+        .filter(BaselineActivity.baselineId == bl.id)
+        .all()
+    )
+
+    if not bl_activities:
+        return None
+
+    return {
+        ba.activityId: {
+            "plannedStart": ba.plannedStart,
+            "plannedFinish": ba.plannedFinish,
+            "duration": ba.duration or 0,
+            "totalFloat": ba.totalFloat,
+            "isCritical": ba.isCritical or False,
+        }
+        for ba in bl_activities
     }
 
 
@@ -387,7 +437,30 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 errors=["No delay events found for this project"],
             )
 
-        # Step 1: Run baseline CPM (pre-delay state)
+        # Load BL-0 (Original Baseline) activity snapshots
+        bl0_map = _load_baseline_activities(
+            session, payload.project_id, payload.baseline_id or None
+        )
+
+        # If BL-0 exists, overlay baseline dates onto activities for the
+        # "pre-delay" state — this ensures TIA measures impact relative to
+        # the original as-planned schedule, not the current (possibly updated) one.
+        if bl0_map:
+            for act in data["activities"]:
+                bl_data = bl0_map.get(act["id"])
+                if bl_data:
+                    act["plannedStart"] = bl_data["plannedStart"]
+                    act["plannedFinish"] = bl_data["plannedFinish"]
+                    act["earlyStart"] = bl_data["plannedStart"]
+                    act["earlyFinish"] = bl_data["plannedFinish"]
+                    act["duration"] = bl_data["duration"]
+                    act["totalFloat"] = bl_data["totalFloat"]
+                    act["isCritical"] = bl_data["isCritical"]
+                    # Reset actuals so baseline CPM starts clean
+                    act["actualStart"] = None
+                    act["actualFinish"] = None
+
+        # Step 1: Run baseline CPM (pre-delay state from BL-0)
         baseline_activities = deepcopy(data["activities"])
         baseline_cpm = run_inmemory_cpm(
             baseline_activities,
