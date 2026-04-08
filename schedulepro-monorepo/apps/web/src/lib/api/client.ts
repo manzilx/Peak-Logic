@@ -3,9 +3,9 @@ import { ApiClient } from "@schedulepro/sdk";
 const defaultApiUrl = "http://localhost:4000";
 
 export function getApiBaseUrl() {
-  // Server-side: use internal Docker/Railway URL if available
-  if (typeof window === "undefined" && process.env.API_URL) {
-    return process.env.API_URL;
+  // Server-side: use internal URL for Docker/Railway networking
+  if (typeof window === "undefined" && process.env.INTERNAL_API_URL) {
+    return process.env.INTERNAL_API_URL;
   }
   return process.env.NEXT_PUBLIC_API_URL ?? defaultApiUrl;
 }

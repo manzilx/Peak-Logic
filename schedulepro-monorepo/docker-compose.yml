@@ -96,7 +96,7 @@ services:
       - "3000:3000"
     environment:
       NODE_ENV: production
-      API_URL: http://api:4000
+      INTERNAL_API_URL: http://api:4000
       TLDRAW_LICENSE_KEY: ${TLDRAW_LICENSE_KEY:-}
     depends_on:
       - api
