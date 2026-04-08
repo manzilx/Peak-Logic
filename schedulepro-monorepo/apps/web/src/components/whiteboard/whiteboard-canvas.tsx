@@ -36,6 +36,7 @@ interface Props {
   projectId: string;
   apiBaseUrl: string;
   engineBaseUrl: string;
+  tldrawLicenseKey?: string;
 }
 
 type Panel = "closed" | "generate" | "chat";
@@ -54,7 +55,7 @@ interface ChatMessage {
 
 // ── Component ──────────────────────────────────
 
-export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl }: Props) {
+export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawLicenseKey }: Props) {
   const editorRef = useRef<Editor | null>(null);
 
   // Panel state
@@ -1710,7 +1711,7 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl }: Props
       {/* tldraw Canvas */}
       <div style={{ position: "absolute", inset: 0 }}>
         <Tldraw
-          licenseKey={process.env.NEXT_PUBLIC_TLDRAW_LICENSE_KEY}
+          licenseKey={tldrawLicenseKey}
           shapeUtils={customShapeUtils}
           onMount={(editor) => {
             editorRef.current = editor;
