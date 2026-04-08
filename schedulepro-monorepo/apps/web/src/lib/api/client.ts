@@ -3,11 +3,6 @@ import { ApiClient } from "@schedulepro/sdk";
 const defaultApiUrl = "http://localhost:4000";
 
 export function getApiBaseUrl() {
-  // Server-side: prefer internal API_URL (e.g. Railway private networking)
-  // Client-side: use NEXT_PUBLIC_API_URL (public domain)
-  if (typeof window === "undefined" && process.env.API_URL) {
-    return process.env.API_URL;
-  }
   return process.env.NEXT_PUBLIC_API_URL ?? defaultApiUrl;
 }
 
