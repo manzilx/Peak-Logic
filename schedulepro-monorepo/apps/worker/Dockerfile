@@ -21,8 +21,7 @@ COPY apps/worker apps/worker
 RUN pnpm --filter @schedulepro/db exec prisma generate
 
 # ── Run ────────────────────────────────────────
-RUN npm install -g tsx
-
 ENV NODE_ENV=production
 
-CMD ["tsx", "--tsconfig", "apps/worker/tsconfig.json", "apps/worker/src/main.ts"]
+WORKDIR /app/apps/worker
+CMD ["node", "--loader", "ts-node/esm", "--require", "reflect-metadata", "src/main.ts"]
