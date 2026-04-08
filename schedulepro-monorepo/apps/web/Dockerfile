@@ -21,7 +21,7 @@ COPY packages/sdk packages/sdk
 COPY packages/ui packages/ui
 COPY apps/web apps/web
 
-# Next.js inlines NEXT_PUBLIC_* at build time
+# Next.js inlines NEXT_PUBLIC_* at build time (including tldraw license)
 ARG NEXT_PUBLIC_API_URL
 ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
 ARG NEXT_PUBLIC_ENGINE_URL
