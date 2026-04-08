@@ -87,7 +87,11 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
     try {
       let fileBuffer: Buffer;
 
-      if (importJob.fileUrl.startsWith("file://")) {
+      if (importJob.fileUrl.startsWith("data:")) {
+        // Data URI from API (base64-encoded file content)
+        const base64 = importJob.fileUrl.split(",")[1];
+        fileBuffer = Buffer.from(base64, "base64");
+      } else if (importJob.fileUrl.startsWith("file://")) {
         // Local file saved by the API
         const localPath = importJob.fileUrl.replace("file://", "");
         fileBuffer = await readFile(localPath);

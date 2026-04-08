@@ -1,6 +1,4 @@
 import { Injectable, NotFoundException, BadRequestException } from "@nestjs/common";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 
 import {
   CreateImportJobSchema,
@@ -10,8 +8,6 @@ import {
 import { prisma } from "@schedulepro/db";
 
 import { ImportQueueService } from "./import-queue.service";
-
-const UPLOAD_DIR = join(process.cwd(), "uploads");
 
 const formatMap = {
   xer: "XER",
@@ -78,15 +74,14 @@ export class ImportsService {
       throw new NotFoundException(`Project ${input.projectId} was not found`);
     }
 
-    // If base64 content provided, save to disk
+    // Store file content as data URI so the worker can access it
+    // (API and Worker run in separate containers with no shared filesystem)
     let fileUrl = input.fileUrl ?? "";
     if (input.fileContent) {
-      mkdirSync(UPLOAD_DIR, { recursive: true });
       const ext = input.fileName.split(".").pop()?.toLowerCase() ?? "bin";
-      const localName = `${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
-      const localPath = join(UPLOAD_DIR, localName);
-      writeFileSync(localPath, Buffer.from(input.fileContent, "base64"));
-      fileUrl = `file://${localPath}`;
+      const mimeMap: Record<string, string> = { xer: "application/octet-stream", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", csv: "text/csv" };
+      const mime = mimeMap[ext] ?? "application/octet-stream";
+      fileUrl = `data:${mime};base64,${input.fileContent}`;
     }
 
     const job = await prisma.importJob.create({
