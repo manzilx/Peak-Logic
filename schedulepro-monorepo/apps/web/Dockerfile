@@ -24,6 +24,8 @@ COPY apps/web apps/web
 # Next.js inlines NEXT_PUBLIC_* at build time
 ARG NEXT_PUBLIC_API_URL
 ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
+ARG NEXT_PUBLIC_ENGINE_URL
+ENV NEXT_PUBLIC_ENGINE_URL=${NEXT_PUBLIC_ENGINE_URL}
 
 ENV NODE_OPTIONS="--max-old-space-size=4096"
 RUN pnpm --filter @schedulepro/web run build
