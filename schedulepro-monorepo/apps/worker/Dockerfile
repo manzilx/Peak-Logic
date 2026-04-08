@@ -25,4 +25,4 @@ RUN npm install -g tsx
 
 ENV NODE_ENV=production
 
-CMD ["tsx", "apps/worker/src/main.ts"]
+CMD ["tsx", "--tsconfig", "apps/worker/tsconfig.json", "apps/worker/src/main.ts"]

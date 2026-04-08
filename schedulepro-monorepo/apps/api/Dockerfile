@@ -26,4 +26,4 @@ RUN npm install -g tsx
 ENV NODE_ENV=production
 EXPOSE 4000
 
-CMD ["tsx", "apps/api/src/main.ts"]
+CMD ["tsx", "--tsconfig", "apps/api/tsconfig.json", "apps/api/src/main.ts"]
