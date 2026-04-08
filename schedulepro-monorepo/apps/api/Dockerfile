@@ -25,4 +25,4 @@ ENV NODE_ENV=production
 EXPOSE 4000
 
 WORKDIR /app/apps/api
-CMD sh -c "cd /app && pnpm --filter @schedulepro/db exec prisma migrate deploy && cd /app/apps/api && node --loader ts-node/esm --require reflect-metadata src/main.ts"
+CMD sh -c "cd /app && pnpm --filter @schedulepro/db exec prisma db push --skip-generate && cd /app/apps/api && node --loader ts-node/esm --require reflect-metadata src/main.ts"
