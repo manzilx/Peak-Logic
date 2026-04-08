@@ -4,19 +4,6 @@ import "reflect-metadata";
 import { initTelemetry } from "./common/telemetry/otel";
 initTelemetry();
 
-// Run Prisma migrations on startup (production)
-import { execSync } from "node:child_process";
-try {
-  console.log("[migrate] Running Prisma migrations...");
-  execSync("npx prisma migrate deploy --schema=/app/packages/db/prisma/schema.prisma", {
-    stdio: "inherit",
-    cwd: "/app"
-  });
-  console.log("[migrate] Prisma migrations complete.");
-} catch (e) {
-  console.error("[migrate] Prisma migrate deploy failed:", e);
-}
-
 import { NestFactory } from "@nestjs/core";
 import { FastifyAdapter } from "@nestjs/platform-fastify";
 import type { NestFastifyApplication } from "@nestjs/platform-fastify";
