@@ -6,16 +6,15 @@ initTelemetry();
 
 // Run Prisma migrations on startup (production)
 import { execSync } from "node:child_process";
-import { resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const schemaPath = resolve(__dirname, "../../../packages/db/prisma/schema.prisma");
 try {
-  console.log("Running Prisma migrations...");
-  execSync(`npx prisma migrate deploy --schema=${schemaPath}`, { stdio: "inherit" });
-  console.log("Prisma migrations complete.");
-} catch {
-  console.warn("Prisma migrate deploy failed or skipped");
+  console.log("[migrate] Running Prisma migrations...");
+  execSync("npx prisma migrate deploy --schema=/app/packages/db/prisma/schema.prisma", {
+    stdio: "inherit",
+    cwd: "/app"
+  });
+  console.log("[migrate] Prisma migrations complete.");
+} catch (e) {
+  console.error("[migrate] Prisma migrate deploy failed:", e);
 }
 
 import { NestFactory } from "@nestjs/core";
