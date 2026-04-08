@@ -9,7 +9,7 @@ export default async function WhiteboardPage({ params }: Props) {
   const { projectId } = await params;
   const apiBaseUrl = getApiBaseUrl();
   const engineBaseUrl =
-    process.env.SCHEDULER_ENGINE_URL ?? "http://localhost:8000";
+    process.env.NEXT_PUBLIC_ENGINE_URL ?? "http://localhost:8000";
 
   return (
     <>
