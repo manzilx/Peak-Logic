@@ -60,6 +60,7 @@ export default async function BaselinesPage({ params }: BaselinesPageProps) {
                 <th>Activities</th>
                 <th>Approved By</th>
                 <th>Created</th>
+                <th>Last Updated</th>
               </tr>
             </thead>
             <tbody>
@@ -110,6 +111,13 @@ export default async function BaselinesPage({ params }: BaselinesPageProps) {
                       {b.createdAt
                         ? new Date(b.createdAt).toLocaleDateString()
                         : "-"}
+                    </td>
+                    <td className="muted">
+                      {b.approvedAt
+                        ? new Date(b.approvedAt).toLocaleDateString() +
+                          " " +
+                          new Date(b.approvedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                        : b.baselineType === "ORIGINAL" ? "Frozen" : "-"}
                     </td>
                   </tr>
                 );

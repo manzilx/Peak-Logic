@@ -227,12 +227,22 @@ export class ComputeQueueWorker implements OnModuleInit, OnModuleDestroy {
         }),
       ]);
 
-      // Update the baseline description with timestamp
+      // Stamp BL-1 with the update date so it's clear when this forecast was taken
+      const now = new Date();
+      const dateStr = now.toISOString().split("T")[0];
       await prisma.baseline.update({
         where: { id: forecast.id },
         data: {
-          description: `Auto-updated after CPM on ${new Date().toISOString().split("T")[0]}`,
+          name: `BL-1 Forecast Schedule (${dateStr})`,
+          description: `Schedule forecast as of ${dateStr}. Auto-updated after CPM run.`,
+          approvedAt: now,
         },
+      });
+
+      // Also update the project's dataDate to reflect the schedule update date
+      await prisma.project.update({
+        where: { id: projectId },
+        data: { dataDate: now },
       });
 
       this.logger.log(
