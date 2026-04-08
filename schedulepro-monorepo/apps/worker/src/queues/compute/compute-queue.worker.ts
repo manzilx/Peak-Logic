@@ -157,6 +157,11 @@ export class ComputeQueueWorker implements OnModuleInit, OnModuleDestroy {
           result
         }
       });
+
+      // After successful CPM, auto-update the FORECAST baseline (BL-1)
+      if (computeJob.type === "CPM" && status === "COMPLETED") {
+        await this.refreshForecastBaseline(engineProjectId);
+      }
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Unexpected compute worker error";
@@ -171,6 +176,72 @@ export class ComputeQueueWorker implements OnModuleInit, OnModuleDestroy {
       });
 
       throw error;
+    }
+  }
+
+  /**
+   * After CPM completes, refresh the FORECAST baseline with the latest
+   * computed activity dates. This keeps BL-1 in sync with the current schedule.
+   */
+  private async refreshForecastBaseline(projectId: string) {
+    try {
+      const forecast = await prisma.baseline.findFirst({
+        where: { projectId, baselineType: "FORECAST" },
+        orderBy: { createdAt: "asc" },
+      });
+
+      if (!forecast) {
+        this.logger.log("No FORECAST baseline found — skipping auto-update");
+        return;
+      }
+
+      const activities = await prisma.activity.findMany({
+        where: { projectId },
+        select: {
+          id: true,
+          earlyStart: true,
+          earlyFinish: true,
+          plannedStart: true,
+          plannedFinish: true,
+          duration: true,
+          totalFloat: true,
+          isCritical: true,
+        },
+      });
+
+      // Delete old baseline activities and insert fresh snapshot
+      await prisma.$transaction([
+        prisma.baselineActivity.deleteMany({
+          where: { baselineId: forecast.id },
+        }),
+        prisma.baselineActivity.createMany({
+          data: activities.map((a) => ({
+            baselineId: forecast.id,
+            activityId: a.id,
+            plannedStart: a.earlyStart ?? a.plannedStart ?? new Date(),
+            plannedFinish: a.earlyFinish ?? a.plannedFinish ?? new Date(),
+            duration: a.duration,
+            totalFloat: a.totalFloat,
+            isCritical: a.isCritical,
+          })),
+        }),
+      ]);
+
+      // Update the baseline description with timestamp
+      await prisma.baseline.update({
+        where: { id: forecast.id },
+        data: {
+          description: `Auto-updated after CPM on ${new Date().toISOString().split("T")[0]}`,
+        },
+      });
+
+      this.logger.log(
+        `FORECAST baseline "${forecast.name}" updated with ${activities.length} activities`
+      );
+    } catch (err) {
+      this.logger.warn(
+        `Failed to refresh FORECAST baseline: ${err instanceof Error ? err.message : err}`
+      );
     }
   }
 
