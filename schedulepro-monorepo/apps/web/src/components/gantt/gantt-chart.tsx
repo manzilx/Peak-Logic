@@ -108,28 +108,24 @@ export function GanttChart({ activities, dependencies }: GanttChartProps) {
         toDate(a.plannedStart!).getTime() - toDate(b.plannedStart!).getTime()
     );
 
-  if (sorted.length === 0) {
-    return (
-      <div className="empty-state">
-        <h3>No activities with dates</h3>
-        <p>Run a CPM calculation to compute activity dates.</p>
-      </div>
-    );
-  }
+  const isEmpty = sorted.length === 0;
 
   // Dynamic row height: compute to stay within canvas limits
   const maxChartHeight = MAX_CANVAS_DIM - HEADER_HEIGHT;
   const idealRowHeight = 36;
-  const ROW_HEIGHT = Math.max(16, Math.min(idealRowHeight, Math.floor(maxChartHeight / sorted.length)));
+  const ROW_HEIGHT = isEmpty ? idealRowHeight : Math.max(16, Math.min(idealRowHeight, Math.floor(maxChartHeight / sorted.length)));
   const BAR_HEIGHT = Math.max(10, ROW_HEIGHT - 8);
   const BAR_Y_OFFSET = (ROW_HEIGHT - BAR_HEIGHT) / 2;
 
-  // Timeline bounds
-  const projectStart = toDate(sorted[0].plannedStart!);
-  const projectEnd = sorted.reduce((latest, a) => {
-    const end = addDays(toDate(a.plannedStart!), Math.max(a.duration, 1));
-    return end > latest ? end : latest;
-  }, projectStart);
+  // Timeline bounds (use defaults when empty to keep hooks stable)
+  const defaultDate = new Date();
+  const projectStart = isEmpty ? defaultDate : toDate(sorted[0].plannedStart!);
+  const projectEnd = isEmpty
+    ? addDays(defaultDate, 30)
+    : sorted.reduce((latest, a) => {
+        const end = addDays(toDate(a.plannedStart!), Math.max(a.duration, 1));
+        return end > latest ? end : latest;
+      }, projectStart);
 
   // Pad timeline by 14 days on each side
   const timelineStart = addDays(projectStart, -14);
@@ -137,7 +133,7 @@ export function GanttChart({ activities, dependencies }: GanttChartProps) {
   const totalDays = daysBetween(timelineStart, timelineEnd);
 
   const chartWidth = totalDays * DAY_WIDTH;
-  const chartHeight = sorted.length * ROW_HEIGHT;
+  const chartHeight = isEmpty ? 0 : sorted.length * ROW_HEIGHT;
   const totalWidth = LABEL_WIDTH + chartWidth;
   const totalHeight = HEADER_HEIGHT + chartHeight;
 
@@ -169,7 +165,7 @@ export function GanttChart({ activities, dependencies }: GanttChartProps) {
   /* ---- Canvas rendering ---- */
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || isEmpty) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
@@ -483,7 +479,17 @@ export function GanttChart({ activities, dependencies }: GanttChartProps) {
       ctx.closePath();
       ctx.fill();
     });
-  }, [sorted, dependencies, totalWidth, totalHeight]);
+  }, [sorted, dependencies, totalWidth, totalHeight, isEmpty]);
+
+  // Empty state — rendered after all hooks to satisfy Rules of Hooks
+  if (isEmpty) {
+    return (
+      <div className="empty-state">
+        <h3>No activities with dates</h3>
+        <p>Run a CPM calculation to compute activity dates.</p>
+      </div>
+    );
+  }
 
   /* ---- Mouse hover for tooltip ---- */
   function handleMouseMove(e: React.MouseEvent<HTMLCanvasElement>) {
