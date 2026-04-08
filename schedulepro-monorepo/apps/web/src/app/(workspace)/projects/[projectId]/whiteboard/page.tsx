@@ -11,7 +11,7 @@ export default async function WhiteboardPage({ params }: Props) {
   const engineBaseUrl =
     process.env.NEXT_PUBLIC_ENGINE_URL ?? "http://localhost:8000";
   const tldrawLicenseKey =
-    process.env.NEXT_PUBLIC_TLDRAW_LICENSE_KEY ?? process.env.TLDRAW_LICENSE_KEY ?? "";
+    process.env.TLDRAW_LICENSE_KEY || "";
 
   return (
     <>
