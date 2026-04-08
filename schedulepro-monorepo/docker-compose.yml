@@ -1,0 +1,106 @@
+services:
+  # ── Infrastructure ─────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: schedulepro
+      POSTGRES_PASSWORD: schedulepro
+      POSTGRES_DB: schedulepro
+    # No host port mapping — only accessible to other containers
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U schedulepro"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    # No host port mapping — only accessible to other containers
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ── API ────────────────────────────────────────
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    ports:
+      - "4000:4000"
+    environment:
+      DATABASE_URL: postgresql://schedulepro:schedulepro@postgres:5432/schedulepro
+      REDIS_URL: redis://redis:6379
+      PORT: "4000"
+      NODE_ENV: development
+      SCHEDULER_ENGINE_URL: http://scheduler-engine:8000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # ── Worker ─────────────────────────────────────
+  worker:
+    build:
+      context: .
+      dockerfile: apps/worker/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://schedulepro:schedulepro@postgres:5432/schedulepro
+      REDIS_URL: redis://redis:6379
+      NODE_ENV: development
+      SCHEDULER_ENGINE_URL: http://scheduler-engine:8000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      scheduler-engine:
+        condition: service_healthy
+
+  # ── Scheduler Engine (Python/FastAPI) ──────────
+  scheduler-engine:
+    build:
+      context: .
+      dockerfile: services/scheduler-engine/Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://schedulepro:schedulepro@postgres:5432/schedulepro
+      XAI_API_KEY: ${XAI_API_KEY:-}
+      GROK_MODEL: ${GROK_MODEL:-grok-4-1-fast-reasoning}
+      VOYAGE_API_KEY: ${VOYAGE_API_KEY:-}
+      VOYAGE_EMBED_MODEL: ${VOYAGE_EMBED_MODEL:-voyage-3-lite}
+      VOYAGE_RERANK_MODEL: ${VOYAGE_RERANK_MODEL:-rerank-2.5-lite}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ── Web (Next.js) ──────────────────────────────
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:4000
+        NEXT_PUBLIC_ENGINE_URL: http://localhost:8000
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      API_URL: http://api:4000
+      TLDRAW_LICENSE_KEY: ${TLDRAW_LICENSE_KEY:-}
+    depends_on:
+      - api
+      - scheduler-engine
+
+volumes:
+  pgdata:
