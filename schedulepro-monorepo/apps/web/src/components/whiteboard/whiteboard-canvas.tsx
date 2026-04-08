@@ -1710,6 +1710,7 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl }: Props
       {/* tldraw Canvas */}
       <div style={{ position: "absolute", inset: 0 }}>
         <Tldraw
+          licenseKey={process.env.NEXT_PUBLIC_TLDRAW_LICENSE_KEY}
           shapeUtils={customShapeUtils}
           onMount={(editor) => {
             editorRef.current = editor;
