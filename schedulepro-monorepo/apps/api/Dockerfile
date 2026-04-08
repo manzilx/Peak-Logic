@@ -21,6 +21,8 @@ COPY apps/api apps/api
 RUN pnpm --filter @schedulepro/db exec prisma generate
 
 # ── Run ────────────────────────────────────────
+RUN mkdir -p /app/apps/api/uploads
+
 ENV NODE_ENV=production
 EXPOSE 4000
 
