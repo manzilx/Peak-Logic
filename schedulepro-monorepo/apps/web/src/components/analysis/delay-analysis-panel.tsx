@@ -4,7 +4,6 @@ import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { Button } from "@schedulepro/ui";
 import { getApiClient } from "../../lib/api/client";
 import { runTiaAction, aiChatAction } from "../../app/(workspace)/projects/[projectId]/delay-analysis/actions";
-import { GanttChart } from "../gantt/gantt-chart";
 import {
   simulateWhatIf,
   delayEventToChanges,
@@ -332,18 +331,6 @@ function addWorkingDays(startDate: string, days: number): string {
 
 // ── Component ────────────────────────────────────────────────────
 
-// Type used locally for the Gantt section
-type GanttBar = {
-  id: string;
-  code: string;
-  name: string;
-  duration: number;
-  plannedStart: string | null;
-  status: string;
-  isCritical: boolean;
-  percentComplete: number;
-};
-
 export function DelayAnalysisPanel({
   projectId,
   apiBaseUrl,
@@ -449,66 +436,79 @@ export function DelayAnalysisPanel({
     return simulateWhatIf(baselineSimActivities, simDependencies, changes);
   }, [ganttEventId, delayEvents, baselineSimActivities, simDependencies]);
 
-  // Build Gantt data — filter to impacted + critical (either pre or post) activities
+  // Build critical-path comparison data — baseline critical path vs scenario critical path
   const ganttData = useMemo(() => {
     if (!ganttSimResult) return null;
 
-    const origById = new Map(baselineSimActivities.map((a) => [a.id, a]));
     const {
       activities: scenarioActivities,
       criticalIds,
       originalCriticalIds,
     } = ganttSimResult;
 
-    // Find activities whose dates/duration/critical flag changed
-    const impactedIds = new Set<string>();
+    type CpBar = {
+      id: string;
+      code: string;
+      name: string;
+      startMs: number;
+      finishMs: number;
+      durationDays: number;
+      wasCritical: boolean;
+      isCriticalNow: boolean;
+    };
+
+    const toMs = (s: string | null): number | null =>
+      s ? new Date(s + "T00:00:00").getTime() : null;
+
+    // Baseline critical path — activities that were on the original critical path
+    const baselineBars: CpBar[] = [];
+    baselineSimActivities.forEach((a) => {
+      if (!a.isCritical) return;
+      const startMs = toMs(a.plannedStart);
+      if (startMs == null) return;
+      const finishMs = startMs + Math.max(a.duration, 0) * 86400000;
+      baselineBars.push({
+        id: a.id,
+        code: a.code,
+        name: a.name,
+        startMs,
+        finishMs,
+        durationDays: a.duration,
+        wasCritical: true,
+        isCriticalNow: criticalIds.has(a.id),
+      });
+    });
+
+    // Scenario critical path — activities on the critical path AFTER the delay cascades
+    const scenarioBars: CpBar[] = [];
     scenarioActivities.forEach((a) => {
-      const orig = origById.get(a.id);
-      if (!orig) return;
-      if (
-        a.plannedStart !== orig.plannedStart ||
-        a.duration !== orig.duration ||
-        a.isCritical !== orig.isCritical
-      ) {
-        impactedIds.add(a.id);
-      }
-    });
-    // Always include critical path activities (both before and after)
-    criticalIds.forEach((id) => impactedIds.add(id));
-    originalCriticalIds.forEach((id) => impactedIds.add(id));
-
-    const toGanttBar = (a: SimActivity): GanttBar => ({
-      id: a.id,
-      code: a.code,
-      name: a.name,
-      duration: a.duration,
-      plannedStart: a.plannedStart,
-      status: a.status,
-      isCritical: a.isCritical,
-      percentComplete: a.percentComplete ?? 0,
+      if (!a.isCritical) return;
+      const startMs = toMs(a.plannedStart);
+      if (startMs == null) return;
+      const finishMs = startMs + Math.max(a.duration, 0) * 86400000;
+      scenarioBars.push({
+        id: a.id,
+        code: a.code,
+        name: a.name,
+        startMs,
+        finishMs,
+        durationDays: a.duration,
+        wasCritical: originalCriticalIds.has(a.id),
+        isCriticalNow: true,
+      });
     });
 
-    const scenarioGantt = scenarioActivities
-      .filter((a) => impactedIds.has(a.id) && a.plannedStart)
-      .map(toGanttBar);
+    baselineBars.sort((x, y) => x.startMs - y.startMs);
+    scenarioBars.sort((x, y) => x.startMs - y.startMs);
 
-    const baselineGantt = baselineSimActivities
-      .filter((a) => impactedIds.has(a.id) && a.plannedStart)
-      .map(toGanttBar);
+    if (baselineBars.length === 0 && scenarioBars.length === 0) return null;
 
-    const visibleIds = new Set(scenarioGantt.map((a) => a.id));
-    const visibleDeps = dependencies
-      .filter(
-        (d) =>
-          visibleIds.has(d.predecessorId) && visibleIds.has(d.successorId)
-      )
-      .map((d) => ({
-        id: d.id,
-        predecessorId: d.predecessorId,
-        successorId: d.successorId,
-        type: d.type,
-        lagDays: d.lagDays,
-      }));
+    // Timeline bounds
+    const allMs: number[] = [];
+    baselineBars.forEach((b) => allMs.push(b.startMs, b.finishMs));
+    scenarioBars.forEach((b) => allMs.push(b.startMs, b.finishMs));
+    const minMs = Math.min(...allMs);
+    const maxMs = Math.max(...allMs);
 
     // Diff critical ids
     const criticalIdsAdded: string[] = [];
@@ -520,32 +520,32 @@ export function DelayAnalysisPanel({
       if (!criticalIds.has(id)) criticalIdsRemoved.push(id);
     });
 
-    // Baseline project finish (latest original finish among all activities)
-    let baselineFinishTime = 0;
-    baselineSimActivities.forEach((a) => {
-      if (!a.plannedStart) return;
-      const start = new Date(a.plannedStart + "T00:00:00").getTime();
-      const finish = start + Math.max(a.duration, 0) * 86400000;
-      if (finish > baselineFinishTime) baselineFinishTime = finish;
-    });
+    // Baseline project finish (rightmost baseline-critical activity finish)
+    const baselineFinishMs = baselineBars.length > 0
+      ? Math.max(...baselineBars.map((b) => b.finishMs))
+      : 0;
     const baselineFinish =
-      baselineFinishTime > 0
-        ? new Date(baselineFinishTime).toISOString().slice(0, 10)
+      baselineFinishMs > 0
+        ? new Date(baselineFinishMs).toISOString().slice(0, 10)
         : "—";
+    const scenarioFinishMs = scenarioBars.length > 0
+      ? Math.max(...scenarioBars.map((b) => b.finishMs))
+      : 0;
 
     return {
-      activities: scenarioGantt,
-      baselineActivities: baselineGantt,
-      dependencies: visibleDeps,
-      visibleCount: scenarioGantt.length,
-      totalCount: scenarioActivities.length,
-      criticalIdsAdded,
-      criticalIdsRemoved,
+      baselineBars,
+      scenarioBars,
+      minMs,
+      maxMs,
+      baselineFinishMs,
+      scenarioFinishMs,
+      baselineFinish,
       projectFinish: ganttSimResult.projectFinish,
       deltaDays: ganttSimResult.deltaDays,
-      baselineFinish,
+      criticalIdsAdded,
+      criticalIdsRemoved,
     };
-  }, [ganttSimResult, baselineSimActivities, dependencies]);
+  }, [ganttSimResult, baselineSimActivities]);
 
   // Auto-select first delay event with affected activities for Gantt preview
   useEffect(() => {
@@ -929,7 +929,7 @@ export function DelayAnalysisPanel({
   const tabs = [
     { key: "events" as const, label: "Delay Events" },
     { key: "results" as const, label: "Impact Analysis" },
-    { key: "gantt" as const, label: "Baseline vs Scenario" },
+    { key: "gantt" as const, label: "Critical Path Impact" },
     { key: "waterfall" as const, label: "Waterfall" },
     { key: "eot" as const, label: "EOT Summary" },
     { key: "ai" as const, label: "AI Advisor" },
@@ -1858,7 +1858,7 @@ export function DelayAnalysisPanel({
         </>
       )}
 
-      {/* ── Baseline vs Scenario Gantt Tab ── */}
+      {/* ── Critical Path Impact Tab ── */}
       {activeTab === "gantt" && (
         <>
           {/* Event selector */}
@@ -1921,96 +1921,542 @@ export function DelayAnalysisPanel({
                   ? "Create a delay event first to see how it shifts the critical path"
                   : dependencies.length === 0
                   ? "No dependencies loaded — the simulator needs the dependency network to compute impact"
-                  : "Choose a delay event above to see its baseline-vs-scenario Gantt"}
+                  : "Choose a delay event above to see how the critical path moves"}
               </p>
             </div>
           ) : (
-            <div className="card">
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  marginBottom: "1rem",
-                  flexWrap: "wrap",
-                  gap: 12,
-                }}
-              >
-                <div>
-                  <h3 style={{ margin: 0 }}>Baseline vs. Delay Impact Gantt</h3>
-                  <p
-                    className="muted"
-                    style={{ fontSize: 12, margin: "4px 0 0" }}
+            (() => {
+              const {
+                baselineBars,
+                scenarioBars,
+                minMs,
+                maxMs,
+                baselineFinishMs,
+                scenarioFinishMs,
+                baselineFinish,
+                projectFinish,
+                deltaDays,
+                criticalIdsAdded,
+                criticalIdsRemoved,
+              } = ganttData;
+
+              // Timeline with 3% padding (min 1 day) on each side
+              const rawSpan = maxMs - minMs;
+              const pad = Math.max(rawSpan * 0.03, 86400000);
+              const tMin = minMs - pad;
+              const tSpan = rawSpan + pad * 2;
+              const toPct = (ms: number) => ((ms - tMin) / tSpan) * 100;
+
+              // 6 evenly-spaced date ticks
+              const tickCount = 6;
+              const ticks: { label: string; pct: number }[] = [];
+              for (let i = 0; i <= tickCount; i++) {
+                const t = tMin + (tSpan * i) / tickCount;
+                ticks.push({
+                  label: new Date(t).toISOString().slice(0, 10),
+                  pct: (i / tickCount) * 100,
+                });
+              }
+
+              return (
+                <div className="card">
+                  {/* Header */}
+                  <div style={{ marginBottom: "1rem" }}>
+                    <h3 style={{ margin: 0, marginBottom: 4 }}>
+                      Critical Path Impact
+                    </h3>
+                    <p
+                      className="muted"
+                      style={{ fontSize: 12, margin: 0 }}
+                    >
+                      How the critical path shifts when the selected delay
+                      event cascades — baseline on top, scenario below.
+                    </p>
+                  </div>
+
+                  {/* Summary strip */}
+                  <div
+                    style={{
+                      display: "flex",
+                      gap: 12,
+                      marginBottom: "1.25rem",
+                      flexWrap: "wrap",
+                    }}
                   >
-                    Showing {ganttData.visibleCount} impacted &amp; critical
-                    activities (of {ganttData.totalCount} total)
-                  </p>
-                </div>
-                <div style={{ display: "flex", gap: 16, fontSize: 12 }}>
-                  <div>
-                    <div className="muted">Baseline Finish</div>
-                    <div style={{ fontWeight: 700 }}>
-                      {ganttData.baselineFinish}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="muted">Scenario Finish</div>
                     <div
                       style={{
-                        fontWeight: 700,
-                        color:
-                          ganttData.deltaDays > 0 ? "#dc2626" : "#16a34a",
+                        padding: "10px 14px",
+                        background: "#f1f5f9",
+                        borderRadius: 8,
+                        flex: "1 1 140px",
                       }}
                     >
-                      {ganttData.projectFinish}
+                      <div style={{ fontSize: 11, color: "#64748b" }}>
+                        Baseline Finish
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 16,
+                          fontWeight: 700,
+                          color: "#475569",
+                        }}
+                      >
+                        {baselineFinish}
+                      </div>
                     </div>
-                  </div>
-                  <div>
-                    <div className="muted">Slip</div>
                     <div
                       style={{
-                        fontWeight: 700,
-                        color:
-                          ganttData.deltaDays > 0 ? "#dc2626" : "#16a34a",
+                        padding: "10px 14px",
+                        background: "#fef2f2",
+                        borderRadius: 8,
+                        flex: "1 1 140px",
+                        border:
+                          deltaDays > 0 ? "1px solid #fecaca" : undefined,
                       }}
                     >
-                      {ganttData.deltaDays > 0
-                        ? `+${ganttData.deltaDays}d`
-                        : "0d"}
+                      <div style={{ fontSize: 11, color: "#dc2626" }}>
+                        Scenario Finish
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 16,
+                          fontWeight: 700,
+                          color: deltaDays > 0 ? "#dc2626" : "#16a34a",
+                        }}
+                      >
+                        {projectFinish}
+                      </div>
+                    </div>
+                    <div
+                      style={{
+                        padding: "10px 14px",
+                        background: deltaDays > 0 ? "#fee2e2" : "#f0fdf4",
+                        borderRadius: 8,
+                        flex: "1 1 100px",
+                      }}
+                    >
+                      <div style={{ fontSize: 11, color: "#64748b" }}>
+                        Slip
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 16,
+                          fontWeight: 700,
+                          color: deltaDays > 0 ? "#dc2626" : "#16a34a",
+                        }}
+                      >
+                        {deltaDays > 0 ? `+${deltaDays}d` : "0d"}
+                      </div>
+                    </div>
+                    <div
+                      style={{
+                        padding: "10px 14px",
+                        background: "#f1f5f9",
+                        borderRadius: 8,
+                        flex: "1 1 160px",
+                      }}
+                    >
+                      <div style={{ fontSize: 11, color: "#64748b" }}>
+                        Critical Path Change
+                      </div>
+                      <div style={{ fontSize: 14, fontWeight: 700 }}>
+                        <span style={{ color: "#dc2626" }}>
+                          +{criticalIdsAdded.length}
+                        </span>
+                        {" / "}
+                        <span style={{ color: "#16a34a" }}>
+                          −{criticalIdsRemoved.length}
+                        </span>
+                        <span
+                          style={{
+                            color: "#64748b",
+                            fontSize: 11,
+                            fontWeight: 400,
+                          }}
+                        >
+                          {" "}
+                          activities
+                        </span>
+                      </div>
                     </div>
                   </div>
-                  <div>
-                    <div className="muted">Critical +/−</div>
-                    <div style={{ fontWeight: 700 }}>
-                      <span style={{ color: "#dc2626" }}>
-                        +{ganttData.criticalIdsAdded.length}
-                      </span>{" "}
-                      /{" "}
-                      <span style={{ color: "#16a34a" }}>
-                        −{ganttData.criticalIdsRemoved.length}
+
+                  {/* Chart */}
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "110px 1fr",
+                      border: "1px solid #e2e8f0",
+                      borderRadius: 8,
+                      overflow: "hidden",
+                    }}
+                  >
+                    {/* Axis row: empty label + date ticks */}
+                    <div
+                      style={{
+                        height: 28,
+                        background: "#f8fafc",
+                        borderBottom: "1px solid #e2e8f0",
+                        borderRight: "1px solid #e2e8f0",
+                      }}
+                    />
+                    <div
+                      style={{
+                        position: "relative",
+                        height: 28,
+                        background: "#f8fafc",
+                        borderBottom: "1px solid #e2e8f0",
+                      }}
+                    >
+                      {ticks.map((tick, i) => (
+                        <div
+                          key={i}
+                          style={{
+                            position: "absolute",
+                            left: `${tick.pct}%`,
+                            top: 0,
+                            bottom: 0,
+                            fontSize: 10,
+                            color: "#64748b",
+                            transform:
+                              i === 0
+                                ? "translateX(0)"
+                                : i === tickCount
+                                ? "translateX(-100%)"
+                                : "translateX(-50%)",
+                            padding: "7px 4px 0",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {tick.label}
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Baseline label */}
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "flex-end",
+                        padding: "0 12px",
+                        background: "#f8fafc",
+                        borderRight: "1px solid #e2e8f0",
+                        borderBottom: "1px solid #e2e8f0",
+                        fontSize: 11,
+                        fontWeight: 700,
+                        color: "#475569",
+                        letterSpacing: "0.05em",
+                      }}
+                    >
+                      BASELINE
+                    </div>
+
+                    {/* Baseline track */}
+                    <div
+                      style={{
+                        position: "relative",
+                        height: 56,
+                        background: "#fff",
+                        borderBottom: "1px solid #e2e8f0",
+                      }}
+                    >
+                      {/* Guide lines */}
+                      {ticks.map((tick, i) => (
+                        <div
+                          key={`bg-${i}`}
+                          style={{
+                            position: "absolute",
+                            left: `${tick.pct}%`,
+                            top: 0,
+                            bottom: 0,
+                            borderLeft: "1px dashed #f1f5f9",
+                          }}
+                        />
+                      ))}
+                      {/* Baseline finish marker */}
+                      {baselineFinishMs > 0 && (
+                        <div
+                          style={{
+                            position: "absolute",
+                            left: `${toPct(baselineFinishMs)}%`,
+                            top: 0,
+                            bottom: 0,
+                            borderLeft: "2px dashed #475569",
+                            opacity: 0.6,
+                          }}
+                        />
+                      )}
+                      {/* Bars */}
+                      {baselineBars.map((bar) => {
+                        const leftPct = toPct(bar.startMs);
+                        const widthPct = Math.max(
+                          toPct(bar.finishMs) - leftPct,
+                          0.3
+                        );
+                        const startLabel = new Date(bar.startMs)
+                          .toISOString()
+                          .slice(0, 10);
+                        const finishLabel = new Date(bar.finishMs)
+                          .toISOString()
+                          .slice(0, 10);
+                        return (
+                          <div
+                            key={bar.id}
+                            title={`${bar.code} — ${bar.name}\n${startLabel} → ${finishLabel} (${bar.durationDays}d)`}
+                            style={{
+                              position: "absolute",
+                              left: `${leftPct}%`,
+                              width: `${widthPct}%`,
+                              top: 12,
+                              height: 32,
+                              background: "#64748b",
+                              borderRadius: 4,
+                              display: "flex",
+                              alignItems: "center",
+                              paddingLeft: 6,
+                              paddingRight: 6,
+                              color: "#fff",
+                              fontSize: 10,
+                              fontWeight: 600,
+                              overflow: "hidden",
+                              whiteSpace: "nowrap",
+                              textOverflow: "ellipsis",
+                              boxShadow: "0 1px 2px rgba(0,0,0,0.1)",
+                            }}
+                          >
+                            {bar.code}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Scenario label */}
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "flex-end",
+                        padding: "0 12px",
+                        background: "#fef2f2",
+                        borderRight: "1px solid #e2e8f0",
+                        fontSize: 11,
+                        fontWeight: 700,
+                        color: "#dc2626",
+                        letterSpacing: "0.05em",
+                      }}
+                    >
+                      SCENARIO
+                    </div>
+
+                    {/* Scenario track */}
+                    <div
+                      style={{
+                        position: "relative",
+                        height: 56,
+                        background: "#fffbfb",
+                      }}
+                    >
+                      {/* Guide lines */}
+                      {ticks.map((tick, i) => (
+                        <div
+                          key={`sg-${i}`}
+                          style={{
+                            position: "absolute",
+                            left: `${tick.pct}%`,
+                            top: 0,
+                            bottom: 0,
+                            borderLeft: "1px dashed #fee2e2",
+                          }}
+                        />
+                      ))}
+                      {/* Baseline finish marker (ghost reference) */}
+                      {baselineFinishMs > 0 && (
+                        <div
+                          style={{
+                            position: "absolute",
+                            left: `${toPct(baselineFinishMs)}%`,
+                            top: 0,
+                            bottom: 0,
+                            borderLeft: "2px dashed #475569",
+                            opacity: 0.35,
+                          }}
+                        />
+                      )}
+                      {/* Scenario finish marker */}
+                      {scenarioFinishMs > 0 && (
+                        <div
+                          style={{
+                            position: "absolute",
+                            left: `${toPct(scenarioFinishMs)}%`,
+                            top: 0,
+                            bottom: 0,
+                            borderLeft: "2px dashed #dc2626",
+                          }}
+                        />
+                      )}
+                      {/* Bars */}
+                      {scenarioBars.map((bar) => {
+                        const leftPct = toPct(bar.startMs);
+                        const widthPct = Math.max(
+                          toPct(bar.finishMs) - leftPct,
+                          0.3
+                        );
+                        const startLabel = new Date(bar.startMs)
+                          .toISOString()
+                          .slice(0, 10);
+                        const finishLabel = new Date(bar.finishMs)
+                          .toISOString()
+                          .slice(0, 10);
+                        const isNew = !bar.wasCritical;
+                        return (
+                          <div
+                            key={bar.id}
+                            title={`${bar.code} — ${bar.name}\n${startLabel} → ${finishLabel} (${bar.durationDays}d)${isNew ? "\nNEW on critical path" : ""}`}
+                            style={{
+                              position: "absolute",
+                              left: `${leftPct}%`,
+                              width: `${widthPct}%`,
+                              top: 12,
+                              height: 32,
+                              background: isNew ? "#b91c1c" : "#dc2626",
+                              border: isNew ? "2px solid #7f1d1d" : "none",
+                              borderRadius: 4,
+                              display: "flex",
+                              alignItems: "center",
+                              paddingLeft: 6,
+                              paddingRight: 6,
+                              color: "#fff",
+                              fontSize: 10,
+                              fontWeight: 600,
+                              overflow: "hidden",
+                              whiteSpace: "nowrap",
+                              textOverflow: "ellipsis",
+                              boxShadow: "0 1px 2px rgba(0,0,0,0.1)",
+                            }}
+                          >
+                            {bar.code}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Legend */}
+                  <div
+                    style={{
+                      display: "flex",
+                      gap: 20,
+                      fontSize: 11,
+                      marginTop: 12,
+                      flexWrap: "wrap",
+                      color: "#475569",
+                      alignItems: "center",
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: 22,
+                          height: 12,
+                          background: "#64748b",
+                          borderRadius: 2,
+                        }}
+                      />
+                      <span>Baseline critical activity</span>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: 22,
+                          height: 12,
+                          background: "#dc2626",
+                          borderRadius: 2,
+                        }}
+                      />
+                      <span>Scenario critical activity</span>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: 22,
+                          height: 12,
+                          background: "#b91c1c",
+                          border: "2px solid #7f1d1d",
+                          borderRadius: 2,
+                          boxSizing: "border-box",
+                        }}
+                      />
+                      <span>Newly critical (not on original path)</span>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: 2,
+                          height: 16,
+                          borderLeft: "2px dashed #475569",
+                        }}
+                      />
+                      <span>Baseline finish</span>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: 2,
+                          height: 16,
+                          borderLeft: "2px dashed #dc2626",
+                        }}
+                      />
+                      <span>
+                        Scenario finish
+                        {deltaDays > 0 ? ` (+${deltaDays}d slip)` : ""}
                       </span>
                     </div>
                   </div>
+
+                  <p
+                    className="muted"
+                    style={{ fontSize: 11, marginTop: 12 }}
+                  >
+                    Only <strong>critical-path</strong> activities are
+                    shown. Each bar is placed at its scheduled time on a
+                    shared date axis — watch how scenario bars shift right
+                    compared to baseline, and how the dashed finish lines
+                    diverge. That gap is the slip.
+                  </p>
                 </div>
-              </div>
-
-              <GanttChart
-                activities={ganttData.activities}
-                dependencies={ganttData.dependencies}
-                baselineActivities={ganttData.baselineActivities}
-                baselineLabel="Baseline (before delay)"
-              />
-
-              <p
-                className="muted"
-                style={{ fontSize: 11, marginTop: 10 }}
-              >
-                <strong>Dark charcoal bars</strong> show the baseline
-                (original dates). <strong>Coloured bars</strong> show the
-                scenario after applying the selected delay event. Red bars
-                indicate activities that are critical in the scenario.
-              </p>
-            </div>
+              );
+            })()
           )}
         </>
       )}
