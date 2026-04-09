@@ -35,8 +35,12 @@ export interface SimDependency {
 
 export interface SimChange {
   activityId: string;
-  kind: "delay" | "duration";
-  /** For "delay": days to push the activity's start. For "duration": new total duration in days. */
+  kind: "delay" | "duration" | "duration_delta";
+  /**
+   * For "delay": days to push the activity's start.
+   * For "duration": new total duration in days (absolute).
+   * For "duration_delta": days to ADD to the existing duration.
+   */
   value: number;
 }
 
@@ -138,8 +142,21 @@ interface ActState {
 export function simulateWhatIf(
   activities: SimActivity[],
   dependencies: SimDependency[],
-  change: SimChange
+  changeInput: SimChange | SimChange[]
 ): SimResult {
+  // Normalize changes to an array and build a lookup by activity id.
+  // Multiple changes can target different activities (a delay event with
+  // many affected activities) OR the same activity (stacked delays).
+  const changes: SimChange[] = Array.isArray(changeInput)
+    ? changeInput
+    : [changeInput];
+  const changesByActivity = new Map<string, SimChange[]>();
+  for (const c of changes) {
+    if (!changesByActivity.has(c.activityId))
+      changesByActivity.set(c.activityId, []);
+    changesByActivity.get(c.activityId)!.push(c);
+  }
+
   // Build lookup maps
   const actMap = new Map(activities.map((a) => [a.id, a]));
   const depsBySucc = new Map<string, SimDependency[]>();
@@ -179,7 +196,11 @@ export function simulateWhatIf(
 
   const order = topoSort(activities, dependencies);
 
-  // Initialize state from original plannedStart, then apply the user change
+  // Track the minimum start imposed by user-applied "delay" changes,
+  // so the forward pass can't undo them.
+  const delayMinStart = new Map<string, Date>();
+
+  // Initialize state from original plannedStart, then apply user changes
   const state = new Map<string, ActState>();
   for (const id of order) {
     const a = actMap.get(id);
@@ -188,12 +209,19 @@ export function simulateWhatIf(
     let duration = a.duration;
     let start = origStart;
 
-    // Apply user-requested change to the target activity only
-    if (id === change.activityId) {
-      if (change.kind === "delay") {
-        start = addDays(origStart, change.value);
-      } else {
-        duration = Math.max(0, change.value);
+    const applicable = changesByActivity.get(id);
+    if (applicable) {
+      for (const c of applicable) {
+        if (c.kind === "delay") {
+          const newStart = addDays(origStart, c.value);
+          if (newStart > start) start = newStart;
+          const existing = delayMinStart.get(id);
+          if (!existing || newStart > existing) delayMinStart.set(id, newStart);
+        } else if (c.kind === "duration") {
+          duration = Math.max(0, c.value);
+        } else if (c.kind === "duration_delta") {
+          duration = Math.max(0, duration + c.value);
+        }
       }
     }
 
@@ -250,11 +278,10 @@ export function simulateWhatIf(
       }
     }
 
-    // Don't move the user-targeted activity start backwards from the applied change
-    if (id === change.activityId && change.kind === "delay") {
-      const applied = addDays(parseDate(a.plannedStart) ?? projectOrigin, change.value);
-      if (bestStart < applied) bestStart = applied;
-    }
+    // Don't allow the forward pass to move a user-delayed activity earlier
+    // than the explicit delay floor.
+    const floor = delayMinStart.get(id);
+    if (floor && bestStart < floor) bestStart = floor;
 
     cur.start = bestStart;
     cur.finish = addDays(bestStart, Math.max(cur.duration, 0));
@@ -326,3 +353,56 @@ export function simulateWhatIf(
     impactedCount,
   };
 }
+
+// ── Delay event → SimChange[] adapter ─────────────────────────────
+
+/**
+ * A delay event as it comes back from the API / Prisma model.
+ * Uses camelCase like the other frontend types.
+ */
+export interface DelayEventLike {
+  id: string;
+  name: string;
+  delayType: string; // "duration_extension" | "late_start" | "suspension" | "added_activity"
+  durationDays: number;
+  affectedActivityIds?: string[];
+}
+
+/**
+ * Convert a delay event into simulator changes, one per affected activity.
+ *
+ * - DURATION_EXTENSION: each activity gets its duration extended by durationDays
+ * - LATE_START: each activity's start is pushed by durationDays
+ * - SUSPENSION: same effect as LATE_START at this approximation level
+ *   (the whole affected chain is blocked for N days)
+ * - ADDED_ACTIVITY: same as suspension
+ */
+export function delayEventToChanges(event: DelayEventLike): SimChange[] {
+  const ids = event.affectedActivityIds ?? [];
+  if (ids.length === 0 || event.durationDays <= 0) return [];
+
+  const type = (event.delayType || "duration_extension").toLowerCase();
+  const kind: SimChange["kind"] =
+    type === "duration_extension" ? "duration_delta" : "delay";
+
+  return ids.map((activityId) => ({
+    activityId,
+    kind,
+    value: event.durationDays,
+  }));
+}
+
+/**
+ * Merge multiple delay events into a single set of changes.
+ * When two events target the same activity, the effects stack.
+ */
+export function delayEventsToChanges(
+  events: DelayEventLike[]
+): SimChange[] {
+  const result: SimChange[] = [];
+  for (const ev of events) {
+    result.push(...delayEventToChanges(ev));
+  }
+  return result;
+}
+

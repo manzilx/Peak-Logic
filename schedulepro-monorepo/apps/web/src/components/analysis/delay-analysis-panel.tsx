@@ -1,9 +1,16 @@
 "use client";
 
-import { useState, useCallback, useRef, useEffect } from "react";
+import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { Button } from "@schedulepro/ui";
 import { getApiClient } from "../../lib/api/client";
 import { runTiaAction, aiChatAction } from "../../app/(workspace)/projects/[projectId]/delay-analysis/actions";
+import { GanttChart } from "../gantt/gantt-chart";
+import {
+  simulateWhatIf,
+  delayEventToChanges,
+  type SimActivity,
+  type SimDependency,
+} from "../../lib/what-if/simulator";
 
 // ── Types ────────────────────────────────────────────────────────
 
@@ -15,6 +22,18 @@ interface Activity {
   totalFloat: number | null;
   isCritical: boolean;
   status: string;
+  plannedStart?: string | null;
+  earlyStart?: string | null;
+  earlyFinish?: string | null;
+  percentComplete?: number;
+}
+
+interface Dependency {
+  id: string;
+  predecessorId: string;
+  successorId: string;
+  type: string;
+  lagDays: number;
 }
 
 interface DelayEvent {
@@ -82,6 +101,7 @@ interface Props {
   projectId: string;
   apiBaseUrl: string;
   initialActivities: Activity[];
+  initialDependencies?: Dependency[];
   initialDelayEvents: DelayEvent[];
 }
 
@@ -312,21 +332,37 @@ function addWorkingDays(startDate: string, days: number): string {
 
 // ── Component ────────────────────────────────────────────────────
 
+// Type used locally for the Gantt section
+type GanttBar = {
+  id: string;
+  code: string;
+  name: string;
+  duration: number;
+  plannedStart: string | null;
+  status: string;
+  isCritical: boolean;
+  percentComplete: number;
+};
+
 export function DelayAnalysisPanel({
   projectId,
   apiBaseUrl,
   initialActivities,
+  initialDependencies,
   initialDelayEvents,
 }: Props) {
   const [activities] = useState(initialActivities);
+  const [dependencies] = useState<Dependency[]>(initialDependencies ?? []);
   const [delayEvents, setDelayEvents] = useState(initialDelayEvents);
+  // Which delay event is being previewed in the baseline-vs-scenario Gantt
+  const [ganttEventId, setGanttEventId] = useState<string | null>(null);
   const [tiaResult, setTiaResult] = useState<TiaResult | null>(null);
   const [isRunningTia, setIsRunningTia] = useState(false);
   const [aiEnhancement, setAiEnhancement] = useState<AiEnhancement | null>(null);
   const [isEnhancing, setIsEnhancing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<
-    "events" | "results" | "waterfall" | "eot" | "ai"
+    "events" | "results" | "gantt" | "waterfall" | "eot" | "ai"
   >("events");
 
   // ── AI Advisor State ──
@@ -364,6 +400,161 @@ export function DelayAnalysisPanel({
   // AI activity suggestion state
   const [aiActivityReasoning, setAiActivityReasoning] = useState("");
   const [aiActivityLoading, setAiActivityLoading] = useState(false);
+
+  // ── Simulator setup for baseline-vs-scenario Gantt ──
+  // Convert DB activities to SimActivity shape (used by both simulator and Gantt)
+  const baselineSimActivities: SimActivity[] = useMemo(
+    () =>
+      activities.map((a) => ({
+        id: a.id,
+        code: a.code,
+        name: a.name,
+        duration: a.duration,
+        plannedStart: a.plannedStart ?? a.earlyStart ?? null,
+        earlyStart: a.earlyStart ?? null,
+        earlyFinish: a.earlyFinish ?? null,
+        totalFloat: a.totalFloat,
+        isCritical: a.isCritical,
+        status: a.status,
+        percentComplete: a.percentComplete ?? 0,
+      })),
+    [activities]
+  );
+
+  const simDependencies: SimDependency[] = useMemo(
+    () =>
+      dependencies.map((d) => ({
+        id: d.id,
+        predecessorId: d.predecessorId,
+        successorId: d.successorId,
+        type: d.type,
+        lagDays: d.lagDays,
+      })),
+    [dependencies]
+  );
+
+  // Run simulator for the currently-selected delay event preview
+  const ganttSimResult = useMemo(() => {
+    if (!ganttEventId) return null;
+    const event = delayEvents.find((e) => e.id === ganttEventId);
+    if (!event) return null;
+    const changes = delayEventToChanges({
+      id: event.id,
+      name: event.name,
+      delayType: event.delayType,
+      durationDays: event.durationDays,
+      affectedActivityIds: event.affectedActivityIds,
+    });
+    if (changes.length === 0) return null;
+    return simulateWhatIf(baselineSimActivities, simDependencies, changes);
+  }, [ganttEventId, delayEvents, baselineSimActivities, simDependencies]);
+
+  // Build Gantt data — filter to impacted + critical (either pre or post) activities
+  const ganttData = useMemo(() => {
+    if (!ganttSimResult) return null;
+
+    const origById = new Map(baselineSimActivities.map((a) => [a.id, a]));
+    const {
+      activities: scenarioActivities,
+      criticalIds,
+      originalCriticalIds,
+    } = ganttSimResult;
+
+    // Find activities whose dates/duration/critical flag changed
+    const impactedIds = new Set<string>();
+    scenarioActivities.forEach((a) => {
+      const orig = origById.get(a.id);
+      if (!orig) return;
+      if (
+        a.plannedStart !== orig.plannedStart ||
+        a.duration !== orig.duration ||
+        a.isCritical !== orig.isCritical
+      ) {
+        impactedIds.add(a.id);
+      }
+    });
+    // Always include critical path activities (both before and after)
+    criticalIds.forEach((id) => impactedIds.add(id));
+    originalCriticalIds.forEach((id) => impactedIds.add(id));
+
+    const toGanttBar = (a: SimActivity): GanttBar => ({
+      id: a.id,
+      code: a.code,
+      name: a.name,
+      duration: a.duration,
+      plannedStart: a.plannedStart,
+      status: a.status,
+      isCritical: a.isCritical,
+      percentComplete: a.percentComplete ?? 0,
+    });
+
+    const scenarioGantt = scenarioActivities
+      .filter((a) => impactedIds.has(a.id) && a.plannedStart)
+      .map(toGanttBar);
+
+    const baselineGantt = baselineSimActivities
+      .filter((a) => impactedIds.has(a.id) && a.plannedStart)
+      .map(toGanttBar);
+
+    const visibleIds = new Set(scenarioGantt.map((a) => a.id));
+    const visibleDeps = dependencies
+      .filter(
+        (d) =>
+          visibleIds.has(d.predecessorId) && visibleIds.has(d.successorId)
+      )
+      .map((d) => ({
+        id: d.id,
+        predecessorId: d.predecessorId,
+        successorId: d.successorId,
+        type: d.type,
+        lagDays: d.lagDays,
+      }));
+
+    // Diff critical ids
+    const criticalIdsAdded: string[] = [];
+    const criticalIdsRemoved: string[] = [];
+    criticalIds.forEach((id) => {
+      if (!originalCriticalIds.has(id)) criticalIdsAdded.push(id);
+    });
+    originalCriticalIds.forEach((id) => {
+      if (!criticalIds.has(id)) criticalIdsRemoved.push(id);
+    });
+
+    // Baseline project finish (latest original finish among all activities)
+    let baselineFinishTime = 0;
+    baselineSimActivities.forEach((a) => {
+      if (!a.plannedStart) return;
+      const start = new Date(a.plannedStart + "T00:00:00").getTime();
+      const finish = start + Math.max(a.duration, 0) * 86400000;
+      if (finish > baselineFinishTime) baselineFinishTime = finish;
+    });
+    const baselineFinish =
+      baselineFinishTime > 0
+        ? new Date(baselineFinishTime).toISOString().slice(0, 10)
+        : "—";
+
+    return {
+      activities: scenarioGantt,
+      baselineActivities: baselineGantt,
+      dependencies: visibleDeps,
+      visibleCount: scenarioGantt.length,
+      totalCount: scenarioActivities.length,
+      criticalIdsAdded,
+      criticalIdsRemoved,
+      projectFinish: ganttSimResult.projectFinish,
+      deltaDays: ganttSimResult.deltaDays,
+      baselineFinish,
+    };
+  }, [ganttSimResult, baselineSimActivities, dependencies]);
+
+  // Auto-select first delay event with affected activities for Gantt preview
+  useEffect(() => {
+    if (ganttEventId) return;
+    const first = delayEvents.find(
+      (e) => e.affectedActivityIds && e.affectedActivityIds.length > 0
+    );
+    if (first) setGanttEventId(first.id);
+  }, [delayEvents, ganttEventId]);
 
   // ── Auto-populate activities when template is selected ──
   const applyTemplate = useCallback(
@@ -738,6 +929,7 @@ export function DelayAnalysisPanel({
   const tabs = [
     { key: "events" as const, label: "Delay Events" },
     { key: "results" as const, label: "Impact Analysis" },
+    { key: "gantt" as const, label: "Baseline vs Scenario" },
     { key: "waterfall" as const, label: "Waterfall" },
     { key: "eot" as const, label: "EOT Summary" },
     { key: "ai" as const, label: "AI Advisor" },
@@ -1662,6 +1854,163 @@ export function DelayAnalysisPanel({
                 </div>
               ))}
             </>
+          )}
+        </>
+      )}
+
+      {/* ── Baseline vs Scenario Gantt Tab ── */}
+      {activeTab === "gantt" && (
+        <>
+          {/* Event selector */}
+          <div className="card" style={{ marginBottom: "1rem" }}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 12,
+                flexWrap: "wrap",
+              }}
+            >
+              <label style={{ fontWeight: 600, fontSize: 13, minWidth: 160 }}>
+                Preview Delay Event:
+              </label>
+              <select
+                value={ganttEventId ?? ""}
+                onChange={(e) => setGanttEventId(e.target.value || null)}
+                style={{ ...selectStyle, flex: 1, minWidth: 240 }}
+                disabled={delayEvents.length === 0}
+              >
+                <option value="">— Select a delay event —</option>
+                {delayEvents
+                  .filter(
+                    (e) =>
+                      e.affectedActivityIds &&
+                      e.affectedActivityIds.length > 0 &&
+                      e.durationDays > 0
+                  )
+                  .map((e) => (
+                    <option key={e.id} value={e.id}>
+                      {e.name} ({e.delayType.replace(/_/g, " ")},{" "}
+                      {e.durationDays}d, {e.responsibility})
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <p
+              className="muted"
+              style={{ fontSize: 11, marginTop: 8, marginBottom: 0 }}
+            >
+              Rapid client-side CPM preview using a 7-day calendar forward
+              pass — indicative only. For calendar-exact forensic analysis,
+              run the full TIA engine on the Delay Events tab.
+            </p>
+          </div>
+
+          {!ganttData || !ganttSimResult ? (
+            <div
+              className="card"
+              style={{ textAlign: "center", padding: 40 }}
+            >
+              <h3 style={{ color: "#64748b" }}>
+                {delayEvents.length === 0
+                  ? "No delay events yet"
+                  : "Select a delay event to preview"}
+              </h3>
+              <p className="muted">
+                {delayEvents.length === 0
+                  ? "Create a delay event first to see how it shifts the critical path"
+                  : dependencies.length === 0
+                  ? "No dependencies loaded — the simulator needs the dependency network to compute impact"
+                  : "Choose a delay event above to see its baseline-vs-scenario Gantt"}
+              </p>
+            </div>
+          ) : (
+            <div className="card">
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  marginBottom: "1rem",
+                  flexWrap: "wrap",
+                  gap: 12,
+                }}
+              >
+                <div>
+                  <h3 style={{ margin: 0 }}>Baseline vs. Delay Impact Gantt</h3>
+                  <p
+                    className="muted"
+                    style={{ fontSize: 12, margin: "4px 0 0" }}
+                  >
+                    Showing {ganttData.visibleCount} impacted &amp; critical
+                    activities (of {ganttData.totalCount} total)
+                  </p>
+                </div>
+                <div style={{ display: "flex", gap: 16, fontSize: 12 }}>
+                  <div>
+                    <div className="muted">Baseline Finish</div>
+                    <div style={{ fontWeight: 700 }}>
+                      {ganttData.baselineFinish}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="muted">Scenario Finish</div>
+                    <div
+                      style={{
+                        fontWeight: 700,
+                        color:
+                          ganttData.deltaDays > 0 ? "#dc2626" : "#16a34a",
+                      }}
+                    >
+                      {ganttData.projectFinish}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="muted">Slip</div>
+                    <div
+                      style={{
+                        fontWeight: 700,
+                        color:
+                          ganttData.deltaDays > 0 ? "#dc2626" : "#16a34a",
+                      }}
+                    >
+                      {ganttData.deltaDays > 0
+                        ? `+${ganttData.deltaDays}d`
+                        : "0d"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="muted">Critical +/−</div>
+                    <div style={{ fontWeight: 700 }}>
+                      <span style={{ color: "#dc2626" }}>
+                        +{ganttData.criticalIdsAdded.length}
+                      </span>{" "}
+                      /{" "}
+                      <span style={{ color: "#16a34a" }}>
+                        −{ganttData.criticalIdsRemoved.length}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <GanttChart
+                activities={ganttData.activities}
+                dependencies={ganttData.dependencies}
+                baselineActivities={ganttData.baselineActivities}
+                baselineLabel="Baseline (before delay)"
+              />
+
+              <p
+                className="muted"
+                style={{ fontSize: 11, marginTop: 10 }}
+              >
+                <strong>Dark charcoal bars</strong> show the baseline
+                (original dates). <strong>Coloured bars</strong> show the
+                scenario after applying the selected delay event. Red bars
+                indicate activities that are critical in the scenario.
+              </p>
+            </div>
           )}
         </>
       )}

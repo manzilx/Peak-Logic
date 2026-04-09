@@ -18,6 +18,17 @@ export default async function DelayAnalysisPage({ params }: Props) {
     totalFloat: number | null;
     isCritical: boolean;
     status: string;
+    plannedStart: string | null;
+    earlyStart: string | null;
+    earlyFinish: string | null;
+    percentComplete: number;
+  }> = [];
+  let dependencies: Array<{
+    id: string;
+    predecessorId: string;
+    successorId: string;
+    type: string;
+    lagDays: number;
   }> = [];
   let delayEvents: Array<{
     id: string;
@@ -37,9 +48,10 @@ export default async function DelayAnalysisPage({ params }: Props) {
   try {
     const projects = await api.getProjects();
     allProjects = projects.map((p) => ({ id: p.id, name: p.name }));
-    const [actResult, events] = await Promise.all([
-      api.listActivities(projectId, { pageSize: 500 }),
+    const [actResult, events, deps] = await Promise.all([
+      api.listActivities(projectId, { pageSize: 2000 }),
       api.listDelayEvents(projectId),
+      api.listDependencies(projectId),
     ]);
 
     activities = actResult.data.map((a) => {
@@ -52,6 +64,24 @@ export default async function DelayAnalysisPage({ params }: Props) {
         totalFloat: (raw.totalFloat as number | null) ?? null,
         isCritical: (raw.isCritical as boolean) ?? false,
         status: (raw.status as string) ?? "not_started",
+        plannedStart:
+          (raw.plannedStart as string | null) ??
+          (raw.earlyStart as string | null) ??
+          null,
+        earlyStart: (raw.earlyStart as string | null) ?? null,
+        earlyFinish: (raw.earlyFinish as string | null) ?? null,
+        percentComplete: (raw.percentComplete as number) ?? 0,
+      };
+    });
+
+    dependencies = deps.map((d) => {
+      const raw = d as Record<string, unknown>;
+      return {
+        id: raw.id as string,
+        predecessorId: raw.predecessorId as string,
+        successorId: raw.successorId as string,
+        type: (raw.type as string) ?? "fs",
+        lagDays: (raw.lagDays as number) ?? 0,
       };
     });
 
@@ -93,6 +123,7 @@ export default async function DelayAnalysisPage({ params }: Props) {
           projectId={projectId}
           apiBaseUrl={getApiBaseUrl()}
           initialActivities={activities}
+          initialDependencies={dependencies}
           initialDelayEvents={delayEvents}
         />
       )}
