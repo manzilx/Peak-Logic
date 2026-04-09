@@ -436,7 +436,9 @@ export function DelayAnalysisPanel({
     return simulateWhatIf(baselineSimActivities, simDependencies, changes);
   }, [ganttEventId, delayEvents, baselineSimActivities, simDependencies]);
 
-  // Build critical-path comparison data — baseline critical path vs scenario critical path
+  // Build critical-path Gantt rows — one row per activity, union of baseline-critical
+  // and scenario-critical activities. Each row has an optional baseline bar and an
+  // optional scenario bar so the shift is visible directly against the activity.
   const ganttData = useMemo(() => {
     if (!ganttSimResult) return null;
 
@@ -446,67 +448,109 @@ export function DelayAnalysisPanel({
       originalCriticalIds,
     } = ganttSimResult;
 
-    type CpBar = {
-      id: string;
-      code: string;
-      name: string;
-      startMs: number;
-      finishMs: number;
-      durationDays: number;
-      wasCritical: boolean;
-      isCriticalNow: boolean;
-    };
+    const scenarioById = new Map(scenarioActivities.map((a) => [a.id, a]));
+    const baselineById = new Map(
+      baselineSimActivities.map((a) => [a.id, a])
+    );
 
     const toMs = (s: string | null): number | null =>
       s ? new Date(s + "T00:00:00").getTime() : null;
 
-    // Baseline critical path — activities that were on the original critical path
-    const baselineBars: CpBar[] = [];
-    baselineSimActivities.forEach((a) => {
-      if (!a.isCritical) return;
-      const startMs = toMs(a.plannedStart);
-      if (startMs == null) return;
-      const finishMs = startMs + Math.max(a.duration, 0) * 86400000;
-      baselineBars.push({
-        id: a.id,
-        code: a.code,
-        name: a.name,
-        startMs,
-        finishMs,
-        durationDays: a.duration,
-        wasCritical: true,
-        isCriticalNow: criticalIds.has(a.id),
+    type RowBar = {
+      startMs: number;
+      finishMs: number;
+      durationDays: number;
+    };
+    type Row = {
+      id: string;
+      code: string;
+      name: string;
+      baseline: RowBar | null;
+      scenario: RowBar | null;
+      status: "unchanged" | "shifted" | "newly-critical" | "no-longer-critical";
+      shiftDays: number;
+    };
+
+    // Union: any activity that is critical in baseline OR scenario
+    const unionIds = new Set<string>();
+    originalCriticalIds.forEach((id) => unionIds.add(id));
+    criticalIds.forEach((id) => unionIds.add(id));
+
+    const rows: Row[] = [];
+    unionIds.forEach((id) => {
+      const baseAct = baselineById.get(id);
+      const scenAct = scenarioById.get(id);
+
+      let baseline: RowBar | null = null;
+      if (baseAct && originalCriticalIds.has(id)) {
+        const startMs = toMs(baseAct.plannedStart);
+        if (startMs != null) {
+          baseline = {
+            startMs,
+            finishMs: startMs + Math.max(baseAct.duration, 0) * 86400000,
+            durationDays: baseAct.duration,
+          };
+        }
+      }
+
+      let scenario: RowBar | null = null;
+      if (scenAct && criticalIds.has(id)) {
+        const startMs = toMs(scenAct.plannedStart);
+        if (startMs != null) {
+          scenario = {
+            startMs,
+            finishMs: startMs + Math.max(scenAct.duration, 0) * 86400000,
+            durationDays: scenAct.duration,
+          };
+        }
+      }
+
+      if (!baseline && !scenario) return;
+
+      let status: Row["status"];
+      let shiftDays = 0;
+      if (baseline && !scenario) {
+        status = "no-longer-critical";
+      } else if (!baseline && scenario) {
+        status = "newly-critical";
+      } else if (baseline && scenario) {
+        shiftDays = Math.round(
+          (scenario.startMs - baseline.startMs) / 86400000
+        );
+        const durDelta = scenario.durationDays - baseline.durationDays;
+        status = shiftDays === 0 && durDelta === 0 ? "unchanged" : "shifted";
+      } else {
+        status = "unchanged";
+      }
+
+      const refAct = baseAct ?? scenAct;
+      if (!refAct) return;
+      rows.push({
+        id,
+        code: refAct.code,
+        name: refAct.name,
+        baseline,
+        scenario,
+        status,
+        shiftDays,
       });
     });
 
-    // Scenario critical path — activities on the critical path AFTER the delay cascades
-    const scenarioBars: CpBar[] = [];
-    scenarioActivities.forEach((a) => {
-      if (!a.isCritical) return;
-      const startMs = toMs(a.plannedStart);
-      if (startMs == null) return;
-      const finishMs = startMs + Math.max(a.duration, 0) * 86400000;
-      scenarioBars.push({
-        id: a.id,
-        code: a.code,
-        name: a.name,
-        startMs,
-        finishMs,
-        durationDays: a.duration,
-        wasCritical: originalCriticalIds.has(a.id),
-        isCriticalNow: true,
-      });
+    if (rows.length === 0) return null;
+
+    // Sort by earliest start (baseline first, fallback to scenario)
+    rows.sort((a, b) => {
+      const aStart = a.baseline?.startMs ?? a.scenario?.startMs ?? 0;
+      const bStart = b.baseline?.startMs ?? b.scenario?.startMs ?? 0;
+      return aStart - bStart;
     });
-
-    baselineBars.sort((x, y) => x.startMs - y.startMs);
-    scenarioBars.sort((x, y) => x.startMs - y.startMs);
-
-    if (baselineBars.length === 0 && scenarioBars.length === 0) return null;
 
     // Timeline bounds
     const allMs: number[] = [];
-    baselineBars.forEach((b) => allMs.push(b.startMs, b.finishMs));
-    scenarioBars.forEach((b) => allMs.push(b.startMs, b.finishMs));
+    rows.forEach((r) => {
+      if (r.baseline) allMs.push(r.baseline.startMs, r.baseline.finishMs);
+      if (r.scenario) allMs.push(r.scenario.startMs, r.scenario.finishMs);
+    });
     const minMs = Math.min(...allMs);
     const maxMs = Math.max(...allMs);
 
@@ -520,21 +564,22 @@ export function DelayAnalysisPanel({
       if (!criticalIds.has(id)) criticalIdsRemoved.push(id);
     });
 
-    // Baseline project finish (rightmost baseline-critical activity finish)
-    const baselineFinishMs = baselineBars.length > 0
-      ? Math.max(...baselineBars.map((b) => b.finishMs))
-      : 0;
+    // Finish markers
+    const baselineFinishMs = rows.reduce(
+      (acc, r) => Math.max(acc, r.baseline?.finishMs ?? 0),
+      0
+    );
+    const scenarioFinishMs = rows.reduce(
+      (acc, r) => Math.max(acc, r.scenario?.finishMs ?? 0),
+      0
+    );
     const baselineFinish =
       baselineFinishMs > 0
         ? new Date(baselineFinishMs).toISOString().slice(0, 10)
         : "—";
-    const scenarioFinishMs = scenarioBars.length > 0
-      ? Math.max(...scenarioBars.map((b) => b.finishMs))
-      : 0;
 
     return {
-      baselineBars,
-      scenarioBars,
+      rows,
       minMs,
       maxMs,
       baselineFinishMs,
@@ -1927,8 +1972,7 @@ export function DelayAnalysisPanel({
           ) : (
             (() => {
               const {
-                baselineBars,
-                scenarioBars,
+                rows,
                 minMs,
                 maxMs,
                 baselineFinishMs,
@@ -1958,6 +2002,44 @@ export function DelayAnalysisPanel({
                 });
               }
 
+              const rowHeight = 42;
+              const headerHeight = 30;
+              const fmtDate = (ms: number) =>
+                new Date(ms).toISOString().slice(0, 10);
+
+              const buildTooltip = (row: (typeof rows)[number]) => {
+                const lines: string[] = [];
+                lines.push(`${row.code} — ${row.name}`);
+                lines.push("");
+                if (row.baseline) {
+                  lines.push(
+                    `Baseline:  ${fmtDate(row.baseline.startMs)} → ${fmtDate(row.baseline.finishMs)} (${row.baseline.durationDays}d)`
+                  );
+                } else {
+                  lines.push("Baseline:  not on critical path");
+                }
+                if (row.scenario) {
+                  lines.push(
+                    `Scenario:  ${fmtDate(row.scenario.startMs)} → ${fmtDate(row.scenario.finishMs)} (${row.scenario.durationDays}d)`
+                  );
+                } else {
+                  lines.push("Scenario:  no longer on critical path");
+                }
+                lines.push("");
+                if (row.status === "shifted") {
+                  lines.push(
+                    `Shift:     ${row.shiftDays > 0 ? "+" : ""}${row.shiftDays}d`
+                  );
+                } else if (row.status === "newly-critical") {
+                  lines.push("Status:    NEWLY CRITICAL");
+                } else if (row.status === "no-longer-critical") {
+                  lines.push("Status:    NO LONGER CRITICAL");
+                } else {
+                  lines.push("Status:    unchanged");
+                }
+                return lines.join("\n");
+              };
+
               return (
                 <div className="card">
                   {/* Header */}
@@ -1969,8 +2051,12 @@ export function DelayAnalysisPanel({
                       className="muted"
                       style={{ fontSize: 12, margin: 0 }}
                     >
-                      How the critical path shifts when the selected delay
-                      event cascades — baseline on top, scenario below.
+                      Each row is a critical-path activity. The{" "}
+                      <strong style={{ color: "#475569" }}>grey bar</strong>{" "}
+                      is its baseline position; the{" "}
+                      <strong style={{ color: "#dc2626" }}>red bar</strong>{" "}
+                      is its position after the delay cascades. Hover any
+                      bar for details.
                     </p>
                   </div>
 
@@ -2053,7 +2139,7 @@ export function DelayAnalysisPanel({
                         padding: "10px 14px",
                         background: "#f1f5f9",
                         borderRadius: 8,
-                        flex: "1 1 160px",
+                        flex: "1 1 180px",
                       }}
                     >
                       <div style={{ fontSize: 11, color: "#64748b" }}>
@@ -2081,264 +2167,325 @@ export function DelayAnalysisPanel({
                     </div>
                   </div>
 
-                  {/* Chart */}
+                  {/* Gantt body: flex layout, label col + timeline col */}
                   <div
                     style={{
-                      display: "grid",
-                      gridTemplateColumns: "110px 1fr",
+                      display: "flex",
                       border: "1px solid #e2e8f0",
                       borderRadius: 8,
                       overflow: "hidden",
+                      background: "#fff",
                     }}
                   >
-                    {/* Axis row: empty label + date ticks */}
+                    {/* Label column */}
                     <div
                       style={{
-                        height: 28,
-                        background: "#f8fafc",
-                        borderBottom: "1px solid #e2e8f0",
+                        width: 220,
+                        flexShrink: 0,
                         borderRight: "1px solid #e2e8f0",
-                      }}
-                    />
-                    <div
-                      style={{
-                        position: "relative",
-                        height: 28,
-                        background: "#f8fafc",
-                        borderBottom: "1px solid #e2e8f0",
+                        background: "#fafbfc",
                       }}
                     >
-                      {ticks.map((tick, i) => (
+                      {/* Header */}
+                      <div
+                        style={{
+                          height: headerHeight,
+                          padding: "0 12px",
+                          display: "flex",
+                          alignItems: "center",
+                          fontSize: 11,
+                          fontWeight: 700,
+                          color: "#475569",
+                          background: "#f1f5f9",
+                          borderBottom: "1px solid #e2e8f0",
+                          letterSpacing: "0.05em",
+                        }}
+                      >
+                        CRITICAL ACTIVITY
+                      </div>
+                      {/* Rows */}
+                      {rows.map((row) => (
                         <div
-                          key={i}
+                          key={row.id}
                           style={{
-                            position: "absolute",
-                            left: `${tick.pct}%`,
-                            top: 0,
-                            bottom: 0,
-                            fontSize: 10,
-                            color: "#64748b",
-                            transform:
-                              i === 0
-                                ? "translateX(0)"
-                                : i === tickCount
-                                ? "translateX(-100%)"
-                                : "translateX(-50%)",
-                            padding: "7px 4px 0",
-                            whiteSpace: "nowrap",
+                            height: rowHeight,
+                            padding: "0 12px",
+                            borderBottom: "1px solid #f1f5f9",
+                            display: "flex",
+                            flexDirection: "column",
+                            justifyContent: "center",
+                            gap: 2,
                           }}
+                          title={buildTooltip(row)}
                         >
-                          {tick.label}
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 6,
+                              fontSize: 11,
+                            }}
+                          >
+                            <code
+                              style={{
+                                fontWeight: 700,
+                                color: "#0f172a",
+                              }}
+                            >
+                              {row.code}
+                            </code>
+                            {row.status === "newly-critical" && (
+                              <span
+                                style={{
+                                  fontSize: 9,
+                                  background: "#b91c1c",
+                                  color: "#fff",
+                                  padding: "1px 5px",
+                                  borderRadius: 3,
+                                  fontWeight: 700,
+                                  letterSpacing: "0.03em",
+                                }}
+                              >
+                                NEW
+                              </span>
+                            )}
+                            {row.status === "no-longer-critical" && (
+                              <span
+                                style={{
+                                  fontSize: 9,
+                                  background: "#94a3b8",
+                                  color: "#fff",
+                                  padding: "1px 5px",
+                                  borderRadius: 3,
+                                  fontWeight: 700,
+                                  letterSpacing: "0.03em",
+                                }}
+                              >
+                                WAS
+                              </span>
+                            )}
+                            {row.status === "shifted" &&
+                              row.shiftDays !== 0 && (
+                                <span
+                                  style={{
+                                    fontSize: 10,
+                                    color:
+                                      row.shiftDays > 0
+                                        ? "#dc2626"
+                                        : "#16a34a",
+                                    fontWeight: 700,
+                                  }}
+                                >
+                                  {row.shiftDays > 0 ? "+" : ""}
+                                  {row.shiftDays}d
+                                </span>
+                              )}
+                          </div>
+                          <div
+                            style={{
+                              color: "#64748b",
+                              fontSize: 10,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {row.name}
+                          </div>
                         </div>
                       ))}
                     </div>
 
-                    {/* Baseline label */}
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "flex-end",
-                        padding: "0 12px",
-                        background: "#f8fafc",
-                        borderRight: "1px solid #e2e8f0",
-                        borderBottom: "1px solid #e2e8f0",
-                        fontSize: 11,
-                        fontWeight: 700,
-                        color: "#475569",
-                        letterSpacing: "0.05em",
-                      }}
-                    >
-                      BASELINE
-                    </div>
-
-                    {/* Baseline track */}
-                    <div
-                      style={{
-                        position: "relative",
-                        height: 56,
-                        background: "#fff",
-                        borderBottom: "1px solid #e2e8f0",
-                      }}
-                    >
-                      {/* Guide lines */}
-                      {ticks.map((tick, i) => (
-                        <div
-                          key={`bg-${i}`}
-                          style={{
-                            position: "absolute",
-                            left: `${tick.pct}%`,
-                            top: 0,
-                            bottom: 0,
-                            borderLeft: "1px dashed #f1f5f9",
-                          }}
-                        />
-                      ))}
-                      {/* Baseline finish marker */}
-                      {baselineFinishMs > 0 && (
-                        <div
-                          style={{
-                            position: "absolute",
-                            left: `${toPct(baselineFinishMs)}%`,
-                            top: 0,
-                            bottom: 0,
-                            borderLeft: "2px dashed #475569",
-                            opacity: 0.6,
-                          }}
-                        />
-                      )}
-                      {/* Bars */}
-                      {baselineBars.map((bar) => {
-                        const leftPct = toPct(bar.startMs);
-                        const widthPct = Math.max(
-                          toPct(bar.finishMs) - leftPct,
-                          0.3
-                        );
-                        const startLabel = new Date(bar.startMs)
-                          .toISOString()
-                          .slice(0, 10);
-                        const finishLabel = new Date(bar.finishMs)
-                          .toISOString()
-                          .slice(0, 10);
-                        return (
+                    {/* Timeline column */}
+                    <div style={{ flex: 1, position: "relative" }}>
+                      {/* Date axis header */}
+                      <div
+                        style={{
+                          position: "relative",
+                          height: headerHeight,
+                          background: "#f1f5f9",
+                          borderBottom: "1px solid #e2e8f0",
+                        }}
+                      >
+                        {ticks.map((tick, i) => (
                           <div
-                            key={bar.id}
-                            title={`${bar.code} — ${bar.name}\n${startLabel} → ${finishLabel} (${bar.durationDays}d)`}
+                            key={`tick-${i}`}
                             style={{
                               position: "absolute",
-                              left: `${leftPct}%`,
-                              width: `${widthPct}%`,
-                              top: 12,
-                              height: 32,
-                              background: "#64748b",
-                              borderRadius: 4,
-                              display: "flex",
-                              alignItems: "center",
-                              paddingLeft: 6,
-                              paddingRight: 6,
-                              color: "#fff",
+                              left: `${tick.pct}%`,
+                              top: 0,
+                              bottom: 0,
                               fontSize: 10,
-                              fontWeight: 600,
-                              overflow: "hidden",
+                              color: "#64748b",
+                              transform:
+                                i === 0
+                                  ? "translateX(0)"
+                                  : i === tickCount
+                                  ? "translateX(-100%)"
+                                  : "translateX(-50%)",
+                              padding: "8px 4px 0",
                               whiteSpace: "nowrap",
-                              textOverflow: "ellipsis",
-                              boxShadow: "0 1px 2px rgba(0,0,0,0.1)",
                             }}
                           >
-                            {bar.code}
+                            {tick.label}
                           </div>
-                        );
-                      })}
-                    </div>
+                        ))}
+                      </div>
 
-                    {/* Scenario label */}
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "flex-end",
-                        padding: "0 12px",
-                        background: "#fef2f2",
-                        borderRight: "1px solid #e2e8f0",
-                        fontSize: 11,
-                        fontWeight: 700,
-                        color: "#dc2626",
-                        letterSpacing: "0.05em",
-                      }}
-                    >
-                      SCENARIO
-                    </div>
-
-                    {/* Scenario track */}
-                    <div
-                      style={{
-                        position: "relative",
-                        height: 56,
-                        background: "#fffbfb",
-                      }}
-                    >
-                      {/* Guide lines */}
-                      {ticks.map((tick, i) => (
-                        <div
-                          key={`sg-${i}`}
-                          style={{
-                            position: "absolute",
-                            left: `${tick.pct}%`,
-                            top: 0,
-                            bottom: 0,
-                            borderLeft: "1px dashed #fee2e2",
-                          }}
-                        />
-                      ))}
-                      {/* Baseline finish marker (ghost reference) */}
-                      {baselineFinishMs > 0 && (
-                        <div
-                          style={{
-                            position: "absolute",
-                            left: `${toPct(baselineFinishMs)}%`,
-                            top: 0,
-                            bottom: 0,
-                            borderLeft: "2px dashed #475569",
-                            opacity: 0.35,
-                          }}
-                        />
-                      )}
-                      {/* Scenario finish marker */}
-                      {scenarioFinishMs > 0 && (
-                        <div
-                          style={{
-                            position: "absolute",
-                            left: `${toPct(scenarioFinishMs)}%`,
-                            top: 0,
-                            bottom: 0,
-                            borderLeft: "2px dashed #dc2626",
-                          }}
-                        />
-                      )}
-                      {/* Bars */}
-                      {scenarioBars.map((bar) => {
-                        const leftPct = toPct(bar.startMs);
-                        const widthPct = Math.max(
-                          toPct(bar.finishMs) - leftPct,
-                          0.3
-                        );
-                        const startLabel = new Date(bar.startMs)
-                          .toISOString()
-                          .slice(0, 10);
-                        const finishLabel = new Date(bar.finishMs)
-                          .toISOString()
-                          .slice(0, 10);
-                        const isNew = !bar.wasCritical;
-                        return (
+                      {/* Bars area */}
+                      <div
+                        style={{
+                          position: "relative",
+                          height: rows.length * rowHeight,
+                        }}
+                      >
+                        {/* Vertical guide lines (full height) */}
+                        {ticks.map((tick, i) => (
                           <div
-                            key={bar.id}
-                            title={`${bar.code} — ${bar.name}\n${startLabel} → ${finishLabel} (${bar.durationDays}d)${isNew ? "\nNEW on critical path" : ""}`}
+                            key={`guide-${i}`}
                             style={{
                               position: "absolute",
-                              left: `${leftPct}%`,
-                              width: `${widthPct}%`,
-                              top: 12,
-                              height: 32,
-                              background: isNew ? "#b91c1c" : "#dc2626",
-                              border: isNew ? "2px solid #7f1d1d" : "none",
-                              borderRadius: 4,
-                              display: "flex",
-                              alignItems: "center",
-                              paddingLeft: 6,
-                              paddingRight: 6,
-                              color: "#fff",
-                              fontSize: 10,
-                              fontWeight: 600,
-                              overflow: "hidden",
-                              whiteSpace: "nowrap",
-                              textOverflow: "ellipsis",
-                              boxShadow: "0 1px 2px rgba(0,0,0,0.1)",
+                              left: `${tick.pct}%`,
+                              top: 0,
+                              bottom: 0,
+                              borderLeft: "1px dashed #f1f5f9",
+                              pointerEvents: "none",
+                            }}
+                          />
+                        ))}
+
+                        {/* Baseline finish marker (full height) */}
+                        {baselineFinishMs > 0 && (
+                          <div
+                            style={{
+                              position: "absolute",
+                              left: `${toPct(baselineFinishMs)}%`,
+                              top: 0,
+                              bottom: 0,
+                              borderLeft: "2px dashed #475569",
+                              opacity: 0.5,
+                              pointerEvents: "none",
                             }}
                           >
-                            {bar.code}
+                            <div
+                              style={{
+                                position: "absolute",
+                                top: 2,
+                                left: 4,
+                                fontSize: 9,
+                                color: "#475569",
+                                background: "#fff",
+                                padding: "0 3px",
+                                whiteSpace: "nowrap",
+                                fontWeight: 600,
+                              }}
+                            >
+                              Baseline Finish
+                            </div>
                           </div>
-                        );
-                      })}
+                        )}
+
+                        {/* Scenario finish marker (full height) */}
+                        {scenarioFinishMs > 0 && scenarioFinishMs !== baselineFinishMs && (
+                          <div
+                            style={{
+                              position: "absolute",
+                              left: `${toPct(scenarioFinishMs)}%`,
+                              top: 0,
+                              bottom: 0,
+                              borderLeft: "2px dashed #dc2626",
+                              pointerEvents: "none",
+                            }}
+                          >
+                            <div
+                              style={{
+                                position: "absolute",
+                                top: 2,
+                                left: 4,
+                                fontSize: 9,
+                                color: "#dc2626",
+                                background: "#fff",
+                                padding: "0 3px",
+                                whiteSpace: "nowrap",
+                                fontWeight: 600,
+                              }}
+                            >
+                              Scenario Finish
+                              {deltaDays > 0 ? ` +${deltaDays}d` : ""}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Rows with bars */}
+                        {rows.map((row, idx) => (
+                          <div
+                            key={row.id}
+                            style={{
+                              position: "absolute",
+                              top: idx * rowHeight,
+                              left: 0,
+                              right: 0,
+                              height: rowHeight,
+                              borderBottom: "1px solid #f1f5f9",
+                              background:
+                                idx % 2 === 0 ? "#fff" : "#fafbfc",
+                            }}
+                          >
+                            {/* Baseline bar (upper) */}
+                            {row.baseline && (
+                              <div
+                                title={buildTooltip(row)}
+                                style={{
+                                  position: "absolute",
+                                  left: `${toPct(row.baseline.startMs)}%`,
+                                  width: `${Math.max(
+                                    toPct(row.baseline.finishMs) -
+                                      toPct(row.baseline.startMs),
+                                    0.3
+                                  )}%`,
+                                  top: 6,
+                                  height: 13,
+                                  background: "#64748b",
+                                  borderRadius: 3,
+                                  boxShadow:
+                                    "0 1px 2px rgba(0,0,0,0.12)",
+                                  cursor: "pointer",
+                                }}
+                              />
+                            )}
+                            {/* Scenario bar (lower) */}
+                            {row.scenario && (
+                              <div
+                                title={buildTooltip(row)}
+                                style={{
+                                  position: "absolute",
+                                  left: `${toPct(row.scenario.startMs)}%`,
+                                  width: `${Math.max(
+                                    toPct(row.scenario.finishMs) -
+                                      toPct(row.scenario.startMs),
+                                    0.3
+                                  )}%`,
+                                  top: 23,
+                                  height: 13,
+                                  background:
+                                    row.status === "newly-critical"
+                                      ? "#b91c1c"
+                                      : "#dc2626",
+                                  border:
+                                    row.status === "newly-critical"
+                                      ? "1px solid #7f1d1d"
+                                      : "none",
+                                  borderRadius: 3,
+                                  boxShadow:
+                                    "0 1px 2px rgba(0,0,0,0.12)",
+                                  cursor: "pointer",
+                                  boxSizing: "border-box",
+                                }}
+                              />
+                            )}
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   </div>
 
@@ -2364,12 +2511,12 @@ export function DelayAnalysisPanel({
                       <div
                         style={{
                           width: 22,
-                          height: 12,
+                          height: 10,
                           background: "#64748b",
                           borderRadius: 2,
                         }}
                       />
-                      <span>Baseline critical activity</span>
+                      <span>Baseline (upper bar)</span>
                     </div>
                     <div
                       style={{
@@ -2381,12 +2528,12 @@ export function DelayAnalysisPanel({
                       <div
                         style={{
                           width: 22,
-                          height: 12,
+                          height: 10,
                           background: "#dc2626",
                           borderRadius: 2,
                         }}
                       />
-                      <span>Scenario critical activity</span>
+                      <span>Scenario (lower bar)</span>
                     </div>
                     <div
                       style={{
@@ -2398,14 +2545,35 @@ export function DelayAnalysisPanel({
                       <div
                         style={{
                           width: 22,
-                          height: 12,
+                          height: 10,
                           background: "#b91c1c",
-                          border: "2px solid #7f1d1d",
+                          border: "1px solid #7f1d1d",
                           borderRadius: 2,
                           boxSizing: "border-box",
                         }}
                       />
-                      <span>Newly critical (not on original path)</span>
+                      <span>Newly critical</span>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: 9,
+                          background: "#94a3b8",
+                          color: "#fff",
+                          padding: "1px 5px",
+                          borderRadius: 3,
+                          fontWeight: 700,
+                        }}
+                      >
+                        WAS
+                      </span>
+                      <span>No longer on critical path</span>
                     </div>
                     <div
                       style={{
@@ -2417,7 +2585,7 @@ export function DelayAnalysisPanel({
                       <div
                         style={{
                           width: 2,
-                          height: 16,
+                          height: 14,
                           borderLeft: "2px dashed #475569",
                         }}
                       />
@@ -2433,27 +2601,13 @@ export function DelayAnalysisPanel({
                       <div
                         style={{
                           width: 2,
-                          height: 16,
+                          height: 14,
                           borderLeft: "2px dashed #dc2626",
                         }}
                       />
-                      <span>
-                        Scenario finish
-                        {deltaDays > 0 ? ` (+${deltaDays}d slip)` : ""}
-                      </span>
+                      <span>Scenario finish</span>
                     </div>
                   </div>
-
-                  <p
-                    className="muted"
-                    style={{ fontSize: 11, marginTop: 12 }}
-                  >
-                    Only <strong>critical-path</strong> activities are
-                    shown. Each bar is placed at its scheduled time on a
-                    shared date axis — watch how scenario bars shift right
-                    compared to baseline, and how the dashed finish lines
-                    diverge. That gap is the slip.
-                  </p>
                 </div>
               );
             })()
