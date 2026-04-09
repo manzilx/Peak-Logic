@@ -459,9 +459,13 @@ export function DelayAnalysisPanel({
     baselineCpm,
   ]);
 
-  // Build critical-path Gantt rows — one row per activity, union of baseline-critical
-  // and scenario-critical activities. Each row has an optional baseline bar and an
-  // optional scenario bar so the shift is visible directly against the activity.
+  // Build Gantt rows for the delay impact visual. Row set is the union of:
+  //   - baseline-critical activities (so the baseline critical path is visible)
+  //   - scenario-critical activities (so newly-critical activities are visible)
+  //   - directly-affected activities named by the delay event (so the user can
+  //     see the bar the delay is being applied to, even if it isn't critical)
+  //   - any activity whose start or duration changed between baseline and
+  //     scenario (so absorbed-by-float delays are still visible)
   const ganttData = useMemo(() => {
     if (!ganttSimResult) return null;
 
@@ -481,6 +485,13 @@ export function DelayAnalysisPanel({
     const toMs = (s: string | null): number | null =>
       s ? new Date(s + "T00:00:00").getTime() : null;
 
+    // Directly-affected activity IDs from the selected delay event
+    const directlyAffected = new Set<string>();
+    if (ganttEventId) {
+      const ev = delayEvents.find((e) => e.id === ganttEventId);
+      ev?.affectedActivityIds?.forEach((id) => directlyAffected.add(id));
+    }
+
     type RowBar = {
       startMs: number;
       finishMs: number;
@@ -492,22 +503,49 @@ export function DelayAnalysisPanel({
       name: string;
       baseline: RowBar | null;
       scenario: RowBar | null;
-      status: "unchanged" | "shifted" | "newly-critical" | "no-longer-critical";
+      status:
+        | "unchanged"
+        | "shifted"
+        | "newly-critical"
+        | "no-longer-critical"
+        | "affected";
       shiftDays: number;
+      durationDelta: number;
+      onCriticalPath: boolean;
+      isDirectlyAffected: boolean;
     };
 
-    // Union: any activity that is critical in baseline OR scenario
+    // Detect any activity whose dates or duration changed between baseline
+    // and scenario (captures absorbed-by-float delays too).
+    const shiftedIds = new Set<string>();
+    scenarioActivities.forEach((scen) => {
+      const base = baselineById.get(scen.id);
+      if (!base) return;
+      if (
+        base.plannedStart !== scen.plannedStart ||
+        base.duration !== scen.duration
+      ) {
+        shiftedIds.add(scen.id);
+      }
+    });
+
+    // Union of every activity that should appear on the chart
     const unionIds = new Set<string>();
     originalCriticalIds.forEach((id) => unionIds.add(id));
     criticalIds.forEach((id) => unionIds.add(id));
+    directlyAffected.forEach((id) => unionIds.add(id));
+    shiftedIds.forEach((id) => unionIds.add(id));
 
     const rows: Row[] = [];
     unionIds.forEach((id) => {
       const baseAct = baselineById.get(id);
       const scenAct = scenarioById.get(id);
 
+      // Always render a baseline bar for every activity in the union, even if
+      // it's not on the baseline critical path. We want the user to see the
+      // shift on any visible row.
       let baseline: RowBar | null = null;
-      if (baseAct && originalCriticalIds.has(id)) {
+      if (baseAct) {
         const startMs = toMs(baseAct.plannedStart);
         if (startMs != null) {
           baseline = {
@@ -519,7 +557,7 @@ export function DelayAnalysisPanel({
       }
 
       let scenario: RowBar | null = null;
-      if (scenAct && criticalIds.has(id)) {
+      if (scenAct) {
         const startMs = toMs(scenAct.plannedStart);
         if (startMs != null) {
           scenario = {
@@ -532,18 +570,29 @@ export function DelayAnalysisPanel({
 
       if (!baseline && !scenario) return;
 
-      let status: Row["status"];
+      const wasCritical = originalCriticalIds.has(id);
+      const isCritical = criticalIds.has(id);
+      const onCriticalPath = wasCritical || isCritical;
+
+      let status: Row["status"] = "unchanged";
       let shiftDays = 0;
-      if (baseline && !scenario) {
-        status = "no-longer-critical";
-      } else if (!baseline && scenario) {
-        status = "newly-critical";
-      } else if (baseline && scenario) {
+      let durationDelta = 0;
+      if (baseline && scenario) {
         shiftDays = Math.round(
           (scenario.startMs - baseline.startMs) / 86400000
         );
-        const durDelta = scenario.durationDays - baseline.durationDays;
-        status = shiftDays === 0 && durDelta === 0 ? "unchanged" : "shifted";
+        durationDelta = scenario.durationDays - baseline.durationDays;
+      }
+
+      if (wasCritical && !isCritical) {
+        status = "no-longer-critical";
+      } else if (!wasCritical && isCritical) {
+        status = "newly-critical";
+      } else if (shiftDays !== 0 || durationDelta !== 0) {
+        status = "shifted";
+      } else if (directlyAffected.has(id)) {
+        // Delayed but absorbed by float / no net effect on dates
+        status = "affected";
       } else {
         status = "unchanged";
       }
@@ -558,6 +607,9 @@ export function DelayAnalysisPanel({
         scenario,
         status,
         shiftDays,
+        durationDelta,
+        onCriticalPath,
+        isDirectlyAffected: directlyAffected.has(id),
       });
     });
 
@@ -603,6 +655,11 @@ export function DelayAnalysisPanel({
         ? new Date(baselineFinishMs).toISOString().slice(0, 10)
         : "—";
 
+    const scenarioFinish =
+      scenarioFinishMs > 0
+        ? new Date(scenarioFinishMs).toISOString().slice(0, 10)
+        : "—";
+
     // Derive slip from the bars we actually render, so the summary strip and
     // finish markers always agree.
     const deltaDays =
@@ -620,12 +677,13 @@ export function DelayAnalysisPanel({
       baselineFinishMs,
       scenarioFinishMs,
       baselineFinish,
-      projectFinish: ganttSimResult.projectFinish,
+      scenarioFinish,
+      projectFinish: scenarioFinish,
       deltaDays,
       criticalIdsAdded,
       criticalIdsRemoved,
     };
-  }, [ganttSimResult, baselineSimActivities, baselineCpm]);
+  }, [ganttSimResult, baselineSimActivities, baselineCpm, ganttEventId, delayEvents]);
 
   // Auto-select first delay event with affected activities for Gantt preview
   useEffect(() => {
@@ -2045,30 +2103,42 @@ export function DelayAnalysisPanel({
               const buildTooltip = (row: (typeof rows)[number]) => {
                 const lines: string[] = [];
                 lines.push(`${row.code} — ${row.name}`);
+                lines.push(
+                  `(${row.onCriticalPath ? "on critical path" : "non-critical"}${row.isDirectlyAffected ? ", directly affected by delay" : ""})`
+                );
                 lines.push("");
                 if (row.baseline) {
                   lines.push(
                     `Baseline:  ${fmtDate(row.baseline.startMs)} → ${fmtDate(row.baseline.finishMs)} (${row.baseline.durationDays}d)`
                   );
-                } else {
-                  lines.push("Baseline:  not on critical path");
                 }
                 if (row.scenario) {
                   lines.push(
                     `Scenario:  ${fmtDate(row.scenario.startMs)} → ${fmtDate(row.scenario.finishMs)} (${row.scenario.durationDays}d)`
                   );
-                } else {
-                  lines.push("Scenario:  no longer on critical path");
                 }
                 lines.push("");
                 if (row.status === "shifted") {
-                  lines.push(
-                    `Shift:     ${row.shiftDays > 0 ? "+" : ""}${row.shiftDays}d`
-                  );
+                  const parts: string[] = [];
+                  if (row.shiftDays !== 0) {
+                    parts.push(
+                      `start ${row.shiftDays > 0 ? "+" : ""}${row.shiftDays}d`
+                    );
+                  }
+                  if (row.durationDelta !== 0) {
+                    parts.push(
+                      `duration ${row.durationDelta > 0 ? "+" : ""}${row.durationDelta}d`
+                    );
+                  }
+                  lines.push(`Shift:     ${parts.join(", ")}`);
                 } else if (row.status === "newly-critical") {
                   lines.push("Status:    NEWLY CRITICAL");
                 } else if (row.status === "no-longer-critical") {
                   lines.push("Status:    NO LONGER CRITICAL");
+                } else if (row.status === "affected") {
+                  lines.push(
+                    "Status:    delay applied, absorbed by float (no date change)"
+                  );
                 } else {
                   lines.push("Status:    unchanged");
                 }
@@ -2086,12 +2156,15 @@ export function DelayAnalysisPanel({
                       className="muted"
                       style={{ fontSize: 12, margin: 0 }}
                     >
-                      Each row is a critical-path activity. The{" "}
+                      Rows include every critical-path activity plus any
+                      activity directly affected by the delay or shifted by
+                      the scenario. The{" "}
                       <strong style={{ color: "#475569" }}>grey bar</strong>{" "}
-                      is its baseline position; the{" "}
+                      is the baseline position; the{" "}
                       <strong style={{ color: "#dc2626" }}>red bar</strong>{" "}
-                      is its position after the delay cascades. Hover any
-                      bar for details.
+                      is the position after the delay cascades.
+                      Non-critical rows use lighter shades. Hover any bar
+                      for details.
                     </p>
                   </div>
 
@@ -2259,16 +2332,35 @@ export function DelayAnalysisPanel({
                               alignItems: "center",
                               gap: 6,
                               fontSize: 11,
+                              flexWrap: "wrap",
                             }}
                           >
                             <code
                               style={{
                                 fontWeight: 700,
-                                color: "#0f172a",
+                                color: row.onCriticalPath
+                                  ? "#0f172a"
+                                  : "#64748b",
                               }}
                             >
                               {row.code}
                             </code>
+                            {row.isDirectlyAffected && (
+                              <span
+                                style={{
+                                  fontSize: 9,
+                                  background: "#f59e0b",
+                                  color: "#fff",
+                                  padding: "1px 5px",
+                                  borderRadius: 3,
+                                  fontWeight: 700,
+                                  letterSpacing: "0.03em",
+                                }}
+                                title="Directly affected by the selected delay event"
+                              >
+                                DELAYED
+                              </span>
+                            )}
                             {row.status === "newly-critical" && (
                               <span
                                 style={{
@@ -2315,6 +2407,18 @@ export function DelayAnalysisPanel({
                                   {row.shiftDays}d
                                 </span>
                               )}
+                            {row.status === "affected" && (
+                              <span
+                                style={{
+                                  fontSize: 10,
+                                  color: "#b45309",
+                                  fontWeight: 600,
+                                }}
+                                title="Delay absorbed by float — no net date change"
+                              >
+                                float
+                              </span>
+                            )}
                           </div>
                           <div
                             style={{
@@ -2480,7 +2584,9 @@ export function DelayAnalysisPanel({
                                   )}%`,
                                   top: 6,
                                   height: 13,
-                                  background: "#64748b",
+                                  background: row.onCriticalPath
+                                    ? "#64748b"
+                                    : "#cbd5e1",
                                   borderRadius: 3,
                                   boxShadow:
                                     "0 1px 2px rgba(0,0,0,0.12)",
@@ -2505,6 +2611,10 @@ export function DelayAnalysisPanel({
                                   background:
                                     row.status === "newly-critical"
                                       ? "#b91c1c"
+                                      : row.status === "no-longer-critical"
+                                      ? "#94a3b8"
+                                      : !row.onCriticalPath
+                                      ? "#fca5a5"
                                       : "#dc2626",
                                   border:
                                     row.status === "newly-critical"
@@ -2551,7 +2661,7 @@ export function DelayAnalysisPanel({
                           borderRadius: 2,
                         }}
                       />
-                      <span>Baseline (upper bar)</span>
+                      <span>Critical (baseline / scenario)</span>
                     </div>
                     <div
                       style={{
@@ -2564,11 +2674,19 @@ export function DelayAnalysisPanel({
                         style={{
                           width: 22,
                           height: 10,
-                          background: "#dc2626",
+                          background: "#cbd5e1",
                           borderRadius: 2,
                         }}
                       />
-                      <span>Scenario (lower bar)</span>
+                      <div
+                        style={{
+                          width: 22,
+                          height: 10,
+                          background: "#fca5a5",
+                          borderRadius: 2,
+                        }}
+                      />
+                      <span>Non-critical</span>
                     </div>
                     <div
                       style={{
@@ -2577,16 +2695,39 @@ export function DelayAnalysisPanel({
                         gap: 6,
                       }}
                     >
-                      <div
+                      <span
                         style={{
-                          width: 22,
-                          height: 10,
+                          fontSize: 9,
+                          background: "#f59e0b",
+                          color: "#fff",
+                          padding: "1px 5px",
+                          borderRadius: 3,
+                          fontWeight: 700,
+                        }}
+                      >
+                        DELAYED
+                      </span>
+                      <span>Directly affected by event</span>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: 9,
                           background: "#b91c1c",
-                          border: "1px solid #7f1d1d",
-                          borderRadius: 2,
-                          boxSizing: "border-box",
+                          color: "#fff",
+                          padding: "1px 5px",
+                          borderRadius: 3,
+                          fontWeight: 700,
                         }}
-                      />
+                      >
+                        NEW
+                      </span>
                       <span>Newly critical</span>
                     </div>
                     <div
