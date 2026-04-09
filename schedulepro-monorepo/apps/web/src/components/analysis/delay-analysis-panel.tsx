@@ -341,8 +341,16 @@ export function DelayAnalysisPanel({
   const [activities] = useState(initialActivities);
   const [dependencies] = useState<Dependency[]>(initialDependencies ?? []);
   const [delayEvents, setDelayEvents] = useState(initialDelayEvents);
-  // Which delay event is being previewed in the baseline-vs-scenario Gantt
-  const [ganttEventId, setGanttEventId] = useState<string | null>(null);
+  // Which delay events are stacked in the baseline-vs-scenario Gantt preview.
+  // Multi-select: every selected event's changes are applied to the same
+  // baseline and a single combined scenario CPM is computed.
+  const [ganttEventIds, setGanttEventIds] = useState<string[]>([]);
+  // Hover state for the custom (non-native) tooltip on Gantt rows/bars.
+  const [ganttHover, setGanttHover] = useState<{
+    x: number;
+    y: number;
+    rowId: string;
+  } | null>(null);
   const [tiaResult, setTiaResult] = useState<TiaResult | null>(null);
   const [isRunningTia, setIsRunningTia] = useState(false);
   const [aiEnhancement, setAiEnhancement] = useState<AiEnhancement | null>(null);
@@ -427,23 +435,27 @@ export function DelayAnalysisPanel({
     return simulateWhatIf(baselineSimActivities, simDependencies, []);
   }, [baselineSimActivities, simDependencies]);
 
-  // Run simulator for the currently-selected delay event preview
+  // Run simulator for every currently-selected delay event, stacked.
+  // Multiple events compose by accumulating their changes before a single
+  // CPM forward pass, so cascading across events is captured.
   const ganttSimResult = useMemo(() => {
-    if (!ganttEventId) return null;
-    const event = delayEvents.find((e) => e.id === ganttEventId);
-    if (!event) return null;
-    const changes = delayEventToChanges({
-      id: event.id,
-      name: event.name,
-      delayType: event.delayType,
-      durationDays: event.durationDays,
-      affectedActivityIds: event.affectedActivityIds,
-    });
-    if (changes.length === 0) return null;
+    if (ganttEventIds.length === 0) return null;
+    const selected = delayEvents.filter((e) => ganttEventIds.includes(e.id));
+    if (selected.length === 0) return null;
+    const allChanges = selected.flatMap((event) =>
+      delayEventToChanges({
+        id: event.id,
+        name: event.name,
+        delayType: event.delayType,
+        durationDays: event.durationDays,
+        affectedActivityIds: event.affectedActivityIds,
+      })
+    );
+    if (allChanges.length === 0) return null;
     const scenario = simulateWhatIf(
       baselineSimActivities,
       simDependencies,
-      changes
+      allChanges
     );
     // Override originalCriticalIds with the true baseline critical path
     // (simulator's own originalCriticalIds reads the stale DB isCritical flag)
@@ -452,7 +464,7 @@ export function DelayAnalysisPanel({
       originalCriticalIds: baselineCpm?.criticalIds ?? scenario.originalCriticalIds,
     };
   }, [
-    ganttEventId,
+    ganttEventIds,
     delayEvents,
     baselineSimActivities,
     simDependencies,
@@ -485,10 +497,10 @@ export function DelayAnalysisPanel({
     const toMs = (s: string | null): number | null =>
       s ? new Date(s + "T00:00:00").getTime() : null;
 
-    // Directly-affected activity IDs from the selected delay event
+    // Directly-affected activity IDs — union across every selected delay event
     const directlyAffected = new Set<string>();
-    if (ganttEventId) {
-      const ev = delayEvents.find((e) => e.id === ganttEventId);
+    for (const eid of ganttEventIds) {
+      const ev = delayEvents.find((e) => e.id === eid);
       ev?.affectedActivityIds?.forEach((id) => directlyAffected.add(id));
     }
 
@@ -683,16 +695,22 @@ export function DelayAnalysisPanel({
       criticalIdsAdded,
       criticalIdsRemoved,
     };
-  }, [ganttSimResult, baselineSimActivities, baselineCpm, ganttEventId, delayEvents]);
+  }, [ganttSimResult, baselineSimActivities, baselineCpm, ganttEventIds, delayEvents]);
 
-  // Auto-select first delay event with affected activities for Gantt preview
+  // Auto-select every delay event that has affected activities on first load
+  // so the Gantt preview starts with the combined impact of all events.
   useEffect(() => {
-    if (ganttEventId) return;
-    const first = delayEvents.find(
-      (e) => e.affectedActivityIds && e.affectedActivityIds.length > 0
-    );
-    if (first) setGanttEventId(first.id);
-  }, [delayEvents, ganttEventId]);
+    if (ganttEventIds.length > 0) return;
+    const valid = delayEvents
+      .filter(
+        (e) =>
+          e.affectedActivityIds &&
+          e.affectedActivityIds.length > 0 &&
+          e.durationDays > 0
+      )
+      .map((e) => e.id);
+    if (valid.length > 0) setGanttEventIds(valid);
+  }, [delayEvents, ganttEventIds]);
 
   // ── Auto-populate activities when template is selected ──
   const applyTemplate = useCallback(
@@ -1999,50 +2017,196 @@ export function DelayAnalysisPanel({
       {/* ── Critical Path Impact Tab ── */}
       {activeTab === "gantt" && (
         <>
-          {/* Event selector */}
-          <div className="card" style={{ marginBottom: "1rem" }}>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 12,
-                flexWrap: "wrap",
-              }}
-            >
-              <label style={{ fontWeight: 600, fontSize: 13, minWidth: 160 }}>
-                Preview Delay Event:
-              </label>
-              <select
-                value={ganttEventId ?? ""}
-                onChange={(e) => setGanttEventId(e.target.value || null)}
-                style={{ ...selectStyle, flex: 1, minWidth: 240 }}
-                disabled={delayEvents.length === 0}
-              >
-                <option value="">— Select a delay event —</option>
-                {delayEvents
-                  .filter(
-                    (e) =>
-                      e.affectedActivityIds &&
-                      e.affectedActivityIds.length > 0 &&
-                      e.durationDays > 0
-                  )
-                  .map((e) => (
-                    <option key={e.id} value={e.id}>
-                      {e.name} ({e.delayType.replace(/_/g, " ")},{" "}
-                      {e.durationDays}d, {e.responsibility})
-                    </option>
-                  ))}
-              </select>
-            </div>
-            <p
-              className="muted"
-              style={{ fontSize: 11, marginTop: 8, marginBottom: 0 }}
-            >
-              Rapid client-side CPM preview using a 7-day calendar forward
-              pass — indicative only. For calendar-exact forensic analysis,
-              run the full TIA engine on the Delay Events tab.
-            </p>
-          </div>
+          {/* Event selector — multi-select chip picker */}
+          {(() => {
+            const validEvents = delayEvents.filter(
+              (e) =>
+                e.affectedActivityIds &&
+                e.affectedActivityIds.length > 0 &&
+                e.durationDays > 0
+            );
+            const allIds = validEvents.map((e) => e.id);
+            const allSelected =
+              allIds.length > 0 &&
+              allIds.every((id) => ganttEventIds.includes(id));
+            const noneSelected = ganttEventIds.length === 0;
+            return (
+              <div className="card" style={{ marginBottom: "1rem" }}>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 12,
+                    marginBottom: 10,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <label style={{ fontWeight: 600, fontSize: 13 }}>
+                    Preview Delay Events
+                    <span
+                      style={{
+                        marginLeft: 6,
+                        color: "#64748b",
+                        fontWeight: 500,
+                      }}
+                    >
+                      ({ganttEventIds.length}/{validEvents.length} selected)
+                    </span>
+                  </label>
+                  <div style={{ display: "flex", gap: 6, marginLeft: "auto" }}>
+                    <button
+                      type="button"
+                      onClick={() => setGanttEventIds(allIds)}
+                      disabled={allSelected || allIds.length === 0}
+                      style={{
+                        padding: "4px 10px",
+                        fontSize: 11,
+                        fontWeight: 600,
+                        border: "1px solid #e2e8f0",
+                        background: allSelected ? "#f1f5f9" : "#fff",
+                        color: "#475569",
+                        borderRadius: 6,
+                        cursor:
+                          allSelected || allIds.length === 0
+                            ? "not-allowed"
+                            : "pointer",
+                        opacity:
+                          allSelected || allIds.length === 0 ? 0.5 : 1,
+                      }}
+                    >
+                      Select all
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGanttEventIds([])}
+                      disabled={noneSelected}
+                      style={{
+                        padding: "4px 10px",
+                        fontSize: 11,
+                        fontWeight: 600,
+                        border: "1px solid #e2e8f0",
+                        background: "#fff",
+                        color: "#475569",
+                        borderRadius: 6,
+                        cursor: noneSelected ? "not-allowed" : "pointer",
+                        opacity: noneSelected ? 0.5 : 1,
+                      }}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                {validEvents.length === 0 ? (
+                  <div
+                    style={{
+                      padding: "8px 0",
+                      fontSize: 12,
+                      color: "#64748b",
+                    }}
+                  >
+                    No eligible delay events. Create one on the Delay Events tab.
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      gap: 6,
+                    }}
+                  >
+                    {validEvents.map((e) => {
+                      const checked = ganttEventIds.includes(e.id);
+                      const respColor =
+                        e.responsibility === "employer"
+                          ? "#dc2626"
+                          : e.responsibility === "contractor"
+                          ? "#ea580c"
+                          : "#64748b";
+                      return (
+                        <button
+                          key={e.id}
+                          type="button"
+                          onClick={() => {
+                            setGanttEventIds((prev) =>
+                              prev.includes(e.id)
+                                ? prev.filter((x) => x !== e.id)
+                                : [...prev, e.id]
+                            );
+                          }}
+                          style={{
+                            padding: "6px 12px",
+                            fontSize: 11,
+                            border: `1px solid ${
+                              checked ? respColor : "#e2e8f0"
+                            }`,
+                            background: checked ? "#fff7ed" : "#fff",
+                            color: checked ? "#0f172a" : "#475569",
+                            borderRadius: 14,
+                            cursor: "pointer",
+                            fontWeight: checked ? 700 : 500,
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 6,
+                            transition: "all 120ms",
+                          }}
+                          title={`${e.name}\n${e.delayType.replace(/_/g, " ")} · ${e.durationDays}d · ${e.responsibility}`}
+                        >
+                          <span
+                            style={{
+                              width: 12,
+                              height: 12,
+                              borderRadius: 3,
+                              border: `1.5px solid ${
+                                checked ? respColor : "#cbd5e1"
+                              }`,
+                              background: checked ? respColor : "#fff",
+                              color: "#fff",
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              fontSize: 9,
+                              fontWeight: 900,
+                              lineHeight: 1,
+                            }}
+                          >
+                            {checked ? "✓" : ""}
+                          </span>
+                          <span
+                            style={{
+                              maxWidth: 200,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {e.name}
+                          </span>
+                          <span
+                            style={{
+                              color: respColor,
+                              fontSize: 10,
+                              fontWeight: 600,
+                            }}
+                          >
+                            {e.durationDays}d
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                <p
+                  className="muted"
+                  style={{ fontSize: 11, marginTop: 10, marginBottom: 0 }}
+                >
+                  Rapid client-side CPM preview using a 7-day calendar forward
+                  pass — indicative only. Multiple events stack onto a single
+                  scenario. For calendar-exact forensic analysis, run the full
+                  TIA engine on the Delay Events tab.
+                </p>
+              </div>
+            );
+          })()}
 
           {!ganttData || !ganttSimResult ? (
             <div
@@ -2288,7 +2452,7 @@ export function DelayAnalysisPanel({
                     {/* Label column */}
                     <div
                       style={{
-                        width: 220,
+                        width: 280,
                         flexShrink: 0,
                         borderRight: "1px solid #e2e8f0",
                         background: "#fafbfc",
@@ -2309,12 +2473,27 @@ export function DelayAnalysisPanel({
                           letterSpacing: "0.05em",
                         }}
                       >
-                        CRITICAL ACTIVITY
+                        ACTIVITY
                       </div>
                       {/* Rows */}
                       {rows.map((row) => (
                         <div
                           key={row.id}
+                          onMouseEnter={(e) =>
+                            setGanttHover({
+                              x: e.clientX,
+                              y: e.clientY,
+                              rowId: row.id,
+                            })
+                          }
+                          onMouseMove={(e) =>
+                            setGanttHover({
+                              x: e.clientX,
+                              y: e.clientY,
+                              rowId: row.id,
+                            })
+                          }
+                          onMouseLeave={() => setGanttHover(null)}
                           style={{
                             height: rowHeight,
                             padding: "0 12px",
@@ -2323,8 +2502,13 @@ export function DelayAnalysisPanel({
                             flexDirection: "column",
                             justifyContent: "center",
                             gap: 2,
+                            overflow: "hidden",
+                            cursor: "default",
+                            background:
+                              ganttHover?.rowId === row.id
+                                ? "#f1f5f9"
+                                : undefined,
                           }}
-                          title={buildTooltip(row)}
                         >
                           <div
                             style={{
@@ -2332,7 +2516,8 @@ export function DelayAnalysisPanel({
                               alignItems: "center",
                               gap: 6,
                               fontSize: 11,
-                              flexWrap: "wrap",
+                              whiteSpace: "nowrap",
+                              overflow: "hidden",
                             }}
                           >
                             <code
@@ -2341,6 +2526,7 @@ export function DelayAnalysisPanel({
                                 color: row.onCriticalPath
                                   ? "#0f172a"
                                   : "#64748b",
+                                flexShrink: 0,
                               }}
                             >
                               {row.code}
@@ -2355,8 +2541,8 @@ export function DelayAnalysisPanel({
                                   borderRadius: 3,
                                   fontWeight: 700,
                                   letterSpacing: "0.03em",
+                                  flexShrink: 0,
                                 }}
-                                title="Directly affected by the selected delay event"
                               >
                                 DELAYED
                               </span>
@@ -2371,6 +2557,7 @@ export function DelayAnalysisPanel({
                                   borderRadius: 3,
                                   fontWeight: 700,
                                   letterSpacing: "0.03em",
+                                  flexShrink: 0,
                                 }}
                               >
                                 NEW
@@ -2386,6 +2573,7 @@ export function DelayAnalysisPanel({
                                   borderRadius: 3,
                                   fontWeight: 700,
                                   letterSpacing: "0.03em",
+                                  flexShrink: 0,
                                 }}
                               >
                                 WAS
@@ -2401,6 +2589,7 @@ export function DelayAnalysisPanel({
                                         ? "#dc2626"
                                         : "#16a34a",
                                     fontWeight: 700,
+                                    flexShrink: 0,
                                   }}
                                 >
                                   {row.shiftDays > 0 ? "+" : ""}
@@ -2413,8 +2602,8 @@ export function DelayAnalysisPanel({
                                   fontSize: 10,
                                   color: "#b45309",
                                   fontWeight: 600,
+                                  flexShrink: 0,
                                 }}
-                                title="Delay absorbed by float — no net date change"
                               >
                                 float
                               </span>
@@ -2437,6 +2626,77 @@ export function DelayAnalysisPanel({
 
                     {/* Timeline column */}
                     <div style={{ flex: 1, position: "relative" }}>
+                      {/* Baseline finish marker (spans header + bars) */}
+                      {baselineFinishMs > 0 && (
+                        <div
+                          style={{
+                            position: "absolute",
+                            left: `${toPct(baselineFinishMs)}%`,
+                            top: 0,
+                            bottom: 0,
+                            borderLeft: "2px dashed #475569",
+                            opacity: 0.7,
+                            pointerEvents: "none",
+                            zIndex: 2,
+                          }}
+                        >
+                          <div
+                            style={{
+                              position: "absolute",
+                              top: 2,
+                              left: 4,
+                              fontSize: 9,
+                              color: "#fff",
+                              background: "#475569",
+                              padding: "2px 6px",
+                              borderRadius: 3,
+                              whiteSpace: "nowrap",
+                              fontWeight: 700,
+                              letterSpacing: "0.03em",
+                              boxShadow: "0 1px 2px rgba(0,0,0,0.2)",
+                            }}
+                          >
+                            BASELINE {baselineFinish}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Scenario finish marker (spans header + bars) */}
+                      {scenarioFinishMs > 0 &&
+                        scenarioFinishMs !== baselineFinishMs && (
+                          <div
+                            style={{
+                              position: "absolute",
+                              left: `${toPct(scenarioFinishMs)}%`,
+                              top: 0,
+                              bottom: 0,
+                              borderLeft: "2px dashed #dc2626",
+                              pointerEvents: "none",
+                              zIndex: 2,
+                            }}
+                          >
+                            <div
+                              style={{
+                                position: "absolute",
+                                top: 2,
+                                left: 4,
+                                fontSize: 9,
+                                color: "#fff",
+                                background: "#dc2626",
+                                padding: "2px 6px",
+                                borderRadius: 3,
+                                whiteSpace: "nowrap",
+                                fontWeight: 700,
+                                letterSpacing: "0.03em",
+                                boxShadow: "0 1px 2px rgba(0,0,0,0.2)",
+                              }}
+                            >
+                              SCENARIO {projectFinish}
+                              {deltaDays > 0 ? ` (+${deltaDays}d)` : ""}
+                            </div>
+                          </div>
+                        )}
+
                       {/* Date axis header */}
                       <div
                         style={{
@@ -2493,72 +2753,25 @@ export function DelayAnalysisPanel({
                           />
                         ))}
 
-                        {/* Baseline finish marker (full height) */}
-                        {baselineFinishMs > 0 && (
-                          <div
-                            style={{
-                              position: "absolute",
-                              left: `${toPct(baselineFinishMs)}%`,
-                              top: 0,
-                              bottom: 0,
-                              borderLeft: "2px dashed #475569",
-                              opacity: 0.5,
-                              pointerEvents: "none",
-                            }}
-                          >
-                            <div
-                              style={{
-                                position: "absolute",
-                                top: 2,
-                                left: 4,
-                                fontSize: 9,
-                                color: "#475569",
-                                background: "#fff",
-                                padding: "0 3px",
-                                whiteSpace: "nowrap",
-                                fontWeight: 600,
-                              }}
-                            >
-                              Baseline Finish
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Scenario finish marker (full height) */}
-                        {scenarioFinishMs > 0 && scenarioFinishMs !== baselineFinishMs && (
-                          <div
-                            style={{
-                              position: "absolute",
-                              left: `${toPct(scenarioFinishMs)}%`,
-                              top: 0,
-                              bottom: 0,
-                              borderLeft: "2px dashed #dc2626",
-                              pointerEvents: "none",
-                            }}
-                          >
-                            <div
-                              style={{
-                                position: "absolute",
-                                top: 2,
-                                left: 4,
-                                fontSize: 9,
-                                color: "#dc2626",
-                                background: "#fff",
-                                padding: "0 3px",
-                                whiteSpace: "nowrap",
-                                fontWeight: 600,
-                              }}
-                            >
-                              Scenario Finish
-                              {deltaDays > 0 ? ` +${deltaDays}d` : ""}
-                            </div>
-                          </div>
-                        )}
-
                         {/* Rows with bars */}
                         {rows.map((row, idx) => (
                           <div
                             key={row.id}
+                            onMouseEnter={(e) =>
+                              setGanttHover({
+                                x: e.clientX,
+                                y: e.clientY,
+                                rowId: row.id,
+                              })
+                            }
+                            onMouseMove={(e) =>
+                              setGanttHover({
+                                x: e.clientX,
+                                y: e.clientY,
+                                rowId: row.id,
+                              })
+                            }
+                            onMouseLeave={() => setGanttHover(null)}
                             style={{
                               position: "absolute",
                               top: idx * rowHeight,
@@ -2567,13 +2780,17 @@ export function DelayAnalysisPanel({
                               height: rowHeight,
                               borderBottom: "1px solid #f1f5f9",
                               background:
-                                idx % 2 === 0 ? "#fff" : "#fafbfc",
+                                ganttHover?.rowId === row.id
+                                  ? "#f1f5f9"
+                                  : idx % 2 === 0
+                                  ? "#fff"
+                                  : "#fafbfc",
+                              cursor: "default",
                             }}
                           >
                             {/* Baseline bar (upper) */}
                             {row.baseline && (
                               <div
-                                title={buildTooltip(row)}
                                 style={{
                                   position: "absolute",
                                   left: `${toPct(row.baseline.startMs)}%`,
@@ -2590,14 +2807,13 @@ export function DelayAnalysisPanel({
                                   borderRadius: 3,
                                   boxShadow:
                                     "0 1px 2px rgba(0,0,0,0.12)",
-                                  cursor: "pointer",
+                                  pointerEvents: "none",
                                 }}
                               />
                             )}
                             {/* Scenario bar (lower) */}
                             {row.scenario && (
                               <div
-                                title={buildTooltip(row)}
                                 style={{
                                   position: "absolute",
                                   left: `${toPct(row.scenario.startMs)}%`,
@@ -2623,8 +2839,8 @@ export function DelayAnalysisPanel({
                                   borderRadius: 3,
                                   boxShadow:
                                     "0 1px 2px rgba(0,0,0,0.12)",
-                                  cursor: "pointer",
                                   boxSizing: "border-box",
+                                  pointerEvents: "none",
                                 }}
                               />
                             )}
@@ -2784,6 +3000,51 @@ export function DelayAnalysisPanel({
                       <span>Scenario finish</span>
                     </div>
                   </div>
+
+                  {/* Floating tooltip that follows the mouse */}
+                  {ganttHover &&
+                    (() => {
+                      const row = rows.find((r) => r.id === ganttHover.rowId);
+                      if (!row) return null;
+                      const text = buildTooltip(row);
+                      // Offset so tooltip sits just below-right of cursor,
+                      // and clamp to viewport so it never overflows.
+                      const maxLeft =
+                        typeof window !== "undefined"
+                          ? window.innerWidth - 340
+                          : 1200;
+                      const maxTop =
+                        typeof window !== "undefined"
+                          ? window.innerHeight - 220
+                          : 700;
+                      const left = Math.min(ganttHover.x + 14, maxLeft);
+                      const top = Math.min(ganttHover.y + 14, maxTop);
+                      return (
+                        <div
+                          style={{
+                            position: "fixed",
+                            left,
+                            top,
+                            zIndex: 9999,
+                            background: "#0f172a",
+                            color: "#f1f5f9",
+                            padding: "10px 12px",
+                            borderRadius: 6,
+                            fontSize: 11,
+                            lineHeight: 1.5,
+                            fontFamily:
+                              "ui-monospace, 'SF Mono', Menlo, monospace",
+                            whiteSpace: "pre",
+                            boxShadow: "0 6px 24px rgba(0,0,0,0.35)",
+                            border: "1px solid #1e293b",
+                            pointerEvents: "none",
+                            maxWidth: 340,
+                          }}
+                        >
+                          {text}
+                        </div>
+                      );
+                    })()}
                 </div>
               );
             })()
