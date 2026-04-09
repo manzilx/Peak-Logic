@@ -2216,10 +2216,10 @@ export function DelayAnalysisPanel({
                   className="muted"
                   style={{ fontSize: 11, marginTop: 10, marginBottom: 0 }}
                 >
-                  Rapid client-side CPM preview using a 7-day calendar forward
-                  pass — indicative only. Multiple events stack onto a single
-                  scenario. For calendar-exact forensic analysis, run the full
-                  TIA engine on the Delay Events tab.
+                  Client-side CPM preview using the project working-day
+                  calendar ({workCalendar.name}). Multiple events stack onto a
+                  single scenario. For a full forensic TIA report, run the
+                  engine on the Delay Events tab.
                 </p>
               </div>
             );
