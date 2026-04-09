@@ -29,6 +29,14 @@ interface GanttDependency {
 interface GanttChartProps {
   activities: GanttActivity[];
   dependencies: GanttDependency[];
+  /**
+   * Optional baseline activities (same ids as `activities`).
+   * When provided, a thin ghost bar is drawn above each activity bar to
+   * show the baseline dates. Use this for baseline-vs-scenario comparison.
+   */
+  baselineActivities?: GanttActivity[];
+  /** Label shown next to the baseline bar in the legend (default "Baseline") */
+  baselineLabel?: string;
 }
 
 /* ------------------------------------------------------------------ */
@@ -91,7 +99,12 @@ function statusBg(status: string, isCritical: boolean): string {
 /*  Component                                                          */
 /* ------------------------------------------------------------------ */
 
-export function GanttChart({ activities, dependencies }: GanttChartProps) {
+export function GanttChart({
+  activities,
+  dependencies,
+  baselineActivities,
+  baselineLabel = "Baseline",
+}: GanttChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [tooltip, setTooltip] = useState<{
@@ -117,15 +130,32 @@ export function GanttChart({ activities, dependencies }: GanttChartProps) {
   const BAR_HEIGHT = Math.max(10, ROW_HEIGHT - 8);
   const BAR_Y_OFFSET = (ROW_HEIGHT - BAR_HEIGHT) / 2;
 
-  // Timeline bounds (use defaults when empty to keep hooks stable)
+  // Build baseline lookup by id (for baseline overlay rendering)
+  const baselineMap = new Map<string, GanttActivity>();
+  (baselineActivities ?? []).forEach((b) => baselineMap.set(b.id, b));
+  const hasBaseline = baselineMap.size > 0;
+
+  // Timeline bounds (use defaults when empty to keep hooks stable).
+  // When baseline is present, ensure timeline spans BOTH sets so slipped
+  // bars remain visible.
   const defaultDate = new Date();
-  const projectStart = isEmpty ? defaultDate : toDate(sorted[0].plannedStart!);
-  const projectEnd = isEmpty
+  let projectStart = isEmpty ? defaultDate : toDate(sorted[0].plannedStart!);
+  let projectEnd = isEmpty
     ? addDays(defaultDate, 30)
     : sorted.reduce((latest, a) => {
         const end = addDays(toDate(a.plannedStart!), Math.max(a.duration, 1));
         return end > latest ? end : latest;
       }, projectStart);
+
+  if (hasBaseline) {
+    baselineMap.forEach((b) => {
+      if (!b.plannedStart) return;
+      const s = toDate(b.plannedStart);
+      const e = addDays(s, Math.max(b.duration, 1));
+      if (s < projectStart) projectStart = s;
+      if (e > projectEnd) projectEnd = e;
+    });
+  }
 
   // Pad timeline by 14 days on each side
   const timelineStart = addDays(projectStart, -14);
@@ -349,9 +379,44 @@ export function GanttChart({ activities, dependencies }: GanttChartProps) {
       ctx.fillText("TODAY", LABEL_WIDTH + todayX + 4, HEADER_HEIGHT + 14);
     }
 
+    // ── Baseline ghost bars (drawn BEFORE scenario bars so they sit underneath) ──
+    if (hasBaseline) {
+      sorted.forEach((activity, i) => {
+        const base = baselineMap.get(activity.id);
+        if (!base || !base.plannedStart) return;
+        const baseStartDay = daysBetween(
+          timelineStart,
+          toDate(base.plannedStart)
+        );
+        const bx = LABEL_WIDTH + baseStartDay * DAY_WIDTH;
+        const bBarWidth = Math.max(base.duration * DAY_WIDTH, 4);
+        const bY = HEADER_HEIGHT + i * ROW_HEIGHT + BAR_Y_OFFSET - 2;
+        const bH = 5;
+        // Solid charcoal fill for baseline so it's clearly visible
+        ctx.fillStyle = "#0f172a";
+        ctx.globalAlpha = 0.85;
+        roundRect(ctx, bx, bY, bBarWidth, bH, 2);
+        ctx.fill();
+        // Dashed border for visual distinction
+        ctx.strokeStyle = "#0f172a";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 2]);
+        ctx.globalAlpha = 1;
+        roundRect(ctx, bx, bY, bBarWidth, bH, 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      });
+    }
+
     // ── Activity bars ──
     sorted.forEach((activity, i) => {
-      const y = HEADER_HEIGHT + i * ROW_HEIGHT + BAR_Y_OFFSET;
+      // When baseline is shown, push the main bar down so the baseline ghost
+      // bar above it remains visible.
+      const y =
+        HEADER_HEIGHT +
+        i * ROW_HEIGHT +
+        BAR_Y_OFFSET +
+        (hasBaseline ? 4 : 0);
       const startDay = daysBetween(timelineStart, toDate(activity.plannedStart!));
       const x = LABEL_WIDTH + startDay * DAY_WIDTH;
 
@@ -479,7 +544,7 @@ export function GanttChart({ activities, dependencies }: GanttChartProps) {
       ctx.closePath();
       ctx.fill();
     });
-  }, [sorted, dependencies, totalWidth, totalHeight, isEmpty]);
+  }, [sorted, dependencies, totalWidth, totalHeight, isEmpty, hasBaseline, baselineMap]);
 
   // Empty state — rendered after all hooks to satisfy Rules of Hooks
   if (isEmpty) {
@@ -649,6 +714,20 @@ export function GanttChart({ activities, dependencies }: GanttChartProps) {
           />{" "}
           Today
         </span>
+        {hasBaseline && (
+          <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
+            <span
+              style={{
+                width: 14,
+                height: 5,
+                background: "#0f172a",
+                borderRadius: 2,
+                display: "inline-block",
+              }}
+            />{" "}
+            {baselineLabel}
+          </span>
+        )}
       </div>
     </div>
   );

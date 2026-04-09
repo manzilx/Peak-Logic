@@ -22,6 +22,14 @@ export default async function WhatIfPage({ params }: Props) {
     earlyFinish: string | null;
     plannedStart: string | null;
     plannedFinish: string | null;
+    percentComplete: number;
+  }> = [];
+  let dependencies: Array<{
+    id: string;
+    predecessorId: string;
+    successorId: string;
+    type: string;
+    lagDays: number;
   }> = [];
   let projectFinish: string | null = null;
   let allProjects: Array<{ id: string; name: string }> = [];
@@ -30,9 +38,10 @@ export default async function WhatIfPage({ params }: Props) {
   try {
     const projects = await api.getProjects();
     allProjects = projects.map((p) => ({ id: p.id, name: p.name }));
-    const [actResult, jobs] = await Promise.all([
-      api.listActivities(projectId, { pageSize: 500 }),
+    const [actResult, jobs, deps] = await Promise.all([
+      api.listActivities(projectId, { pageSize: 2000 }),
       api.listComputeJobs(projectId),
+      api.listDependencies(projectId),
     ]);
 
     activities = actResult.data.map((a) => {
@@ -47,8 +56,23 @@ export default async function WhatIfPage({ params }: Props) {
         status: (raw.status as string) ?? "not_started",
         earlyStart: (raw.earlyStart as string | null) ?? null,
         earlyFinish: (raw.earlyFinish as string | null) ?? null,
-        plannedStart: (raw.plannedStart as string | null) ?? null,
+        plannedStart:
+          (raw.plannedStart as string | null) ??
+          (raw.earlyStart as string | null) ??
+          null,
         plannedFinish: (raw.plannedFinish as string | null) ?? null,
+        percentComplete: (raw.percentComplete as number) ?? 0,
+      };
+    });
+
+    dependencies = deps.map((d) => {
+      const raw = d as Record<string, unknown>;
+      return {
+        id: raw.id as string,
+        predecessorId: raw.predecessorId as string,
+        successorId: raw.successorId as string,
+        type: (raw.type as string) ?? "fs",
+        lagDays: (raw.lagDays as number) ?? 0,
       };
     });
 
@@ -85,6 +109,7 @@ export default async function WhatIfPage({ params }: Props) {
           projectId={projectId}
           apiBaseUrl={getApiBaseUrl()}
           initialActivities={activities}
+          initialDependencies={dependencies}
           projectFinish={projectFinish}
         />
       )}
