@@ -131,6 +131,9 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
           throw new Error(`Unsupported import format: ${importJob.format}`);
       }
 
+      // Auto-create BL-0, BL-1, BL-2 baselines after successful import
+      await this.createDefaultBaselines(importJob.projectId);
+
       await prisma.importJob.update({
         where: { id: importJobId },
         data: {
@@ -532,5 +535,94 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
     }
 
     return Object.keys(xerTaskIdToDbId).length;
+  }
+
+  /**
+   * Auto-create BL-0 (Original), BL-1 (Forecast), BL-2 (Re-Baselined)
+   * after every successful import so every project starts with 3 baselines.
+   */
+  private async createDefaultBaselines(projectId: string) {
+    const activities = await prisma.activity.findMany({
+      where: { projectId },
+      select: {
+        id: true,
+        earlyStart: true,
+        earlyFinish: true,
+        plannedStart: true,
+        plannedFinish: true,
+        duration: true,
+        totalFloat: true,
+        isCritical: true,
+      },
+    });
+
+    if (activities.length === 0) return;
+
+    // Check which baseline types already exist
+    const existing = await prisma.baseline.findMany({
+      where: { projectId },
+      select: { baselineType: true },
+    });
+    const existingTypes = new Set(existing.map((b) => b.baselineType));
+
+    const snapshotData = activities.map((a) => ({
+      activityId: a.id,
+      plannedStart: a.earlyStart ?? a.plannedStart ?? new Date(),
+      plannedFinish: a.earlyFinish ?? a.plannedFinish ?? new Date(),
+      duration: a.duration,
+      totalFloat: a.totalFloat,
+      isCritical: a.isCritical,
+    }));
+
+    const dateStr = new Date().toISOString().split("T")[0];
+
+    const toCreate: Array<{
+      name: string;
+      description: string;
+      baselineType: "ORIGINAL" | "FORECAST" | "REBASELINE";
+      isActive: boolean;
+      approvedBy?: string;
+      approvedAt?: Date;
+    }> = [];
+
+    if (!existingTypes.has("ORIGINAL")) {
+      toCreate.push({
+        name: "BL-0 Original As-Planned",
+        description: "Frozen original baseline from import. Contractual as-planned schedule.",
+        baselineType: "ORIGINAL",
+        isActive: true,
+        approvedBy: "Import",
+        approvedAt: new Date(),
+      });
+    }
+    if (!existingTypes.has("FORECAST")) {
+      toCreate.push({
+        name: `BL-1 Forecast Schedule (${dateStr})`,
+        description: "Auto-updated after each CPM run.",
+        baselineType: "FORECAST",
+        isActive: false,
+        approvedAt: new Date(),
+      });
+    }
+    if (!existingTypes.has("REBASELINE")) {
+      toCreate.push({
+        name: "BL-2 Re-Baselined (Approved Revision)",
+        description: "Updated when formal schedule revisions are approved.",
+        baselineType: "REBASELINE",
+        isActive: false,
+      });
+    }
+
+    for (const bl of toCreate) {
+      const baseline = await prisma.baseline.create({
+        data: { projectId, ...bl },
+      });
+      await prisma.baselineActivity.createMany({
+        data: snapshotData.map((a) => ({ baselineId: baseline.id, ...a })),
+      });
+      this.logger.log(
+        `Created ${bl.baselineType} baseline for project ${projectId} (${snapshotData.length} activities)`
+      );
+    }
   }
 }
