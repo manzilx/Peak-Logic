@@ -4,9 +4,10 @@ Optimised for speed — no reranking step. Chroma cosine similarity is
 sufficient for schedule RAG. Each chat message = 1 Voyage embed + 1 Grok call.
 
 Universal AI config:
-  LLM:      Grok xAI (GROK_MODEL env, default grok-4-1-fast-reasoning)
-  Embedder: Voyage voyage-3-lite  (16M TPM — cheapest, highest throughput)
-  Vector:   ChromaDB (persistent, cosine similarity)
+  Chat LLM:     Grok xAI grok-4-1-fast-non-reasoning (fast streaming, no think phase)
+  Analysis LLM: Grok xAI grok-4-1-fast-reasoning (deep analysis for TIA/suggestions)
+  Embedder:     Voyage voyage-3-lite  (16M TPM — cheapest, highest throughput)
+  Vector:       ChromaDB (persistent, cosine similarity)
 """
 
 from __future__ import annotations
@@ -42,7 +43,10 @@ VOYAGE_MODEL = os.environ.get("VOYAGE_EMBED_MODEL", "voyage-3-lite")
 
 XAI_API_KEY = os.environ.get("XAI_API_KEY", "")
 XAI_BASE_URL = os.environ.get("XAI_BASE_URL", "https://api.x.ai/v1")
-GROK_MODEL = os.environ.get("GROK_MODEL", "grok-4-1-fast-reasoning")
+# Chat: non-reasoning for instant streaming (no thinking phase)
+GROK_MODEL = os.environ.get("GROK_MODEL", "grok-4-1-fast-non-reasoning")
+# Analysis: reasoning model for TIA, suggestions, entitlement (accuracy > speed)
+GROK_REASONING_MODEL = os.environ.get("GROK_REASONING_MODEL", "grok-4-1-fast-reasoning")
 
 CHROMA_PERSIST_DIR = os.environ.get(
     "CHROMA_PERSIST_DIR",

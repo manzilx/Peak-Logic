@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from app.services.rag_service import index_project, retrieve, chat, _get_xai, GROK_MODEL
+from app.services.rag_service import index_project, retrieve, chat, _get_xai, GROK_MODEL, GROK_REASONING_MODEL
 
 router = APIRouter()
 
@@ -139,7 +139,7 @@ def suggest_activities_endpoint(payload: SuggestActivitiesRequest):
 
         xai = _get_xai()
         response = xai.chat.completions.create(
-            model=GROK_MODEL,
+            model=GROK_REASONING_MODEL,  # reasoning model for accuracy
             messages=[{"role": "user", "content": prompt}],
             temperature=0.1,
             max_tokens=2000,
@@ -195,7 +195,7 @@ def suggest_entitlement_endpoint(payload: SuggestEntitlementRequest):
         import json
         xai = _get_xai()
         response = xai.chat.completions.create(
-            model=GROK_MODEL,
+            model=GROK_REASONING_MODEL,  # reasoning model for accuracy
             messages=[{"role": "user", "content": prompt}],
             temperature=0.1,
             max_tokens=300,
@@ -246,7 +246,7 @@ def enhance_tia_endpoint(payload: EnhanceTiaRequest):
 
         xai = _get_xai()
         response = xai.chat.completions.create(
-            model=GROK_MODEL,
+            model=GROK_REASONING_MODEL,  # reasoning model for accuracy
             messages=[{"role": "user", "content": prompt}],
             temperature=0.2,
             max_tokens=3000,
