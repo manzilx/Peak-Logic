@@ -11,7 +11,7 @@ from app.schemas.generate_schedule import (
     GenerateScheduleRequest,
     GenerateScheduleResponse,
 )
-from app.services.rag_service import _get_xai, GROK_MODEL
+from app.services.rag_service import _get_xai, GROK_GENERATION_MODEL
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -104,8 +104,9 @@ def generate_schedule_endpoint(payload: GenerateScheduleRequest):
         prompt = _build_prompt(payload)
 
         xai = _get_xai()
+        logger.info("Generating schedule with model=%s", GROK_GENERATION_MODEL)
         response = xai.chat.completions.create(
-            model=GROK_MODEL,
+            model=GROK_GENERATION_MODEL,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.3,
             max_tokens=16000,
