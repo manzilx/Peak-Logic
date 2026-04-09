@@ -8,6 +8,10 @@ import {
   type SimActivity,
   type SimDependency,
 } from "../../lib/what-if/simulator";
+import {
+  DEFAULT_CALENDAR,
+  type WorkCalendar,
+} from "../../lib/what-if/calendar";
 
 interface Activity {
   id: string;
@@ -51,13 +55,17 @@ interface WhatIfPanelProps {
   initialActivities: Activity[];
   initialDependencies: Dependency[];
   projectFinish: string | null;
+  /** Project calendar used for working-day math in the simulator. */
+  calendar?: WorkCalendar;
 }
 
 export function WhatIfPanel({
   initialActivities,
   initialDependencies,
   projectFinish,
+  calendar,
 }: WhatIfPanelProps) {
+  const workCalendar: WorkCalendar = calendar ?? DEFAULT_CALENDAR;
   const [activities] = useState(initialActivities);
   const [dependencies] = useState(initialDependencies);
   const [selectedActivity, setSelectedActivity] = useState("");
@@ -127,7 +135,8 @@ export function WhatIfPanel({
       const sim = simulateWhatIf(
         baselineSimActivities,
         simDependencies,
-        change
+        change,
+        { calendar: workCalendar }
       );
 
       const changeDesc =

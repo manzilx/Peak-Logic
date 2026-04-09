@@ -1,0 +1,180 @@
+/**
+ * Working-day calendar utilities for the frontend what-if simulator.
+ *
+ * Mirrors the logic in `services/scheduler-engine/app/services/postgres_cpm_service.py`
+ * so the in-browser preview agrees with the authoritative backend CPM for
+ * projects that use non-7-day calendars (e.g. Mon–Fri with holidays).
+ *
+ * Day-of-week convention matches Prisma + Python backend:
+ *   Mon=0, Tue=1, Wed=2, Thu=3, Fri=4, Sat=5, Sun=6
+ *
+ * workDays bitmask convention (matches schema.prisma):
+ *   Mon=1, Tue=2, Wed=4, Thu=8, Fri=16, Sat=32, Sun=64
+ *   Default 31 = Mon–Fri.
+ */
+
+export interface WorkCalendarException {
+  /** ISO date string YYYY-MM-DD */
+  date: string;
+  /** true = extra working day, false = holiday / non-working */
+  isWorking: boolean;
+}
+
+export interface WorkCalendar {
+  /** Display name */
+  name: string;
+  /** Bitmask: Mon=1…Sun=64. 31 = Mon–Fri */
+  workDays: number;
+  /** Work hours per working day (used for hours ↔ days conversions) */
+  hoursPerDay: number;
+  /** Exceptions override the bitmask for specific dates */
+  exceptions: WorkCalendarException[];
+}
+
+const MS_PER_DAY = 86400000;
+
+/** Default Mon–Fri, 8h/day, no holidays — same default as Prisma schema. */
+export const DEFAULT_CALENDAR: WorkCalendar = {
+  name: "Standard",
+  workDays: 31, // Mon–Fri
+  hoursPerDay: 8.0,
+  exceptions: [],
+};
+
+/** Bitmask → Set<dow> (Mon=0 … Sun=6) */
+function bitmaskToDowSet(mask: number): Set<number> {
+  const set = new Set<number>();
+  // bit 0 = Mon(1), bit 1 = Tue(2), … bit 6 = Sun(64)
+  for (let i = 0; i < 7; i++) {
+    if (mask & (1 << i)) set.add(i);
+  }
+  return set;
+}
+
+/** Convert JS Date.getDay() (Sun=0..Sat=6) → our DOW (Mon=0..Sun=6) */
+function dowOf(d: Date): number {
+  const js = d.getDay(); // 0=Sun .. 6=Sat
+  return (js + 6) % 7; // 0=Mon .. 6=Sun
+}
+
+/** ISO date (YYYY-MM-DD) for a local Date */
+function isoDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+/**
+ * Pre-compiled calendar for fast lookups during CPM. Keeps a bitmask set
+ * and two Maps (holidays, extra work days) derived from exceptions.
+ */
+export interface CompiledCalendar {
+  workingDows: Set<number>;
+  holidays: Set<string>; // ISO dates that are non-working despite bitmask
+  extraWorkDays: Set<string>; // ISO dates that are working despite bitmask
+  hoursPerDay: number;
+}
+
+export function compileCalendar(cal: WorkCalendar): CompiledCalendar {
+  const workingDows = bitmaskToDowSet(cal.workDays);
+  const holidays = new Set<string>();
+  const extraWorkDays = new Set<string>();
+  for (const ex of cal.exceptions) {
+    if (ex.isWorking) extraWorkDays.add(ex.date);
+    else holidays.add(ex.date);
+  }
+  return {
+    workingDows,
+    holidays,
+    extraWorkDays,
+    hoursPerDay: cal.hoursPerDay,
+  };
+}
+
+export function isWorkingDay(d: Date, cc: CompiledCalendar): boolean {
+  const iso = isoDate(d);
+  if (cc.holidays.has(iso)) return false;
+  if (cc.extraWorkDays.has(iso)) return true;
+  return cc.workingDows.has(dowOf(d));
+}
+
+/**
+ * Add `n` working days to `d`. Returns a new Date.
+ * - n = 0  → same day if working, otherwise nearest next working day
+ * - n > 0  → advances through working days
+ * - n < 0  → steps backwards through working days
+ *
+ * If the calendar has ZERO working days (empty bitmask + no exceptions),
+ * this falls back to calendar-day arithmetic to avoid an infinite loop.
+ */
+export function addWorkingDays(
+  d: Date,
+  n: number,
+  cc: CompiledCalendar
+): Date {
+  if (cc.workingDows.size === 0 && cc.extraWorkDays.size === 0) {
+    // Degenerate calendar — behave like 7-day.
+    const r = new Date(d);
+    r.setDate(r.getDate() + n);
+    return r;
+  }
+
+  const cur = new Date(d);
+  cur.setHours(0, 0, 0, 0);
+
+  if (n === 0) {
+    // Snap forward to the next working day (inclusive).
+    while (!isWorkingDay(cur, cc)) {
+      cur.setDate(cur.getDate() + 1);
+    }
+    return cur;
+  }
+
+  const step = n > 0 ? 1 : -1;
+  let remaining = Math.abs(n);
+  while (remaining > 0) {
+    cur.setDate(cur.getDate() + step);
+    if (isWorkingDay(cur, cc)) remaining -= 1;
+  }
+  return cur;
+}
+
+/**
+ * Count working days from a (inclusive-start, exclusive-end) — i.e. the
+ * number of working-day steps needed to move from a to b. If b < a the
+ * result is negative. Returns 0 if a and b represent the same day.
+ */
+export function workingDaysBetween(
+  a: Date,
+  b: Date,
+  cc: CompiledCalendar
+): number {
+  if (cc.workingDows.size === 0 && cc.extraWorkDays.size === 0) {
+    return Math.round((b.getTime() - a.getTime()) / MS_PER_DAY);
+  }
+  const aMid = new Date(a);
+  aMid.setHours(0, 0, 0, 0);
+  const bMid = new Date(b);
+  bMid.setHours(0, 0, 0, 0);
+  if (aMid.getTime() === bMid.getTime()) return 0;
+
+  const step = bMid > aMid ? 1 : -1;
+  const cur = new Date(aMid);
+  let count = 0;
+  while (cur.getTime() !== bMid.getTime()) {
+    cur.setDate(cur.getDate() + step);
+    if (isWorkingDay(cur, cc)) count += step;
+  }
+  return count;
+}
+
+/** Snap a date to the next working day (same day if already working). */
+export function snapToWorkingDay(d: Date, cc: CompiledCalendar): Date {
+  const r = new Date(d);
+  r.setHours(0, 0, 0, 0);
+  while (!isWorkingDay(r, cc)) {
+    r.setDate(r.getDate() + 1);
+  }
+  return r;
+}

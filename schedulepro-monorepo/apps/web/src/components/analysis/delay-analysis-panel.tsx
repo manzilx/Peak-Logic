@@ -10,6 +10,10 @@ import {
   type SimActivity,
   type SimDependency,
 } from "../../lib/what-if/simulator";
+import {
+  DEFAULT_CALENDAR,
+  type WorkCalendar,
+} from "../../lib/what-if/calendar";
 
 // ── Types ────────────────────────────────────────────────────────
 
@@ -102,6 +106,11 @@ interface Props {
   initialActivities: Activity[];
   initialDependencies?: Dependency[];
   initialDelayEvents: DelayEvent[];
+  /**
+   * Project calendar used for working-day math in the what-if simulator.
+   * When omitted the default Mon–Fri 8h calendar is used.
+   */
+  calendar?: WorkCalendar;
 }
 
 // Scheduler engine URL (Python FastAPI — AI/CPM endpoints)
@@ -337,10 +346,14 @@ export function DelayAnalysisPanel({
   initialActivities,
   initialDependencies,
   initialDelayEvents,
+  calendar,
 }: Props) {
   const [activities] = useState(initialActivities);
   const [dependencies] = useState<Dependency[]>(initialDependencies ?? []);
   const [delayEvents, setDelayEvents] = useState(initialDelayEvents);
+  // Project calendar drives working-day math for the in-browser CPM preview
+  // so results match the backend engine for non-7-day calendars.
+  const workCalendar: WorkCalendar = calendar ?? DEFAULT_CALENDAR;
   // Which delay events are stacked in the baseline-vs-scenario Gantt preview.
   // Multi-select: every selected event's changes are applied to the same
   // baseline and a single combined scenario CPM is computed.
@@ -432,8 +445,10 @@ export function DelayAnalysisPanel({
   // critical path independently of any stale DB isCritical flag.
   const baselineCpm = useMemo(() => {
     if (baselineSimActivities.length === 0) return null;
-    return simulateWhatIf(baselineSimActivities, simDependencies, []);
-  }, [baselineSimActivities, simDependencies]);
+    return simulateWhatIf(baselineSimActivities, simDependencies, [], {
+      calendar: workCalendar,
+    });
+  }, [baselineSimActivities, simDependencies, workCalendar]);
 
   // Run simulator for every currently-selected delay event, stacked.
   // Multiple events compose by accumulating their changes before a single
@@ -455,7 +470,8 @@ export function DelayAnalysisPanel({
     const scenario = simulateWhatIf(
       baselineSimActivities,
       simDependencies,
-      allChanges
+      allChanges,
+      { calendar: workCalendar }
     );
     // Override originalCriticalIds with the true baseline critical path
     // (simulator's own originalCriticalIds reads the stale DB isCritical flag)
@@ -469,6 +485,7 @@ export function DelayAnalysisPanel({
     baselineSimActivities,
     simDependencies,
     baselineCpm,
+    workCalendar,
   ]);
 
   // Build Gantt rows for the delay impact visual. Row set is the union of:
@@ -2264,49 +2281,90 @@ export function DelayAnalysisPanel({
               const fmtDate = (ms: number) =>
                 new Date(ms).toISOString().slice(0, 10);
 
-              const buildTooltip = (row: (typeof rows)[number]) => {
-                const lines: string[] = [];
-                lines.push(`${row.code} — ${row.name}`);
-                lines.push(
-                  `(${row.onCriticalPath ? "on critical path" : "non-critical"}${row.isDirectlyAffected ? ", directly affected by delay" : ""})`
+              const buildTooltip = (
+                row: (typeof rows)[number]
+              ): React.ReactNode => {
+                const statusText =
+                  row.status === "shifted"
+                    ? (() => {
+                        const parts: string[] = [];
+                        if (row.shiftDays !== 0) {
+                          parts.push(
+                            `start ${row.shiftDays > 0 ? "+" : ""}${row.shiftDays}d`
+                          );
+                        }
+                        if (row.durationDelta !== 0) {
+                          parts.push(
+                            `duration ${row.durationDelta > 0 ? "+" : ""}${row.durationDelta}d`
+                          );
+                        }
+                        return parts.join(", ");
+                      })()
+                    : row.status === "newly-critical"
+                    ? "NEWLY CRITICAL"
+                    : row.status === "no-longer-critical"
+                    ? "NO LONGER CRITICAL"
+                    : row.status === "affected"
+                    ? "delay applied, absorbed by float (no date change)"
+                    : "unchanged";
+
+                const labelStyle = {
+                  color: "#94a3b8",
+                  fontWeight: 600 as const,
+                  marginRight: 6,
+                };
+
+                return (
+                  <>
+                    <div
+                      style={{
+                        fontWeight: 700,
+                        fontSize: 12,
+                        color: "#f8fafc",
+                        marginBottom: 2,
+                        wordBreak: "break-word",
+                      }}
+                    >
+                      {row.code} — {row.name}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 10,
+                        color: "#cbd5e1",
+                        marginBottom: 8,
+                      }}
+                    >
+                      {row.onCriticalPath ? "on critical path" : "non-critical"}
+                      {row.isDirectlyAffected
+                        ? " · directly affected by delay"
+                        : ""}
+                    </div>
+                    {row.baseline && (
+                      <div style={{ marginBottom: 3 }}>
+                        <span style={labelStyle}>Baseline</span>
+                        {fmtDate(row.baseline.startMs)} →{" "}
+                        {fmtDate(row.baseline.finishMs)}{" "}
+                        <span style={{ color: "#94a3b8" }}>
+                          ({row.baseline.durationDays}d)
+                        </span>
+                      </div>
+                    )}
+                    {row.scenario && (
+                      <div style={{ marginBottom: 3 }}>
+                        <span style={labelStyle}>Scenario</span>
+                        {fmtDate(row.scenario.startMs)} →{" "}
+                        {fmtDate(row.scenario.finishMs)}{" "}
+                        <span style={{ color: "#94a3b8" }}>
+                          ({row.scenario.durationDays}d)
+                        </span>
+                      </div>
+                    )}
+                    <div style={{ marginTop: 6 }}>
+                      <span style={labelStyle}>Status</span>
+                      {statusText}
+                    </div>
+                  </>
                 );
-                lines.push("");
-                if (row.baseline) {
-                  lines.push(
-                    `Baseline:  ${fmtDate(row.baseline.startMs)} → ${fmtDate(row.baseline.finishMs)} (${row.baseline.durationDays}d)`
-                  );
-                }
-                if (row.scenario) {
-                  lines.push(
-                    `Scenario:  ${fmtDate(row.scenario.startMs)} → ${fmtDate(row.scenario.finishMs)} (${row.scenario.durationDays}d)`
-                  );
-                }
-                lines.push("");
-                if (row.status === "shifted") {
-                  const parts: string[] = [];
-                  if (row.shiftDays !== 0) {
-                    parts.push(
-                      `start ${row.shiftDays > 0 ? "+" : ""}${row.shiftDays}d`
-                    );
-                  }
-                  if (row.durationDelta !== 0) {
-                    parts.push(
-                      `duration ${row.durationDelta > 0 ? "+" : ""}${row.durationDelta}d`
-                    );
-                  }
-                  lines.push(`Shift:     ${parts.join(", ")}`);
-                } else if (row.status === "newly-critical") {
-                  lines.push("Status:    NEWLY CRITICAL");
-                } else if (row.status === "no-longer-critical") {
-                  lines.push("Status:    NO LONGER CRITICAL");
-                } else if (row.status === "affected") {
-                  lines.push(
-                    "Status:    delay applied, absorbed by float (no date change)"
-                  );
-                } else {
-                  lines.push("Status:    unchanged");
-                }
-                return lines.join("\n");
               };
 
               return (
@@ -3006,19 +3064,26 @@ export function DelayAnalysisPanel({
                     (() => {
                       const row = rows.find((r) => r.id === ganttHover.rowId);
                       if (!row) return null;
-                      const text = buildTooltip(row);
+                      const tooltipW = 360;
+                      const tooltipH = 180;
                       // Offset so tooltip sits just below-right of cursor,
                       // and clamp to viewport so it never overflows.
                       const maxLeft =
                         typeof window !== "undefined"
-                          ? window.innerWidth - 340
+                          ? window.innerWidth - tooltipW - 12
                           : 1200;
                       const maxTop =
                         typeof window !== "undefined"
-                          ? window.innerHeight - 220
+                          ? window.innerHeight - tooltipH - 12
                           : 700;
-                      const left = Math.min(ganttHover.x + 14, maxLeft);
-                      const top = Math.min(ganttHover.y + 14, maxTop);
+                      const left = Math.max(
+                        8,
+                        Math.min(ganttHover.x + 14, maxLeft)
+                      );
+                      const top = Math.max(
+                        8,
+                        Math.min(ganttHover.y + 14, maxTop)
+                      );
                       return (
                         <div
                           style={{
@@ -3028,20 +3093,22 @@ export function DelayAnalysisPanel({
                             zIndex: 9999,
                             background: "#0f172a",
                             color: "#f1f5f9",
-                            padding: "10px 12px",
-                            borderRadius: 6,
+                            padding: "12px 14px",
+                            borderRadius: 8,
                             fontSize: 11,
-                            lineHeight: 1.5,
+                            lineHeight: 1.55,
                             fontFamily:
                               "ui-monospace, 'SF Mono', Menlo, monospace",
-                            whiteSpace: "pre",
-                            boxShadow: "0 6px 24px rgba(0,0,0,0.35)",
+                            boxShadow: "0 8px 28px rgba(0,0,0,0.4)",
                             border: "1px solid #1e293b",
                             pointerEvents: "none",
-                            maxWidth: 340,
+                            width: tooltipW,
+                            maxWidth: tooltipW,
+                            whiteSpace: "normal",
+                            wordWrap: "break-word",
                           }}
                         >
-                          {text}
+                          {buildTooltip(row)}
                         </div>
                       );
                     })()}

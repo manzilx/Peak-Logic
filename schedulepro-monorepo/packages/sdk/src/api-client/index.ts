@@ -7,6 +7,7 @@ import type {
   UpdateActivity,
   WbsNode,
   Calendar,
+  CalendarException,
   CreateCalendar,
   Dependency,
   CreateDependency,
@@ -183,6 +184,10 @@ export class ApiClient {
 
   async createCalendar(input: CreateCalendar): Promise<Calendar> {
     return this.post("/calendars", input);
+  }
+
+  async listCalendarExceptions(calendarId: string): Promise<CalendarException[]> {
+    return this.get(`/calendars/${encodeURIComponent(calendarId)}/exceptions`);
   }
 
   // ── Dependencies ──────────────────────────────

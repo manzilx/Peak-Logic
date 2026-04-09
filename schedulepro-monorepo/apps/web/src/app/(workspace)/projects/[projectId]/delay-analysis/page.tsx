@@ -1,6 +1,10 @@
 import { getApiClient, getApiBaseUrl } from "../../../../../lib/api/client";
 import { DelayAnalysisPanel } from "../../../../../components/analysis/delay-analysis-panel";
 import { ProjectSwitcher } from "../../../../../components/layout/project-switcher";
+import {
+  DEFAULT_CALENDAR,
+  type WorkCalendar,
+} from "../../../../../lib/what-if/calendar";
 
 interface Props {
   params: Promise<{ projectId: string }>;
@@ -43,16 +47,41 @@ export default async function DelayAnalysisPage({ params }: Props) {
     affectedActivityIds?: string[];
   }> = [];
   let allProjects: Array<{ id: string; name: string }> = [];
+  let calendar: WorkCalendar = DEFAULT_CALENDAR;
   let error: string | null = null;
 
   try {
     const projects = await api.getProjects();
     allProjects = projects.map((p) => ({ id: p.id, name: p.name }));
-    const [actResult, events, deps] = await Promise.all([
+    const [actResult, events, deps, calendars] = await Promise.all([
       api.listActivities(projectId, { pageSize: 2000 }),
       api.listDelayEvents(projectId),
       api.listDependencies(projectId),
+      api.listCalendars(projectId).catch(() => []),
     ]);
+
+    // Pick the default calendar (or the first one) and load its exceptions.
+    // Falls back to DEFAULT_CALENDAR (Mon–Fri, 8h, no holidays) if the
+    // project has no calendars configured.
+    if (calendars.length > 0) {
+      const chosen = calendars.find((c) => c.isDefault) ?? calendars[0];
+      let exceptions: Array<{ date: string; isWorking: boolean }> = [];
+      try {
+        const raw = await api.listCalendarExceptions(chosen.id);
+        exceptions = raw.map((e) => ({
+          date: e.date,
+          isWorking: e.isWorking,
+        }));
+      } catch {
+        // non-fatal
+      }
+      calendar = {
+        name: chosen.name,
+        workDays: chosen.workDays,
+        hoursPerDay: chosen.hoursPerDay,
+        exceptions,
+      };
+    }
 
     activities = actResult.data.map((a) => {
       const raw = a as Record<string, unknown>;
@@ -125,6 +154,7 @@ export default async function DelayAnalysisPage({ params }: Props) {
           initialActivities={activities}
           initialDependencies={dependencies}
           initialDelayEvents={delayEvents}
+          calendar={calendar}
         />
       )}
     </>

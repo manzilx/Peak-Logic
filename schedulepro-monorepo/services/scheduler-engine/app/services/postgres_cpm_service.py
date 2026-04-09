@@ -335,14 +335,33 @@ def _run_cpm(session: Session, project_id: str) -> CPMResult:
         result.total_float[act_id] = tf
         result.is_critical[act_id] = tf <= 0
 
-        succ_es_list = [es[s] for _, s, _ in G.out_edges(act_id, data=True) if s in es]
-        if succ_es_list:
-            min_succ_es = min(succ_es_list)
-            ff = (
-                cal.days_between(ef[act_id], min_succ_es, cid) - 1
-                if min_succ_es > ef[act_id]
-                else 0
-            )
+        # Free float = how long this activity can slip without pushing any
+        # successor's early start/finish. Must account for dependency type
+        # and lag, otherwise SS/FF/SF or FS-with-lag chains report wrong FF.
+        ff_candidates: List[int] = []
+        for _, succ_id, data in G.out_edges(act_id, data=True):
+            if succ_id not in es or succ_id not in ef:
+                continue
+            dep: Dependency = data["dep"]
+            lag = dep.lag
+            if dep.dependency_type == "FS":
+                # succ.es >= pred.ef + 1wd + lag
+                slack = cal.days_between(ef[act_id], es[succ_id], cid) - 1 - lag
+            elif dep.dependency_type == "SS":
+                # succ.es >= pred.es + lag
+                slack = cal.days_between(es[act_id], es[succ_id], cid) - lag
+            elif dep.dependency_type == "FF":
+                # succ.ef >= pred.ef + lag
+                slack = cal.days_between(ef[act_id], ef[succ_id], cid) - lag
+            elif dep.dependency_type == "SF":
+                # succ.ef >= pred.es + lag
+                slack = cal.days_between(es[act_id], ef[succ_id], cid) - lag
+            else:
+                continue
+            ff_candidates.append(slack)
+
+        if ff_candidates:
+            ff = min(ff_candidates)
         else:
             ff = tf
         result.free_float[act_id] = max(ff, 0)
