@@ -420,6 +420,13 @@ export function DelayAnalysisPanel({
     [dependencies]
   );
 
+  // Baseline CPM pass (no changes) — used to identify the true baseline
+  // critical path independently of any stale DB isCritical flag.
+  const baselineCpm = useMemo(() => {
+    if (baselineSimActivities.length === 0) return null;
+    return simulateWhatIf(baselineSimActivities, simDependencies, []);
+  }, [baselineSimActivities, simDependencies]);
+
   // Run simulator for the currently-selected delay event preview
   const ganttSimResult = useMemo(() => {
     if (!ganttEventId) return null;
@@ -433,8 +440,24 @@ export function DelayAnalysisPanel({
       affectedActivityIds: event.affectedActivityIds,
     });
     if (changes.length === 0) return null;
-    return simulateWhatIf(baselineSimActivities, simDependencies, changes);
-  }, [ganttEventId, delayEvents, baselineSimActivities, simDependencies]);
+    const scenario = simulateWhatIf(
+      baselineSimActivities,
+      simDependencies,
+      changes
+    );
+    // Override originalCriticalIds with the true baseline critical path
+    // (simulator's own originalCriticalIds reads the stale DB isCritical flag)
+    return {
+      ...scenario,
+      originalCriticalIds: baselineCpm?.criticalIds ?? scenario.originalCriticalIds,
+    };
+  }, [
+    ganttEventId,
+    delayEvents,
+    baselineSimActivities,
+    simDependencies,
+    baselineCpm,
+  ]);
 
   // Build critical-path Gantt rows — one row per activity, union of baseline-critical
   // and scenario-critical activities. Each row has an optional baseline bar and an
@@ -449,9 +472,11 @@ export function DelayAnalysisPanel({
     } = ganttSimResult;
 
     const scenarioById = new Map(scenarioActivities.map((a) => [a.id, a]));
-    const baselineById = new Map(
-      baselineSimActivities.map((a) => [a.id, a])
-    );
+    // Use the baseline CPM forward-pass results for baseline bar positions so
+    // they line up with the scenario-side dates (both are CPM-computed). Fall
+    // back to the raw DB activities if the baseline CPM isn't available.
+    const baselineActs = baselineCpm?.activities ?? baselineSimActivities;
+    const baselineById = new Map(baselineActs.map((a) => [a.id, a]));
 
     const toMs = (s: string | null): number | null =>
       s ? new Date(s + "T00:00:00").getTime() : null;
@@ -578,6 +603,16 @@ export function DelayAnalysisPanel({
         ? new Date(baselineFinishMs).toISOString().slice(0, 10)
         : "—";
 
+    // Derive slip from the bars we actually render, so the summary strip and
+    // finish markers always agree.
+    const deltaDays =
+      baselineFinishMs > 0 && scenarioFinishMs > 0
+        ? Math.max(
+            0,
+            Math.round((scenarioFinishMs - baselineFinishMs) / 86400000)
+          )
+        : ganttSimResult.deltaDays;
+
     return {
       rows,
       minMs,
@@ -586,11 +621,11 @@ export function DelayAnalysisPanel({
       scenarioFinishMs,
       baselineFinish,
       projectFinish: ganttSimResult.projectFinish,
-      deltaDays: ganttSimResult.deltaDays,
+      deltaDays,
       criticalIdsAdded,
       criticalIdsRemoved,
     };
-  }, [ganttSimResult, baselineSimActivities]);
+  }, [ganttSimResult, baselineSimActivities, baselineCpm]);
 
   // Auto-select first delay event with affected activities for Gantt preview
   useEffect(() => {
