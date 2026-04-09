@@ -371,7 +371,14 @@ export interface DelayEventLike {
 /**
  * Convert a delay event into simulator changes, one per affected activity.
  *
- * - DURATION_EXTENSION: each activity gets its duration extended by durationDays
+ * - DURATION_EXTENSION:
+ *     • 1 affected activity → that activity's duration grows by durationDays
+ *       (a genuine duration extension).
+ *     • >1 affected activities → the event represents a single physical delay
+ *       blocking multiple activities, so it maps to a late-start floor on each
+ *       (the same behaviour as LATE_START/SUSPENSION). This keeps the impact
+ *       at durationDays instead of multiplying by the number of serial
+ *       activities on the critical path.
  * - LATE_START: each activity's start is pushed by durationDays
  * - SUSPENSION: same effect as LATE_START at this approximation level
  *   (the whole affected chain is blocked for N days)
@@ -383,7 +390,9 @@ export function delayEventToChanges(event: DelayEventLike): SimChange[] {
 
   const type = (event.delayType || "duration_extension").toLowerCase();
   const kind: SimChange["kind"] =
-    type === "duration_extension" ? "duration_delta" : "delay";
+    type === "duration_extension" && ids.length === 1
+      ? "duration_delta"
+      : "delay";
 
   return ids.map((activityId) => ({
     activityId,

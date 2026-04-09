@@ -225,7 +225,11 @@ def _apply_delay_to_activities(
     """Apply a single delay event to the schedule (mutates activities & dependencies in place).
 
     Delay types:
-    - DURATION_EXTENSION: Add durationDays to each affected activity's duration
+    - DURATION_EXTENSION: If exactly one activity is affected, add durationDays
+      to its duration (that activity genuinely takes longer). If multiple
+      activities are affected, the event represents a single physical delay
+      that blocks them all — handled as a SUSPENSION so the impact doesn't
+      multiply across serial activities on the critical path.
     - LATE_START: Push each affected activity's start forward by durationDays
       from its current CPM early start (site access restriction, permit delay, etc.)
     - SUSPENSION: Insert a synthetic predecessor activity that blocks all affected
@@ -240,8 +244,16 @@ def _apply_delay_to_activities(
     if isinstance(delay_start, str):
         delay_start = date.fromisoformat(delay_start)
 
+    # A DURATION_EXTENSION affecting more than one activity is physically one
+    # delay event blocking several activities, not an independent duration
+    # increase on each. Handle it via the SUSPENSION model so the impact is a
+    # single delay_days shift instead of N × delay_days when the affected
+    # activities are serial on the critical path.
+    if delay_type == "DURATION_EXTENSION" and len(affected_ids) > 1:
+        delay_type = "SUSPENSION"
+
     if delay_type == "DURATION_EXTENSION":
-        # Each activity genuinely takes longer
+        # Exactly one activity affected — it genuinely takes longer
         for act in activities:
             if act["id"] in affected_ids:
                 act["duration"] = (act.get("duration", 0) or 0) + delay_days
