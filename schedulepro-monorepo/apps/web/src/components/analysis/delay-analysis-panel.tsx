@@ -12,6 +12,8 @@ import {
 } from "../../lib/what-if/simulator";
 import {
   DEFAULT_CALENDAR,
+  compileCalendar,
+  workingDaysBetween,
   type WorkCalendar,
 } from "../../lib/what-if/calendar";
 
@@ -458,13 +460,17 @@ export function DelayAnalysisPanel({
     const selected = delayEvents.filter((e) => ganttEventIds.includes(e.id));
     if (selected.length === 0) return null;
     const allChanges = selected.flatMap((event) =>
-      delayEventToChanges({
-        id: event.id,
-        name: event.name,
-        delayType: event.delayType,
-        durationDays: event.durationDays,
-        affectedActivityIds: event.affectedActivityIds,
-      })
+      delayEventToChanges(
+        {
+          id: event.id,
+          name: event.name,
+          delayType: event.delayType,
+          durationDays: event.durationDays,
+          startDate: event.startDate,
+          affectedActivityIds: event.affectedActivityIds,
+        },
+        { calendar: workCalendar }
+      )
     );
     if (allChanges.length === 0) return null;
     const scenario = simulateWhatIf(
@@ -503,6 +509,12 @@ export function DelayAnalysisPanel({
       criticalIds,
       originalCriticalIds,
     } = ganttSimResult;
+
+    // Compile the calendar once so per-row shiftDays is measured in WORKING
+    // days (to match the summary slip and the backend TIA report, which are
+    // all working-day based). A raw wallclock diff would mix calendar days
+    // into a panel that otherwise talks in working days and confuse users.
+    const cc = compileCalendar(workCalendar);
 
     const scenarioById = new Map(scenarioActivities.map((a) => [a.id, a]));
     // Use the baseline CPM forward-pass results for baseline bar positions so
@@ -573,13 +585,22 @@ export function DelayAnalysisPanel({
       // Always render a baseline bar for every activity in the union, even if
       // it's not on the baseline critical path. We want the user to see the
       // shift on any visible row.
+      //
+      // Bar finish is derived from the simulator's `earlyFinish`, which the
+      // simulator computes via `addWorkingDays(start, duration)` against the
+      // project calendar. Using that instead of `start + duration*86400000`
+      // keeps the bars (and the summary Baseline/Scenario Finish dates)
+      // consistent with the working-day slip shown on every other metric.
       let baseline: RowBar | null = null;
       if (baseAct) {
         const startMs = toMs(baseAct.plannedStart);
         if (startMs != null) {
+          const finishMs =
+            toMs(baseAct.earlyFinish) ??
+            startMs + Math.max(baseAct.duration, 0) * 86400000;
           baseline = {
             startMs,
-            finishMs: startMs + Math.max(baseAct.duration, 0) * 86400000,
+            finishMs,
             durationDays: baseAct.duration,
           };
         }
@@ -589,9 +610,12 @@ export function DelayAnalysisPanel({
       if (scenAct) {
         const startMs = toMs(scenAct.plannedStart);
         if (startMs != null) {
+          const finishMs =
+            toMs(scenAct.earlyFinish) ??
+            startMs + Math.max(scenAct.duration, 0) * 86400000;
           scenario = {
             startMs,
-            finishMs: startMs + Math.max(scenAct.duration, 0) * 86400000,
+            finishMs,
             durationDays: scenAct.duration,
           };
         }
@@ -607,9 +631,21 @@ export function DelayAnalysisPanel({
       let shiftDays = 0;
       let durationDelta = 0;
       if (baseline && scenario) {
-        shiftDays = Math.round(
-          (scenario.startMs - baseline.startMs) / 86400000
-        );
+        // Working-day delta between baseline and scenario start. Positive
+        // when the activity was pushed later; negative when pulled earlier.
+        if (scenario.startMs >= baseline.startMs) {
+          shiftDays = workingDaysBetween(
+            new Date(baseline.startMs),
+            new Date(scenario.startMs),
+            cc
+          );
+        } else {
+          shiftDays = -workingDaysBetween(
+            new Date(scenario.startMs),
+            new Date(baseline.startMs),
+            cc
+          );
+        }
         durationDelta = scenario.durationDays - baseline.durationDays;
       }
 
@@ -689,15 +725,12 @@ export function DelayAnalysisPanel({
         ? new Date(scenarioFinishMs).toISOString().slice(0, 10)
         : "—";
 
-    // Derive slip from the bars we actually render, so the summary strip and
-    // finish markers always agree.
-    const deltaDays =
-      baselineFinishMs > 0 && scenarioFinishMs > 0
-        ? Math.max(
-            0,
-            Math.round((scenarioFinishMs - baselineFinishMs) / 86400000)
-          )
-        : ganttSimResult.deltaDays;
+    // Slip is always measured in WORKING days so this panel matches the full
+    // TIA run on the Impact Analysis tab (the Python engine reports impact in
+    // working days too). `ganttSimResult.deltaDays` is already computed via
+    // workingDaysBetween() against the project calendar, so we use it
+    // directly rather than deriving a wallclock diff from the render bars.
+    const deltaDays = ganttSimResult.deltaDays;
 
     return {
       rows,
@@ -712,7 +745,7 @@ export function DelayAnalysisPanel({
       criticalIdsAdded,
       criticalIdsRemoved,
     };
-  }, [ganttSimResult, baselineSimActivities, baselineCpm, ganttEventIds, delayEvents]);
+  }, [ganttSimResult, baselineSimActivities, baselineCpm, ganttEventIds, delayEvents, workCalendar]);
 
   // Auto-select every delay event that has affected activities on first load
   // so the Gantt preview starts with the combined impact of all events.

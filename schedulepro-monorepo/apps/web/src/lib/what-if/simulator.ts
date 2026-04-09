@@ -58,13 +58,26 @@ export interface SimDependency {
 
 export interface SimChange {
   activityId: string;
-  kind: "delay" | "duration" | "duration_delta";
+  kind: "delay" | "duration" | "duration_delta" | "not_before";
   /**
-   * For "delay": days to push the activity's start.
-   * For "duration": new total duration in days (absolute).
-   * For "duration_delta": days to ADD to the existing duration.
+   * For "delay": working days to add to the activity's cascaded early
+   * start (i.e. after predecessor propagation). Stacks additively with
+   * other `delay` changes on the same activity, matching the SCL
+   * Protocol LATE_START semantic used by the backend TIA engine.
+   * For "duration": new total duration in working days (absolute).
+   * For "duration_delta": working days to ADD to the existing duration.
+   * For "not_before": ignored (see `date` instead).
    */
   value: number;
+  /**
+   * Hard start-no-earlier-than date (ISO YYYY-MM-DD). Only used for the
+   * "not_before" kind. Models a blocker / suspension window whose end is
+   * an absolute calendar date, e.g. "no work on this activity until the
+   * utility relocation is complete on 2026-08-15". Matches the backend
+   * TIA's behaviour of inserting a synthetic predecessor activity with
+   * `plannedStart = event.startDate` and `duration = event.durationDays`.
+   */
+  date?: string;
 }
 
 export interface SimOptions {
@@ -196,10 +209,11 @@ function computeLateStart(
  * `simulateWhatIf` — once with no changes to establish the true baseline
  * finish (needed for an accurate delta), then once with the actual changes.
  *
- * When `baselineState` is provided, "delay" changes are applied relative to
- * the baseline's early start (i.e. where the activity would actually start
- * with deps propagated) rather than the raw plannedStart. This matches the
- * intuitive meaning of "delay this activity by N days".
+ * `delay`-kind changes are applied AFTER the predecessor cascade, so N
+ * working days of late-start stack on top of whatever start the dependency
+ * chain produces. This matches the backend TIA engine's LATE_START branch
+ * where each event is measured against the current (post-previous-event)
+ * early start, not the original plannedStart.
  */
 function runForwardPass(
   activities: SimActivity[],
@@ -208,32 +222,44 @@ function runForwardPass(
   depsBySucc: Map<string, SimDependency[]>,
   projectOrigin: Date,
   changesByActivity: Map<string, SimChange[]>,
-  cc: CompiledCalendar,
-  baselineState?: Map<string, ActState>
+  cc: CompiledCalendar
 ): { state: Map<string, ActState>; latestFinish: Date } {
-  const delayMinStart = new Map<string, Date>();
+  // Absolute "not-before" floors (from `not_before` kind and suspensions).
+  const notBeforeMap = new Map<string, Date>();
+  // Total working-day push to add AFTER predecessor cascade resolves
+  // (from `delay` kind — the LATE_START semantic).
+  const delayAddMap = new Map<string, number>();
   const state = new Map<string, ActState>();
 
   for (const id of order) {
     const a = actMap.get(id);
     if (!a) continue;
     const rawStart = parseDate(a.plannedStart) ?? projectOrigin;
-    let start = snapToWorkingDay(rawStart, cc);
+    const start = snapToWorkingDay(rawStart, cc);
     let duration = a.duration;
 
     const applicable = changesByActivity.get(id);
     if (applicable) {
-      // Delay reference point: the baseline early start if we have one,
-      // otherwise the activity's own snapped plannedStart. This ensures
-      // "delay by 5 days" means 5 days later than the activity would have
-      // started naturally, not 5 days from a stale plannedStart.
-      const delayBase = baselineState?.get(id)?.start ?? start;
       for (const c of applicable) {
         if (c.kind === "delay") {
-          const delayed = addWorkingDays(delayBase, c.value, cc);
-          if (delayed > start) start = delayed;
-          const existing = delayMinStart.get(id);
-          if (!existing || delayed > existing) delayMinStart.set(id, delayed);
+          // LATE_START semantic: stack N working days on top of whatever
+          // start the predecessor cascade produces for this activity.
+          // Accumulating here (rather than setting a floor from the
+          // baseline plannedStart) is what lets multiple stacked events
+          // compose correctly — matches the backend TIA that applies each
+          // event relative to the current schedule, not the original one.
+          delayAddMap.set(id, (delayAddMap.get(id) ?? 0) + c.value);
+        } else if (c.kind === "not_before") {
+          // Absolute-date floor: the activity cannot start before `c.date`.
+          // Used to model suspension windows / blocker activities where
+          // the end of the window is a fixed calendar date, not an offset
+          // from the activity's own baseline start.
+          const raw = c.date ? parseDate(c.date) : null;
+          if (raw) {
+            const floor = snapToWorkingDay(raw, cc);
+            const existing = notBeforeMap.get(id);
+            if (!existing || floor > existing) notBeforeMap.set(id, floor);
+          }
         } else if (c.kind === "duration") {
           duration = Math.max(0, c.value);
         } else if (c.kind === "duration_delta") {
@@ -303,8 +329,15 @@ function runForwardPass(
       }
     }
 
-    // Respect an explicit late-start floor from a user-applied delay.
-    const floor = delayMinStart.get(id);
+    // Apply LATE_START additive push AFTER the cascade — so the delay
+    // stacks on top of whatever start the predecessor chain produced.
+    const addDays = delayAddMap.get(id) ?? 0;
+    if (addDays > 0) {
+      bestStart = addWorkingDays(bestStart, addDays, cc);
+    }
+
+    // Apply absolute not-before floor (suspensions / blocker dates).
+    const floor = notBeforeMap.get(id);
     if (floor && bestStart < floor) bestStart = floor;
 
     cur.start = bestStart;
@@ -385,11 +418,10 @@ export function simulateWhatIf(
 
   // ── Baseline forward pass (no changes) ─────────────────────────
   //
-  // Always run a baseline pass with an empty change set. We need this for:
-  //   1. An accurate `deltaDays` (compared against the dep-propagated finish,
-  //      not raw plannedStart values).
-  //   2. Anchoring "delay" changes to where each activity actually starts,
-  //      so "delay by N working days" behaves intuitively.
+  // Run a baseline pass with an empty change set so we can measure
+  // `deltaDays` against the dependency-propagated baseline finish rather
+  // than raw plannedStart values. Any event-free project naturally has
+  // a delta of zero.
   const baseline = runForwardPass(
     activities,
     order,
@@ -411,8 +443,7 @@ export function simulateWhatIf(
           depsBySucc,
           projectOrigin,
           changesByActivity,
-          cc,
-          baseline.state
+          cc
         );
 
   const baselineFinish = baseline.latestFinish;
@@ -551,37 +582,95 @@ export interface DelayEventLike {
   name: string;
   delayType: string; // "duration_extension" | "late_start" | "suspension" | "added_activity"
   durationDays: number;
+  /**
+   * ISO date (YYYY-MM-DD) when the delay actually occurred. Required for
+   * multi-activity SUSPENSION / ADDED_ACTIVITY / DURATION_EXTENSION events
+   * so we can compute the absolute "not before" floor that matches the
+   * backend's synthetic blocker activity. Without it we fall back to a
+   * delta-from-baseline push.
+   */
+  startDate?: string;
   affectedActivityIds?: string[];
 }
 
 /**
  * Convert a delay event into simulator changes, one per affected activity.
  *
- * - DURATION_EXTENSION:
- *     • 1 affected activity → that activity's duration grows by durationDays
- *       (a genuine duration extension).
- *     • >1 affected activities → the event represents a single physical delay
- *       blocking multiple activities, so it maps to a late-start floor on each
- *       (the same behaviour as LATE_START/SUSPENSION). This keeps the impact
- *       at durationDays instead of multiplying by the number of serial
- *       activities on the critical path.
- * - LATE_START: each activity's start is pushed by durationDays working days
- * - SUSPENSION: same effect as LATE_START at this approximation level
- * - ADDED_ACTIVITY: same as suspension
+ * The mapping mirrors the backend `_apply_delay_event` in
+ * postgres_tia_service.py so the client-side preview matches the engine's
+ * full TIA numbers:
+ *
+ * - DURATION_EXTENSION (1 affected activity)
+ *     → `duration_delta`: the activity genuinely takes durationDays longer.
+ * - DURATION_EXTENSION (>1 affected), SUSPENSION, ADDED_ACTIVITY
+ *     → `not_before`: a single blocker event preventing work on all affected
+ *       activities until `startDate + durationDays` (working days). This is
+ *       the same effect as the backend inserting a synthetic predecessor
+ *       activity with `plannedStart = startDate`, `duration = durationDays`
+ *       and an FS link into each affected activity. Crucially, this is an
+ *       ABSOLUTE date floor — not a delta from baseline — so mid-project
+ *       delays that fall after the affected activity's baseline start still
+ *       push its start correctly. Using a delta here was causing the
+ *       "Critical Path Impact" preview to under-report by a large margin
+ *       vs. the full TIA run.
+ * - LATE_START
+ *     → `delay`: push each activity's start by durationDays working days
+ *       from its current early start (matches the backend's LATE_START
+ *       branch which adds delay_days from `cpm_result.early_start`).
+ *
+ * Falls back to the old delta-from-baseline behaviour when `startDate` is
+ * missing so older call sites keep working.
  */
-export function delayEventToChanges(event: DelayEventLike): SimChange[] {
+export function delayEventToChanges(
+  event: DelayEventLike,
+  options: { calendar?: WorkCalendar } = {}
+): SimChange[] {
   const ids = event.affectedActivityIds ?? [];
   if (ids.length === 0 || event.durationDays <= 0) return [];
 
   const type = (event.delayType || "duration_extension").toLowerCase();
-  const kind: SimChange["kind"] =
-    type === "duration_extension" && ids.length === 1
-      ? "duration_delta"
-      : "delay";
 
+  // Single-activity DURATION_EXTENSION: the activity genuinely takes longer.
+  if (type === "duration_extension" && ids.length === 1) {
+    return ids.map((activityId) => ({
+      activityId,
+      kind: "duration_delta" as const,
+      value: event.durationDays,
+    }));
+  }
+
+  // LATE_START: push by durationDays from the activity's current early start.
+  if (type === "late_start") {
+    return ids.map((activityId) => ({
+      activityId,
+      kind: "delay" as const,
+      value: event.durationDays,
+    }));
+  }
+
+  // Multi-activity DURATION_EXTENSION, SUSPENSION, ADDED_ACTIVITY:
+  // Compute the absolute floor date = startDate + durationDays (working
+  // days) and emit a `not_before` for each affected activity.
+  if (event.startDate) {
+    const cc = compileCalendar(options.calendar ?? DEFAULT_CALENDAR);
+    const rawStart = parseDate(event.startDate);
+    if (rawStart) {
+      const snapped = snapToWorkingDay(rawStart, cc);
+      const floor = addWorkingDays(snapped, event.durationDays, cc);
+      const floorIso = toISODate(floor);
+      return ids.map((activityId) => ({
+        activityId,
+        kind: "not_before" as const,
+        value: 0,
+        date: floorIso,
+      }));
+    }
+  }
+
+  // Fallback: no startDate → delta-from-baseline push (legacy behaviour).
   return ids.map((activityId) => ({
     activityId,
-    kind,
+    kind: "delay" as const,
     value: event.durationDays,
   }));
 }
@@ -591,11 +680,12 @@ export function delayEventToChanges(event: DelayEventLike): SimChange[] {
  * When two events target the same activity, the effects stack.
  */
 export function delayEventsToChanges(
-  events: DelayEventLike[]
+  events: DelayEventLike[],
+  options: { calendar?: WorkCalendar } = {}
 ): SimChange[] {
   const result: SimChange[] = [];
   for (const ev of events) {
-    result.push(...delayEventToChanges(ev));
+    result.push(...delayEventToChanges(ev, options));
   }
   return result;
 }
