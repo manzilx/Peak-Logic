@@ -1,9 +1,11 @@
-"""RAG service: Voyage embedder → Chroma vector store → reranker → Grok.
+"""RAG service: Voyage embedder → Chroma vector store → Grok LLM.
+
+Optimised for speed — no reranking step. Chroma cosine similarity is
+sufficient for schedule RAG. Each chat message = 1 Voyage embed + 1 Grok call.
 
 Universal AI config:
-  LLM:      Grok xAI (GROK_MODEL env, default grok-3-fast)
+  LLM:      Grok xAI (GROK_MODEL env, default grok-4-1-fast-reasoning)
   Embedder: Voyage voyage-3-lite  (16M TPM — cheapest, highest throughput)
-  Reranker: Voyage rerank-2-lite  (4M TPM — cheapest)
   Vector:   ChromaDB (persistent, cosine similarity)
 """
 
@@ -12,6 +14,7 @@ from __future__ import annotations
 import os
 import json
 import logging
+import time
 from datetime import date
 from typing import Dict, List, Optional
 
@@ -36,11 +39,10 @@ logger = logging.getLogger(__name__)
 
 VOYAGE_API_KEY = os.environ.get("VOYAGE_API_KEY", "")
 VOYAGE_MODEL = os.environ.get("VOYAGE_EMBED_MODEL", "voyage-3-lite")
-VOYAGE_RERANK_MODEL = os.environ.get("VOYAGE_RERANK_MODEL", "rerank-2-lite")
 
 XAI_API_KEY = os.environ.get("XAI_API_KEY", "")
 XAI_BASE_URL = os.environ.get("XAI_BASE_URL", "https://api.x.ai/v1")
-GROK_MODEL = os.environ.get("GROK_MODEL", "grok-3-fast")
+GROK_MODEL = os.environ.get("GROK_MODEL", "grok-4-1-fast-reasoning")
 
 CHROMA_PERSIST_DIR = os.environ.get(
     "CHROMA_PERSIST_DIR",
@@ -86,86 +88,49 @@ def _embed_texts(texts: List[str], input_type: str = "document") -> List[List[fl
     return result.embeddings
 
 
-def _rerank(query: str, documents: List[str], top_k: int = 10) -> List[dict]:
-    """Rerank documents using Voyage AI reranker."""
-    if not documents:
-        return []
-    client = _get_voyage()
-    result = client.rerank(
-        query=query,
-        documents=documents,
-        model=VOYAGE_RERANK_MODEL,
-        top_k=min(top_k, len(documents)),
-    )
-    return [{"index": r.index, "score": r.relevance_score} for r in result.results]
-
-
 # ── Schedule Data Indexing ───────────────────────────────────────
 
 def _build_activity_doc(act: Activity, deps_in: List[Dependency], deps_out: List[Dependency]) -> str:
-    """Build a rich text document for a single activity."""
-    lines = [
-        f"Activity {act.code}: {act.name}",
-        f"Duration: {act.duration} working days",
-        f"Status: {act.status}",
-        f"Type: {act.activityType or 'TASK'}",
-    ]
+    """Build a compact text document for a single activity."""
+    parts = [f"{act.code}: {act.name} | dur={act.duration}d | {act.status}"]
 
-    if act.earlyStart:
-        lines.append(f"Early Start: {act.earlyStart.isoformat()}")
-    if act.earlyFinish:
-        lines.append(f"Early Finish: {act.earlyFinish.isoformat()}")
-    if act.lateStart:
-        lines.append(f"Late Start: {act.lateStart.isoformat()}")
-    if act.lateFinish:
-        lines.append(f"Late Finish: {act.lateFinish.isoformat()}")
-    if act.totalFloat is not None:
-        lines.append(f"Total Float: {act.totalFloat} days")
-    if act.freeFloat is not None:
-        lines.append(f"Free Float: {act.freeFloat} days")
     if act.isCritical:
-        lines.append("CRITICAL PATH ACTIVITY")
-    if act.plannedStart:
-        lines.append(f"Planned Start: {act.plannedStart.isoformat()}")
-    if act.plannedFinish:
-        lines.append(f"Planned Finish: {act.plannedFinish.isoformat()}")
+        parts.append("CRITICAL")
+    if act.totalFloat is not None:
+        parts.append(f"TF={act.totalFloat}d")
+    if act.earlyStart:
+        parts.append(f"ES={act.earlyStart.isoformat()}")
+    if act.earlyFinish:
+        parts.append(f"EF={act.earlyFinish.isoformat()}")
     if act.actualStart:
-        lines.append(f"Actual Start: {act.actualStart.isoformat()}")
+        parts.append(f"AS={act.actualStart.isoformat()}")
     if act.actualFinish:
-        lines.append(f"Actual Finish: {act.actualFinish.isoformat()}")
+        parts.append(f"AF={act.actualFinish.isoformat()}")
     if act.percentComplete:
-        lines.append(f"Percent Complete: {act.percentComplete}%")
+        parts.append(f"{act.percentComplete}%")
 
     if deps_in:
-        pred_strs = []
-        for d in deps_in:
-            pred_strs.append(f"{d.predecessor.code} ({d.type}, lag={d.lagDays or 0}d)")
-        lines.append(f"Predecessors: {', '.join(pred_strs)}")
-
+        preds = ", ".join(f"{d.predecessor.code}({d.type}{'+' + str(d.lagDays) + 'd' if d.lagDays else ''})" for d in deps_in[:5])
+        parts.append(f"pred=[{preds}]")
     if deps_out:
-        succ_strs = []
-        for d in deps_out:
-            succ_strs.append(f"{d.successor.code} ({d.type}, lag={d.lagDays or 0}d)")
-        lines.append(f"Successors: {', '.join(succ_strs)}")
+        succs = ", ".join(f"{d.successor.code}({d.type})" for d in deps_out[:5])
+        parts.append(f"succ=[{succs}]")
 
-    return "\n".join(lines)
+    return " | ".join(parts)
 
 
 def _build_delay_event_doc(ev: DelayEvent, affected_codes: List[str]) -> str:
-    """Build a rich text document for a delay event."""
-    lines = [
-        f"Delay Event: {ev.name}",
-        f"Description: {ev.description or 'N/A'}",
-        f"Type: {ev.delayType}",
-        f"Responsibility: {ev.responsibility}",
-        f"Category: {ev.category}",
-        f"Start Date: {ev.startDate.isoformat() if ev.startDate else 'N/A'}",
-        f"Duration: {ev.durationDays} working days",
-        f"Status: {ev.status}",
+    """Build a compact text document for a delay event."""
+    parts = [
+        f"DELAY: {ev.name}",
+        f"{ev.delayType} | {ev.responsibility} | {ev.category}",
+        f"start={ev.startDate.isoformat() if ev.startDate else 'N/A'} dur={ev.durationDays}d status={ev.status}",
     ]
+    if ev.description:
+        parts.append(ev.description[:200])
     if affected_codes:
-        lines.append(f"Affected Activities: {', '.join(affected_codes)}")
-    return "\n".join(lines)
+        parts.append(f"affects: {', '.join(affected_codes[:10])}")
+    return " | ".join(parts)
 
 
 def _build_project_summary(session: Session, project_id: str) -> str:
@@ -186,37 +151,24 @@ def _build_project_summary(session: Session, project_id: str) -> str:
     delay_events = session.query(DelayEvent).filter(DelayEvent.projectId == project_id).all()
 
     lines = [
-        f"Project: {project.name}",
-        f"Status: {project.status}",
-        f"Start Date: {project.startDate.isoformat() if project.startDate else 'N/A'}",
-        f"Total Activities: {total}",
-        f"Critical Path Activities: {critical}",
-        f"Completed: {completed}, In Progress: {in_progress}, Not Started: {total - completed - in_progress}",
-        f"Earliest Activity Start: {earliest_start.isoformat() if earliest_start else 'N/A'}",
-        f"Latest Activity Finish: {latest_finish.isoformat() if latest_finish else 'N/A'}",
-        f"Total Delay Events: {len(delay_events)}",
+        f"PROJECT: {project.name} | {project.status}",
+        f"Start: {project.startDate.isoformat() if project.startDate else 'N/A'}",
+        f"Activities: {total} total, {critical} critical, {completed} complete, {in_progress} in-progress, {total - completed - in_progress} not-started",
+        f"Span: {earliest_start.isoformat() if earliest_start else 'N/A'} to {latest_finish.isoformat() if latest_finish else 'N/A'}",
+        f"Delay Events: {len(delay_events)}",
     ]
 
-    if delay_events:
-        employer_delays = [e for e in delay_events if e.responsibility == "EMPLOYER"]
-        contractor_delays = [e for e in delay_events if e.responsibility == "CONTRACTOR"]
-        lines.append(f"Employer Delay Events: {len(employer_delays)}")
-        lines.append(f"Contractor Delay Events: {len(contractor_delays)}")
-
-    # Float distribution
     floats = [a.totalFloat for a in activities if a.totalFloat is not None]
     if floats:
-        lines.append(f"Float Range: {min(floats)}d to {max(floats)}d")
-        avg_float = sum(floats) / len(floats)
-        lines.append(f"Average Float: {avg_float:.1f}d")
         zero_float = sum(1 for f in floats if f <= 0)
-        lines.append(f"Activities with Zero/Negative Float: {zero_float}")
+        lines.append(f"Float: min={min(floats)}d max={max(floats)}d avg={sum(floats)/len(floats):.0f}d zero_float={zero_float}")
 
     return "\n".join(lines)
 
 
 def index_project(project_id: str) -> dict:
     """Index all schedule data for a project into ChromaDB."""
+    t0 = time.time()
     factory = postgres_session_factory()
     session = factory()
 
@@ -297,8 +249,8 @@ def index_project(project_id: str) -> dict:
                 "responsibility": ev.responsibility or "EMPLOYER",
             })
 
-        # Embed and store in batches
-        batch_size = 50
+        # Embed and store in larger batches for speed
+        batch_size = 128
         total_indexed = 0
         for i in range(0, len(documents), batch_size):
             batch_docs = documents[i:i + batch_size]
@@ -312,6 +264,10 @@ def index_project(project_id: str) -> dict:
                 metadatas=batch_meta,
             )
             total_indexed += len(batch_docs)
+            logger.info(f"Indexed {total_indexed}/{len(documents)} documents")
+
+        elapsed = time.time() - t0
+        logger.info(f"Indexing complete: {total_indexed} docs in {elapsed:.1f}s")
 
         return {
             "project_id": project_id,
@@ -319,13 +275,18 @@ def index_project(project_id: str) -> dict:
             "total_indexed": total_indexed,
             "activities": len(activities),
             "delay_events": len(delay_events),
+            "elapsed_seconds": round(elapsed, 1),
         }
     finally:
         session.close()
 
 
-def retrieve(project_id: str, query: str, top_k: int = 20) -> List[dict]:
-    """Retrieve relevant schedule context for a query using Voyage + Chroma + reranker."""
+def retrieve(project_id: str, query: str, top_k: int = 10) -> List[dict]:
+    """Retrieve relevant schedule context using Voyage embed + Chroma.
+
+    Skips reranking for speed — cosine similarity from Chroma is good enough.
+    Each call = 1 Voyage API call (embed query).
+    """
     collection_name = f"schedule_{project_id.replace('-', '_')}"
     chroma = _get_chroma()
 
@@ -336,17 +297,18 @@ def retrieve(project_id: str, query: str, top_k: int = 20) -> List[dict]:
         index_project(project_id)
         collection = chroma.get_collection(collection_name)
 
+    count = collection.count()
+    if count == 0:
+        return []
+
     # Embed query
     query_embedding = _embed_texts([query], input_type="query")[0]
 
-    # Retrieve candidates from Chroma (fetch more than top_k for reranking)
-    candidates_k = min(top_k * 3, collection.count())
-    if candidates_k == 0:
-        return []
-
+    # Retrieve directly from Chroma — no reranking needed
+    n_results = min(top_k, count)
     results = collection.query(
         query_embeddings=[query_embedding],
-        n_results=candidates_k,
+        n_results=n_results,
         include=["documents", "metadatas", "distances"],
     )
 
@@ -357,17 +319,12 @@ def retrieve(project_id: str, query: str, top_k: int = 20) -> List[dict]:
     candidate_metas = results["metadatas"][0] if results["metadatas"] else [{}] * len(candidate_docs)
     candidate_distances = results["distances"][0] if results["distances"] else [0.0] * len(candidate_docs)
 
-    # Rerank with Voyage
-    reranked = _rerank(query, candidate_docs, top_k=top_k)
-
     output = []
-    for r in reranked:
-        idx = r["index"]
+    for i, doc in enumerate(candidate_docs):
         output.append({
-            "document": candidate_docs[idx],
-            "metadata": candidate_metas[idx],
-            "rerank_score": r["score"],
-            "chroma_distance": candidate_distances[idx],
+            "document": doc,
+            "metadata": candidate_metas[i],
+            "chroma_distance": candidate_distances[i],
         })
 
     return output
@@ -378,9 +335,9 @@ def chat(
     messages: List[dict],
     stream: bool = False,
 ) -> dict | str:
-    """Chat about the schedule using Grok 4.1 with RAG context.
+    """Chat about the schedule using Grok with RAG context.
 
-    messages: [{"role": "user"|"assistant", "content": "..."}]
+    Pipeline per message: 1 Voyage embed (query) + 1 Grok LLM call.
     """
     # Get the latest user message for retrieval
     user_messages = [m for m in messages if m["role"] == "user"]
@@ -389,8 +346,8 @@ def chat(
 
     latest_query = user_messages[-1]["content"]
 
-    # Retrieve relevant context
-    context_docs = retrieve(project_id, latest_query, top_k=15)
+    # Retrieve relevant context (top 8 docs — keep context small for speed)
+    context_docs = retrieve(project_id, latest_query, top_k=8)
     context_text = "\n\n---\n\n".join(d["document"] for d in context_docs)
 
     system_prompt = f"""You are SchedulePro AI, an expert construction schedule analyst.
@@ -408,11 +365,6 @@ RESPONSE FORMAT (MANDATORY):
 - Keep total response under 400 words unless the user asks for detail
 - Reference specific activity codes (e.g., **A1030**) and float values
 
-TABLE FORMAT EXAMPLE:
-| Event | Type | Duration | Impact | EOT |
-|-------|------|----------|--------|-----|
-| Late Design | Employer | 10d | +10d | 10d |
-
 ANALYSIS RULES:
 - Reference specific activity codes and their float
 - Explain critical path impact
@@ -427,13 +379,12 @@ ANALYSIS RULES:
     full_messages.extend(messages)
 
     if stream:
-        # Return a streaming response (generator)
         response = xai.chat.completions.create(
             model=GROK_MODEL,
             messages=full_messages,
             stream=True,
             temperature=0.3,
-            max_tokens=2000,
+            max_tokens=1500,
         )
         return response  # Returns a stream object
     else:
@@ -441,7 +392,7 @@ ANALYSIS RULES:
             model=GROK_MODEL,
             messages=full_messages,
             temperature=0.3,
-            max_tokens=2000,
+            max_tokens=1500,
         )
         return {
             "role": "assistant",
