@@ -215,7 +215,22 @@ function computeLateStart(
  * where each event is measured against the current (post-previous-event)
  * early start, not the original plannedStart.
  */
-function runForwardPass(
+/**
+ * Inner forward pass — handles `not_before`, `duration`, and `duration_delta`
+ * changes only. The `delay` kind (LATE_START) is intentionally NOT processed
+ * here; it must be converted to a `not_before` floor by the outer wrapper
+ * (`runForwardPass`) BEFORE this function is called.
+ *
+ * Why the split: a naive "add delay after the predecessor cascade" approach
+ * over-counts dramatically when one event affects N serial activities on the
+ * critical path — each successor inherits its predecessor's pushed cascade
+ * AND adds its own delay on top, multiplying the impact by N. The backend TIA
+ * doesn't have this problem because it anchors each LATE_START on the
+ * pre-event CPM cascade (`pre_cpm.early_start[aid]`), then re-runs CPM. The
+ * outer `runForwardPass` mimics this by computing anchors via a delay-free
+ * pre-pass and converting each delay into an absolute floor.
+ */
+function runForwardPassInner(
   activities: SimActivity[],
   order: string[],
   actMap: Map<string, SimActivity>,
@@ -226,9 +241,6 @@ function runForwardPass(
 ): { state: Map<string, ActState>; latestFinish: Date } {
   // Absolute "not-before" floors (from `not_before` kind and suspensions).
   const notBeforeMap = new Map<string, Date>();
-  // Total working-day push to add AFTER predecessor cascade resolves
-  // (from `delay` kind — the LATE_START semantic).
-  const delayAddMap = new Map<string, number>();
   const state = new Map<string, ActState>();
 
   for (const id of order) {
@@ -241,19 +253,12 @@ function runForwardPass(
     const applicable = changesByActivity.get(id);
     if (applicable) {
       for (const c of applicable) {
-        if (c.kind === "delay") {
-          // LATE_START semantic: stack N working days on top of whatever
-          // start the predecessor cascade produces for this activity.
-          // Accumulating here (rather than setting a floor from the
-          // baseline plannedStart) is what lets multiple stacked events
-          // compose correctly — matches the backend TIA that applies each
-          // event relative to the current schedule, not the original one.
-          delayAddMap.set(id, (delayAddMap.get(id) ?? 0) + c.value);
-        } else if (c.kind === "not_before") {
+        if (c.kind === "not_before") {
           // Absolute-date floor: the activity cannot start before `c.date`.
           // Used to model suspension windows / blocker activities where
           // the end of the window is a fixed calendar date, not an offset
-          // from the activity's own baseline start.
+          // from the activity's own baseline start. Also used by the outer
+          // wrapper to encode LATE_START as `anchor + delay_days`.
           const raw = c.date ? parseDate(c.date) : null;
           if (raw) {
             const floor = snapToWorkingDay(raw, cc);
@@ -265,6 +270,7 @@ function runForwardPass(
         } else if (c.kind === "duration_delta") {
           duration = Math.max(0, duration + c.value);
         }
+        // `delay` kind is NOT processed here — see runForwardPass wrapper.
       }
     }
 
@@ -329,14 +335,8 @@ function runForwardPass(
       }
     }
 
-    // Apply LATE_START additive push AFTER the cascade — so the delay
-    // stacks on top of whatever start the predecessor chain produced.
-    const addDays = delayAddMap.get(id) ?? 0;
-    if (addDays > 0) {
-      bestStart = addWorkingDays(bestStart, addDays, cc);
-    }
-
-    // Apply absolute not-before floor (suspensions / blocker dates).
+    // Apply absolute not-before floor (suspensions / blocker dates / encoded
+    // LATE_START anchor).
     const floor = notBeforeMap.get(id);
     if (floor && bestStart < floor) bestStart = floor;
 
@@ -357,6 +357,112 @@ function runForwardPass(
     }
   }
   return { state, latestFinish };
+}
+
+/**
+ * Forward pass with correct LATE_START handling.
+ *
+ * If any `delay` (LATE_START) changes are present, runs a delay-free pre-pass
+ * to compute each affected activity's CPM cascade anchor (mirroring the
+ * backend's `pre_cpm.early_start[aid]` lookup), converts each delay into an
+ * absolute `not_before` floor = `anchor + delay_days`, then runs the real
+ * forward pass with the floors merged in.
+ *
+ * This is what makes `simulateWhatIfIterative` agree with the backend
+ * forensic Net EOT down to the working day. The naive "delay stacks on top
+ * of cascade" approach over-counted by ~N× when one event hit N serial
+ * critical-path activities (a single 30d LATE_START on [A→B→C] would push
+ * the project finish by 90d instead of 30d, because each successor added
+ * 30d on top of its predecessor's already-pushed cascade).
+ */
+function runForwardPass(
+  activities: SimActivity[],
+  order: string[],
+  actMap: Map<string, SimActivity>,
+  depsBySucc: Map<string, SimDependency[]>,
+  projectOrigin: Date,
+  changesByActivity: Map<string, SimChange[]>,
+  cc: CompiledCalendar
+): { state: Map<string, ActState>; latestFinish: Date } {
+  // Detect any `delay`-kind changes — only then do we need the pre-pass.
+  let hasDelays = false;
+  for (const arr of changesByActivity.values()) {
+    for (const c of arr) {
+      if (c.kind === "delay") {
+        hasDelays = true;
+        break;
+      }
+    }
+    if (hasDelays) break;
+  }
+
+  if (!hasDelays) {
+    return runForwardPassInner(
+      activities,
+      order,
+      actMap,
+      depsBySucc,
+      projectOrigin,
+      changesByActivity,
+      cc
+    );
+  }
+
+  // ── Pre-pass: compute anchors with delays excluded ──
+  // Mirrors the backend TIA's `pre_cpm.early_start[aid]` — the CPM cascade
+  // BEFORE the current event is applied. Non-delay changes (not_before /
+  // duration_delta / duration) ARE included so a mixed event still anchors
+  // its delays on the right cascade.
+  const noDelayChanges = new Map<string, SimChange[]>();
+  for (const [id, arr] of changesByActivity) {
+    const filtered = arr.filter((c) => c.kind !== "delay");
+    if (filtered.length > 0) noDelayChanges.set(id, filtered);
+  }
+  const anchor = runForwardPassInner(
+    activities,
+    order,
+    actMap,
+    depsBySucc,
+    projectOrigin,
+    noDelayChanges,
+    cc
+  );
+
+  // Convert each delay into an absolute not_before floor and merge it with
+  // the existing changesByActivity (preserving any non-delay changes).
+  const augmented = new Map<string, SimChange[]>();
+  for (const [id, arr] of changesByActivity) {
+    const filtered = arr.filter((c) => c.kind !== "delay");
+    if (filtered.length > 0) augmented.set(id, [...filtered]);
+  }
+  for (const [id, arr] of changesByActivity) {
+    let totalDelay = 0;
+    for (const c of arr) {
+      if (c.kind === "delay") totalDelay += c.value;
+    }
+    if (totalDelay <= 0) continue;
+    const anchorState = anchor.state.get(id);
+    if (!anchorState) continue;
+    const floor = addWorkingDays(anchorState.start, totalDelay, cc);
+    const existing = augmented.get(id) ?? [];
+    existing.push({
+      activityId: id,
+      kind: "not_before",
+      value: 0,
+      date: toISODate(floor),
+    });
+    augmented.set(id, existing);
+  }
+
+  return runForwardPassInner(
+    activities,
+    order,
+    actMap,
+    depsBySucc,
+    projectOrigin,
+    augmented,
+    cc
+  );
 }
 
 export function simulateWhatIf(
@@ -615,8 +721,15 @@ export interface DelayEventLike {
  *       vs. the full TIA run.
  * - LATE_START
  *     → `delay`: push each activity's start by durationDays working days
- *       from its current early start (matches the backend's LATE_START
- *       branch which adds delay_days from `cpm_result.early_start`).
+ *       from its CPM cascade anchor — the start position the activity would
+ *       have had with no LATE_START events applied. The simulator's
+ *       `runForwardPass` runs a delay-free pre-pass to compute these anchors
+ *       and converts each delay into an absolute `not_before` floor before
+ *       running the real forward pass. This mirrors the backend TIA's
+ *       LATE_START branch (`cal_cache.add_days(pre_cpm.early_start[aid],
+ *       delay_days, cid)`) and crucially does NOT compound when one event
+ *       affects N serial activities — each activity moves by exactly
+ *       `durationDays`, not `N × durationDays`.
  *
  * Falls back to the old delta-from-baseline behaviour when `startDate` is
  * missing so older call sites keep working.
