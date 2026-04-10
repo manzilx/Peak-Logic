@@ -115,10 +115,16 @@ def suggest_activities_endpoint(payload: SuggestActivitiesRequest):
     try:
         import json
 
+        # Cap activity list to keep prompt under token limits.
+        # Each line is ~80-120 chars, so 800 ≈ 20-30k input tokens — well within Grok's context.
+        MAX_ACTIVITIES = 800
+        truncated_activities = payload.activities[:MAX_ACTIVITIES]
+        was_truncated = len(payload.activities) > MAX_ACTIVITIES
+
         # Build compact activity list for the prompt
         activity_lines = "\n".join(
             f"- {a.get('code', '?')}: {a.get('name', '?')} [id={a['id']}]"
-            for a in payload.activities[:300]  # limit to avoid token overflow
+            for a in truncated_activities
         )
 
         prompt = (
@@ -149,9 +155,16 @@ def suggest_activities_endpoint(payload: SuggestActivitiesRequest):
         result_text = response.choices[0].message.content
         result = json.loads(result_text)
 
+        reasoning = result.get("reasoning", "")
+        if was_truncated:
+            reasoning = (
+                f"(Note: Analysed first {MAX_ACTIVITIES} of "
+                f"{len(payload.activities)} activities.) {reasoning}"
+            )
+
         return SuggestActivitiesResponse(
             suggested_ids=result.get("suggested_ids", []),
-            reasoning=result.get("reasoning", ""),
+            reasoning=reasoning,
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)) from e

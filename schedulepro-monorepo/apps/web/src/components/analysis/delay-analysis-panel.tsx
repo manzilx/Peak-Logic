@@ -6,7 +6,7 @@ import { getApiClient } from "../../lib/api/client";
 import { runTiaAction, aiChatAction } from "../../app/(workspace)/projects/[projectId]/delay-analysis/actions";
 import {
   simulateWhatIf,
-  delayEventToChanges,
+  simulateWhatIfIterative,
   type SimActivity,
   type SimDependency,
 } from "../../lib/what-if/simulator";
@@ -381,8 +381,6 @@ export function DelayAnalysisPanel({
   >([]);
   const [aiInput, setAiInput] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
-  const [aiIndexed, setAiIndexed] = useState(false);
-  const [aiIndexing, setAiIndexing] = useState(false);
   const aiEndRef = useRef<HTMLDivElement>(null);
 
   // ── New Event Form State ──
@@ -452,38 +450,64 @@ export function DelayAnalysisPanel({
     });
   }, [baselineSimActivities, simDependencies, workCalendar]);
 
-  // Run simulator for every currently-selected delay event, stacked.
-  // Multiple events compose by accumulating their changes before a single
-  // CPM forward pass, so cascading across events is captured.
+  // Run the simulator iteratively for every currently-selected delay event
+  // (SCL Protocol methodology): each event is applied chronologically against
+  // the schedule produced by the previous event, not stacked into a single
+  // CPM pass. This matches the backend `run_tia_postgres` algorithm, so the
+  // Critical Path Impact preview agrees with the forensic Net EOT figure
+  // instead of diverging when events touch parallel paths or carry absolute
+  // `not_before` floors.
   const ganttSimResult = useMemo(() => {
     if (ganttEventIds.length === 0) return null;
     const selected = delayEvents.filter((e) => ganttEventIds.includes(e.id));
     if (selected.length === 0) return null;
-    const allChanges = selected.flatMap((event) =>
-      delayEventToChanges(
-        {
-          id: event.id,
-          name: event.name,
-          delayType: event.delayType,
-          durationDays: event.durationDays,
-          startDate: event.startDate,
-          affectedActivityIds: event.affectedActivityIds,
-        },
-        { calendar: workCalendar }
+
+    const eventsForSim = selected
+      .filter(
+        (e) =>
+          (e.affectedActivityIds?.length ?? 0) > 0 && e.durationDays > 0
       )
-    );
-    if (allChanges.length === 0) return null;
-    const scenario = simulateWhatIf(
+      .map((e) => ({
+        id: e.id,
+        name: e.name,
+        delayType: e.delayType,
+        durationDays: e.durationDays,
+        startDate: e.startDate,
+        affectedActivityIds: e.affectedActivityIds,
+        responsibility: e.responsibility,
+      }));
+
+    if (eventsForSim.length === 0) return null;
+
+    const scenario = simulateWhatIfIterative(
       baselineSimActivities,
       simDependencies,
-      allChanges,
+      eventsForSim,
       { calendar: workCalendar }
     );
+
+    // Responsibility lookup so we can compute a Net-EOT-equivalent slip
+    // (employer + neutral only) that mirrors the backend TIA methodology.
+    const respById = new Map(selected.map((e) => [e.id, e.responsibility]));
+    let netEotSlip = 0;
+    let contractorSlip = 0;
+    for (const impact of scenario.perEventImpacts) {
+      const resp = (respById.get(impact.eventId) ?? "").toLowerCase();
+      if (resp === "contractor") {
+        contractorSlip += Math.max(0, impact.impactDays);
+      } else {
+        netEotSlip += Math.max(0, impact.impactDays);
+      }
+    }
+
     // Override originalCriticalIds with the true baseline critical path
     // (simulator's own originalCriticalIds reads the stale DB isCritical flag)
     return {
       ...scenario,
-      originalCriticalIds: baselineCpm?.criticalIds ?? scenario.originalCriticalIds,
+      originalCriticalIds:
+        baselineCpm?.criticalIds ?? scenario.originalCriticalIds,
+      netEotSlip,
+      contractorSlip,
     };
   }, [
     ganttEventIds,
@@ -732,6 +756,13 @@ export function DelayAnalysisPanel({
     // directly rather than deriving a wallclock diff from the render bars.
     const deltaDays = ganttSimResult.deltaDays;
 
+    // Net EOT slip excludes contractor-responsible events (same rule the
+    // backend TIA applies when computing Net EOT = employer + neutral). This
+    // is the number that should line up with the Net EOT badge at the top
+    // of the page, so we surface it separately from the raw "Total Slip".
+    const netEotSlip = ganttSimResult.netEotSlip ?? 0;
+    const contractorSlip = ganttSimResult.contractorSlip ?? 0;
+
     return {
       rows,
       minMs,
@@ -742,6 +773,9 @@ export function DelayAnalysisPanel({
       scenarioFinish,
       projectFinish: scenarioFinish,
       deltaDays,
+      netEotSlip,
+      contractorSlip,
+      perEventImpacts: ganttSimResult.perEventImpacts ?? [],
       criticalIdsAdded,
       criticalIdsRemoved,
     };
@@ -817,8 +851,60 @@ export function DelayAnalysisPanel({
         .filter((a) => a.status !== "COMPLETE")
         .map((a) => ({ id: a.id, code: a.code, name: a.name }));
 
+      // Keyword-matching fallback used whenever AI returns no usable result
+      const keywordFallback = (): {
+        ids: string[];
+        reason: string;
+      } => {
+        if (availableActivities.length === 0) {
+          return { ids: [], reason: "No incomplete activities available." };
+        }
+        if (tmpl.keywords.length === 0) {
+          return {
+            ids: availableActivities.map((a) => a.id),
+            reason: "Template has no keywords — selected all incomplete activities.",
+          };
+        }
+        const matched = activities.filter((a) => {
+          if (a.status === "COMPLETE") return false;
+          const text = `${a.code} ${a.name}`.toLowerCase();
+          return tmpl.keywords.some((kw) => text.includes(kw));
+        });
+        if (matched.length > 0) {
+          return {
+            ids: matched.map((a) => a.id),
+            reason: `Keyword match on: ${tmpl.keywords.join(", ")}`,
+          };
+        }
+        // Last resort: critical path
+        const critical = activities.filter(
+          (a) => a.isCritical && a.status !== "COMPLETE"
+        );
+        return {
+          ids: critical.map((a) => a.id),
+          reason:
+            critical.length > 0
+              ? "No keyword matches — defaulted to critical path activities."
+              : "No matches found.",
+        };
+      };
+
+      const applyFallback = (contextMsg: string) => {
+        const { ids, reason } = keywordFallback();
+        setFormActivityIds(ids);
+        setAiActivityReasoning(`${contextMsg} ${reason}`.trim());
+      };
+
       setAiActivityLoading(true);
       setFormActivityIds([]); // Clear while loading
+      setAiActivityReasoning("");
+
+      if (availableActivities.length === 0) {
+        applyFallback("");
+        setAiActivityLoading(false);
+        return;
+      }
+
       fetch(`${ENGINE_URL}/ai/suggest-activities`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -828,36 +914,43 @@ export function DelayAnalysisPanel({
           activities: availableActivities,
         }),
       })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (data && data.suggested_ids) {
-            // Filter to only valid IDs that exist in our activity list
-            const validIds = new Set(availableActivities.map((a) => a.id));
-            const matched = data.suggested_ids.filter((id: string) =>
-              validIds.has(id)
+        .then(async (res) => {
+          if (!res.ok) {
+            const text = await res.text().catch(() => "");
+            throw new Error(
+              `AI service returned ${res.status}${text ? `: ${text.slice(0, 120)}` : ""}`
             );
-            setFormActivityIds(matched);
-            setAiActivityReasoning(data.reasoning || "");
           }
+          return res.json();
         })
-        .catch(() => {
-          // Fallback: keyword matching if AI fails
-          if (tmpl.keywords.length === 0) {
-            setFormActivityIds(availableActivities.map((a) => a.id));
-          } else {
-            const matched = activities.filter((a) => {
-              if (a.status === "COMPLETE") return false;
-              const text = `${a.code} ${a.name}`.toLowerCase();
-              return tmpl.keywords.some((kw) => text.includes(kw));
-            });
-            setFormActivityIds(
-              matched.length > 0
-                ? matched.map((a) => a.id)
-                : activities
-                    .filter((a) => a.isCritical && a.status !== "COMPLETE")
-                    .map((a) => a.id)
+        .then((data) => {
+          const suggested: string[] = Array.isArray(data?.suggested_ids)
+            ? data.suggested_ids
+            : [];
+          const validIds = new Set(availableActivities.map((a) => a.id));
+          const matched = suggested.filter((id) => validIds.has(id));
+
+          if (matched.length > 0) {
+            setFormActivityIds(matched);
+            setAiActivityReasoning(
+              data?.reasoning ||
+                `AI selected ${matched.length} activit${matched.length === 1 ? "y" : "ies"}.`
             );
+            return;
           }
+
+          // AI returned nothing usable — fall back silently
+          applyFallback(
+            suggested.length === 0
+              ? "AI returned no suggestions — used keyword fallback."
+              : "AI suggestions did not match any activities — used keyword fallback."
+          );
+        })
+        .catch((err: unknown) => {
+          const msg =
+            err instanceof Error ? err.message : "AI suggestion failed";
+          console.warn("[delay-analysis] suggest-activities failed:", msg);
+          applyFallback(`${msg}. Using keyword fallback.`);
         })
         .finally(() => setAiActivityLoading(false));
     },
@@ -997,96 +1090,208 @@ export function DelayAnalysisPanel({
     aiEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [aiMessages]);
 
-  // ── AI Advisor: index schedule ──
-  const indexSchedule = useCallback(async () => {
-    setAiIndexing(true);
-    try {
-      const res = await fetch(`${ENGINE_URL}/ai/index`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ project_id: projectId }),
-      });
-      if (res.ok) setAiIndexed(true);
-    } catch { /* ignore */ }
-    setAiIndexing(false);
-  }, [projectId]);
-
   // ── Build full schedule context for AI ──
+  // The advisor must be able to reason across all four analysis tabs:
+  //   1. Delay Events  — the raw events the user logged
+  //   2. TIA (Impact Analysis)  — forensic iterative SCL Protocol results
+  //   3. Critical Path Impact   — client-side stacked-preview CPM snapshot
+  //   4. EOT Summary            — derived view of the TIA results
+  // Everything below is regenerated on every message so the AI always sees
+  // the latest state (after the user runs TIA, toggles events, etc.).
   const buildScheduleContext = useCallback(() => {
     const parts: string[] = [];
 
-    // Activities summary (compact: code | name | dur | float | critical)
-    parts.push(`SCHEDULE DATA (${activities.length} activities):`);
-    parts.push("Code | Name | Duration | Float | Critical | Status");
+    // ── Project overview ───────────────────────────────────────────
+    const criticalCount = activities.filter((a) => a.isCritical).length;
+    parts.push("=== PROJECT OVERVIEW ===");
+    parts.push(
+      `Activities: ${activities.length} total, ${criticalCount} on baseline critical path`
+    );
+    parts.push(`Delay events logged: ${delayEvents.length}`);
+
+    // ── Activities table (full — the AI can search it) ─────────────
+    parts.push("\n=== SCHEDULE ACTIVITIES ===");
+    parts.push(
+      "Format: Code | Name | Duration | TotalFloat | Critical | Status | Start | Finish"
+    );
     for (const a of activities) {
       parts.push(
-        `${a.code} | ${a.name} | ${a.duration}d | ${a.totalFloat ?? "?"}d | ${a.isCritical ? "YES" : "no"} | ${a.status}`
+        `${a.code} | ${a.name} | ${a.duration}d | ${a.totalFloat ?? "?"}d | ${
+          a.isCritical ? "YES" : "no"
+        } | ${a.status} | ${a.plannedStart ?? a.earlyStart ?? "?"} | ${
+          a.earlyFinish ?? "?"
+        }`
       );
     }
 
-    // Delay events
+    // ── Tab 1: Delay Events ────────────────────────────────────────
     if (delayEvents.length > 0) {
-      parts.push(`\nDELAY EVENTS (${delayEvents.length}):`);
+      parts.push(`\n=== TAB 1 / DELAY EVENTS (${delayEvents.length}) ===`);
+      const actCodeById = new Map(activities.map((a) => [a.id, a.code]));
       for (const e of delayEvents) {
+        const affectedCodes = (e.affectedActivityIds ?? [])
+          .map((id) => actCodeById.get(id) ?? id)
+          .join(", ");
         parts.push(
-          `${e.name} | type=${e.delayType} | resp=${e.responsibility} | cat=${e.category} | start=${e.startDate} | dur=${e.durationDays}d | status=${e.status}`
+          `• ${e.name}\n` +
+            `    type=${e.delayType}  resp=${e.responsibility}  ` +
+            `cat=${e.category}  start=${e.startDate}  dur=${e.durationDays}d  ` +
+            `status=${e.status}\n` +
+            `    affected activities: ${affectedCodes || "(none)"}`
         );
+        if (e.description) {
+          parts.push(`    description: ${e.description}`);
+        }
       }
     }
 
-    // TIA results if available
+    // ── Tab 2: TIA (Impact Analysis) ───────────────────────────────
     if (tiaResult) {
-      parts.push(`\nTIA RESULTS:`);
-      parts.push(`Baseline Finish: ${tiaResult.baselineFinish}`);
-      parts.push(`Impacted Finish: ${tiaResult.impactedFinish}`);
+      parts.push("\n=== TAB 2 / TIA FORENSIC RESULTS (iterative SCL Protocol) ===");
+      parts.push(
+        "Method: each delay event is applied one at a time against the then-current schedule, a fresh CPM pass runs after each, and per-event impacts are summed. This is the claim-side forensic number."
+      );
+      parts.push(`Baseline Finish: ${tiaResult.baselineFinish ?? "—"}`);
+      parts.push(`Impacted Finish: ${tiaResult.impactedFinish ?? "—"}`);
       parts.push(`Total Employer Delay: ${tiaResult.totalEmployerDelay}d`);
-      parts.push(`Total Contractor Delay: ${tiaResult.totalContractorDelay}d`);
-      parts.push(`Net EOT Entitlement: ${tiaResult.netEot}d`);
-      parts.push("\nPer-Event Impact:");
+      parts.push(
+        `Total Contractor Delay: ${tiaResult.totalContractorDelay}d`
+      );
+      parts.push(`Total Neutral Delay: ${tiaResult.totalNeutralDelay}d`);
+      parts.push(
+        `Net EOT Entitlement (employer + neutral): ${tiaResult.netEot}d`
+      );
+
+      parts.push("\nPer-event iterative impact:");
       for (const d of tiaResult.delayImpacts) {
         parts.push(
-          `  ${d.delay_event_name}: resp=${d.responsibility}, impact=${d.impact_days}d, ` +
-          `float_before=${d.float_before}d, float_consumed=${d.float_consumed}d, ` +
-          `eot=${d.eot_entitled}d, critical=${d.was_critical}, ` +
-          `finish ${d.project_finish_before} → ${d.project_finish_after}`
+          `• ${d.delay_event_name}: resp=${d.responsibility}, ` +
+            `impact=${d.impact_days}d, ` +
+            `float_before=${d.float_before ?? "?"}d, ` +
+            `float_consumed=${d.float_consumed}d, ` +
+            `eot=${d.eot_entitled}d, ` +
+            `was_critical=${d.was_critical}, ` +
+            `finish ${d.project_finish_before ?? "?"} → ${d.project_finish_after ?? "?"}`
         );
-        if (d.narrative) parts.push(`    Narrative: ${d.narrative}`);
+        if (d.concurrency_note) {
+          parts.push(`    concurrency: ${d.concurrency_note}`);
+        }
+        if (d.narrative) parts.push(`    narrative: ${d.narrative}`);
       }
+
+      if (tiaResult.waterfallSteps.length > 0) {
+        parts.push("\nWaterfall (order of application):");
+        for (const w of tiaResult.waterfallSteps) {
+          parts.push(
+            `  ${w.event_name} (${w.responsibility}): +${w.delta_days}d`
+          );
+        }
+      }
+    }
+
+    // ── Tab 3: Critical Path Impact (client-side iterative preview) ──
+    if (ganttData) {
+      parts.push("\n=== TAB 3 / CRITICAL PATH IMPACT (iterative preview) ===");
+      parts.push(
+        "Method: every selected delay event is applied chronologically against the schedule produced by the previous event, with a fresh CPM pass between events. This mirrors the backend SCL Protocol TIA algorithm, so the preview and the forensic Net EOT tab use the same methodology."
+      );
+      parts.push(`Baseline Finish: ${ganttData.baselineFinish}`);
+      parts.push(`Scenario Finish: ${ganttData.scenarioFinish}`);
+      parts.push(
+        `Total Slip (all events): ${ganttData.deltaDays > 0 ? "+" : ""}${ganttData.deltaDays}d (working days)`
+      );
+      parts.push(
+        `Net EOT Slip (employer + neutral only): +${ganttData.netEotSlip}d`
+      );
+      parts.push(
+        `Contractor-only Slip: +${ganttData.contractorSlip}d (excluded from Net EOT)`
+      );
+      parts.push(
+        `Critical-path changes: +${ganttData.criticalIdsAdded.length} newly critical, −${ganttData.criticalIdsRemoved.length} no longer critical`
+      );
+
+      if (ganttData.perEventImpacts.length > 0) {
+        parts.push("\nPer-event iterative impact (chronological):");
+        for (const p of ganttData.perEventImpacts) {
+          parts.push(
+            `  • ${p.eventName} (${p.delayType}): +${p.impactDays}d  ` +
+              `[${p.finishBefore} → ${p.finishAfter}]`
+          );
+        }
+      }
+
+      if (tiaResult) {
+        const diff = tiaResult.netEot - ganttData.netEotSlip;
+        parts.push(
+          `Gap vs backend Net EOT: ${diff >= 0 ? "+" : ""}${diff}d ` +
+            `(backend ${tiaResult.netEot}d − preview ${ganttData.netEotSlip}d). ` +
+            `A small residual gap is possible because the backend runs CPM from the ORIGINAL baseline (BL-0) snapshot whereas this preview runs from the CURRENT DB dates.`
+        );
+      }
+
+      // Top shifted / newly critical activities (cap to keep context small)
+      const shiftedRows = ganttData.rows
+        .filter((r) => r.shiftDays !== 0 || r.status === "newly-critical" || r.status === "no-longer-critical")
+        .sort((a, b) => Math.abs(b.shiftDays) - Math.abs(a.shiftDays))
+        .slice(0, 30);
+      if (shiftedRows.length > 0) {
+        parts.push(
+          `\nTop ${shiftedRows.length} activities moved by the stacked scenario:`
+        );
+        parts.push(
+          "Code | Name | Shift | DurationΔ | Status | OnCriticalPath | DirectlyAffected"
+        );
+        for (const r of shiftedRows) {
+          parts.push(
+            `${r.code} | ${r.name} | ${r.shiftDays >= 0 ? "+" : ""}${r.shiftDays}d | ${
+              r.durationDelta >= 0 ? "+" : ""
+            }${r.durationDelta}d | ${r.status} | ${r.onCriticalPath ? "YES" : "no"} | ${r.isDirectlyAffected ? "YES" : "no"}`
+          );
+        }
+      }
+    }
+
+    // ── Tab 4: EOT Summary ─────────────────────────────────────────
+    // Derived entirely from tiaResult but called out separately so the AI
+    // can cite it by name when answering "what does the EOT Summary show?".
+    if (tiaResult) {
+      parts.push("\n=== TAB 4 / EOT SUMMARY ===");
+      parts.push(
+        `Baseline completion: ${tiaResult.baselineFinish ?? "—"}`
+      );
+      parts.push(
+        `Impacted completion: ${tiaResult.impactedFinish ?? "—"}`
+      );
+      parts.push(`Net Extension of Time: ${tiaResult.netEot} days`);
+      parts.push("\nBreakdown by responsibility (SCL Protocol):");
+      parts.push(
+        `  Employer:   ${tiaResult.totalEmployerDelay}d delay → +${tiaResult.totalEmployerDelay}d EOT (entitles Contractor to EOT)`
+      );
+      parts.push(
+        `  Contractor: ${tiaResult.totalContractorDelay}d delay → 0d EOT (contractor-caused, no entitlement)`
+      );
+      parts.push(
+        `  Neutral/FM: ${tiaResult.totalNeutralDelay}d delay → +${tiaResult.totalNeutralDelay}d EOT (per force majeure clause)`
+      );
+      parts.push(`  NET EOT = ${tiaResult.netEot}d (employer + neutral)`);
     }
 
     return parts.join("\n");
-  }, [activities, delayEvents, tiaResult]);
+  }, [activities, delayEvents, tiaResult, ganttData]);
 
   // ── AI Advisor: send message ──
-  // Track whether schedule context has been injected into the conversation
-  const contextInjected = useRef(false);
-
+  // We rebuild the context on every call so that if the user runs TIA,
+  // toggles selected delay events, or edits an event mid-conversation, the
+  // advisor's next reply reflects the latest state of all four tabs.
   const sendAiMessage = useCallback(
     async (text: string) => {
       if (!text.trim() || aiLoading) return;
       const userMsg = { id: `u-${Date.now()}`, role: "user" as const, content: text.trim() };
 
-      // Build messages for API — inject schedule context as first user message only once
-      const messagesForApi: Array<{ role: string; content: string }> = [];
-
-      if (!contextInjected.current) {
-        // First message: prepend schedule context as a system-context user message
-        const ctx = buildScheduleContext();
-        messagesForApi.push({
-          role: "user",
-          content: `[SCHEDULE DATA FOR CONTEXT — do not repeat this back, just use it to answer questions]\n\n${ctx}`,
-        });
-        messagesForApi.push({
-          role: "assistant",
-          content: "Understood. I have the full schedule data loaded. Ask me anything about the project schedule, critical path, delays, or risk.",
-        });
-        contextInjected.current = true;
-      }
-
-      messagesForApi.push(
+      const messagesForApi: Array<{ role: string; content: string }> = [
         ...aiMessages.map((m) => ({ role: m.role, content: m.content })),
         { role: "user" as const, content: text.trim() },
-      );
+      ];
 
       const assistantId = `a-${Date.now()}`;
       setAiMessages((prev) => [
@@ -1098,9 +1303,13 @@ export function DelayAnalysisPanel({
       setAiLoading(true);
 
       try {
+        // Pass the context via the dedicated `context` param — the server
+        // action folds it into the system prompt on every request, so the
+        // model always sees the current snapshot of Delay Events, TIA,
+        // Critical Path Impact, and EOT Summary.
         const responseText = await aiChatAction({
           messages: messagesForApi,
-          context: "", // context is now in the message history
+          context: buildScheduleContext(),
         });
 
         setAiMessages((prev) =>
@@ -2421,6 +2630,28 @@ export function DelayAnalysisPanel({
                       Non-critical rows use lighter shades. Hover any bar
                       for details.
                     </p>
+                    <p
+                      className="muted"
+                      style={{
+                        fontSize: 11,
+                        margin: "6px 0 0",
+                        padding: "6px 10px",
+                        background: "#f8fafc",
+                        border: "1px solid #e2e8f0",
+                        borderRadius: 6,
+                        lineHeight: 1.5,
+                      }}
+                    >
+                      <strong>Methodology:</strong> this preview runs the SCL
+                      Protocol iterative method — every selected event is
+                      applied chronologically against the schedule that existed
+                      when it hit, with a fresh CPM pass between events. The{" "}
+                      <strong>Total Slip</strong> is the raw project-finish
+                      shift from all events combined. The{" "}
+                      <strong>Net EOT Slip</strong> excludes contractor-caused
+                      events and matches the Net EOT figure on the Impact
+                      Analysis tab (employer + neutral only, per SCL Protocol).
+                    </p>
                   </div>
 
                   {/* Summary strip */}
@@ -2481,11 +2712,12 @@ export function DelayAnalysisPanel({
                         padding: "10px 14px",
                         background: deltaDays > 0 ? "#fee2e2" : "#f0fdf4",
                         borderRadius: 8,
-                        flex: "1 1 100px",
+                        flex: "1 1 140px",
                       }}
+                      title="Iterative SCL Protocol preview: every selected event is applied chronologically against the previous CPM pass. This is the raw project-finish shift from ALL events (employer + contractor + neutral combined)."
                     >
                       <div style={{ fontSize: 11, color: "#64748b" }}>
-                        Slip
+                        Total Slip
                       </div>
                       <div
                         style={{
@@ -2495,6 +2727,36 @@ export function DelayAnalysisPanel({
                         }}
                       >
                         {deltaDays > 0 ? `+${deltaDays}d` : "0d"}
+                      </div>
+                    </div>
+                    <div
+                      style={{
+                        padding: "10px 14px",
+                        background:
+                          ganttData.netEotSlip > 0 ? "#fef3c7" : "#f0fdf4",
+                        borderRadius: 8,
+                        flex: "1 1 140px",
+                        border:
+                          ganttData.netEotSlip > 0
+                            ? "1px solid #fde68a"
+                            : undefined,
+                      }}
+                      title="Net EOT Slip excludes contractor-responsible events (per SCL Protocol, contractor-caused delays earn no EOT). This figure should match the Net EOT number shown on the Impact Analysis tab."
+                    >
+                      <div style={{ fontSize: 11, color: "#a16207" }}>
+                        Net EOT Slip
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 16,
+                          fontWeight: 700,
+                          color:
+                            ganttData.netEotSlip > 0 ? "#a16207" : "#16a34a",
+                        }}
+                      >
+                        {ganttData.netEotSlip > 0
+                          ? `+${ganttData.netEotSlip}d`
+                          : "0d"}
                       </div>
                     </div>
                     <div
@@ -3678,10 +3940,13 @@ export function DelayAnalysisPanel({
             {aiMessages.length === 0 && (
               <div style={{ textAlign: "center", padding: "2rem", color: "#94a3b8" }}>
                 <div style={{ fontSize: 20, marginBottom: 8 }}>Delay Analysis AI Advisor</div>
-                <p style={{ fontSize: 13 }}>
+                <p style={{ fontSize: 13, maxWidth: 520, margin: "0 auto" }}>
+                  I can see all four tabs — <strong>Delay Events</strong>,{" "}
+                  <strong>TIA</strong>, <strong>Critical Path Impact</strong>,
+                  and <strong>EOT Summary</strong> — and reason across them.
                   {tiaResult
-                    ? "TIA results are loaded. Ask me to analyze delays, suggest mitigations, draft EOT claims, or explain the impact on your schedule."
-                    : "Ask me about your schedule, critical path, float analysis, or potential delays. Run TIA first for full delay analysis context."}
+                    ? " TIA is loaded. Ask me to compare the stacked preview vs. the iterative EOT, explain concurrency, draft an EOT claim, or suggest mitigation."
+                    : " Run TIA to unlock the forensic Net EOT and EOT Summary — you can still ask about delay events, the schedule, and the stacked Critical Path Impact preview without it."}
                 </p>
               </div>
             )}

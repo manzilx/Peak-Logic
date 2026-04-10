@@ -689,3 +689,142 @@ export function delayEventsToChanges(
   }
   return result;
 }
+
+// ── Iterative multi-event simulation ──────────────────────────────
+
+export interface IterativeEventImpact {
+  eventId: string;
+  eventName: string;
+  delayType: string;
+  /** Working days this event added to the project finish. */
+  impactDays: number;
+  /** Project finish before this event was applied. */
+  finishBefore: string;
+  /** Project finish after this event was applied. */
+  finishAfter: string;
+}
+
+export interface IterativeSimResult extends SimResult {
+  /** Per-event chronological impact, mirroring the backend TIA waterfall. */
+  perEventImpacts: IterativeEventImpact[];
+}
+
+/**
+ * Run a chronological, iterative TIA-style simulation.
+ *
+ * Each delay event is applied against the schedule produced by the PREVIOUS
+ * event (SCL Protocol iterative methodology). This mirrors the backend
+ * `run_tia_postgres` algorithm so the client-side preview agrees with the
+ * forensic Net EOT number — stacking every event into a single CPM pass
+ * (as the legacy preview did) could over- or under-count the slip when
+ * multiple events touch parallel paths or carry absolute `not_before`
+ * floors, which is why the previous preview diverged from the backend.
+ */
+export function simulateWhatIfIterative(
+  activities: SimActivity[],
+  dependencies: SimDependency[],
+  events: DelayEventLike[],
+  options: SimOptions = {}
+): IterativeSimResult {
+  const cc = compileCalendar(options.calendar ?? DEFAULT_CALENDAR);
+
+  // Establish the true baseline finish via a no-op CPM pass. All per-event
+  // impact measurements are relative to consecutive CPM runs, so we need a
+  // clean starting point that already has the dependency cascade applied.
+  const baseline = simulateWhatIf(activities, dependencies, [], options);
+  const baselineFinish = baseline.projectFinish;
+  const originalCriticalIds = baseline.criticalIds;
+
+  if (events.length === 0) {
+    return {
+      ...baseline,
+      perEventImpacts: [],
+      originalCriticalIds,
+    };
+  }
+
+  // Feed the post-baseline activities into the first iteration so that
+  // predecessor cascades are already resolved before any event is applied.
+  let currentActivities = baseline.activities;
+  let currentFinish = baselineFinish;
+  let lastResult: SimResult = baseline;
+  const perEventImpacts: IterativeEventImpact[] = [];
+
+  // Sort events chronologically (matches backend TIA ordering).
+  const ordered = [...events].sort((a, b) => {
+    const aKey = a.startDate ?? "";
+    const bKey = b.startDate ?? "";
+    return aKey.localeCompare(bKey);
+  });
+
+  for (const ev of ordered) {
+    const changes = delayEventToChanges(ev, options);
+    if (changes.length === 0) {
+      perEventImpacts.push({
+        eventId: ev.id,
+        eventName: ev.name,
+        delayType: ev.delayType,
+        impactDays: 0,
+        finishBefore: currentFinish,
+        finishAfter: currentFinish,
+      });
+      continue;
+    }
+
+    const scenario = simulateWhatIf(
+      currentActivities,
+      dependencies,
+      changes,
+      options
+    );
+
+    const finishBefore = currentFinish;
+    const finishAfter = scenario.projectFinish;
+
+    // Measure the per-event impact in working days (matches backend TIA).
+    let impactDays = 0;
+    if (finishBefore && finishAfter) {
+      const a = parseDate(finishBefore);
+      const b = parseDate(finishAfter);
+      if (a && b) {
+        if (b > a) impactDays = workingDaysBetween(a, b, cc);
+        else if (b < a) impactDays = -workingDaysBetween(b, a, cc);
+      }
+    }
+
+    perEventImpacts.push({
+      eventId: ev.id,
+      eventName: ev.name,
+      delayType: ev.delayType,
+      impactDays,
+      finishBefore,
+      finishAfter,
+    });
+
+    // The scenario becomes the input for the next event — this is what
+    // makes the simulation iterative. `plannedStart` on the output already
+    // reflects the shifted dates, so the next event sees the current
+    // (post-previous-event) schedule.
+    currentActivities = scenario.activities;
+    currentFinish = finishAfter;
+    lastResult = scenario;
+  }
+
+  // Total delta in working days from baseline → final scenario finish.
+  const bf = parseDate(baselineFinish);
+  const lf = parseDate(currentFinish);
+  let totalDelta = 0;
+  if (bf && lf) {
+    totalDelta = Math.max(0, workingDaysBetween(bf, lf, cc));
+  }
+
+  return {
+    activities: lastResult.activities,
+    projectFinish: currentFinish,
+    deltaDays: totalDelta,
+    criticalIds: lastResult.criticalIds,
+    originalCriticalIds,
+    impactedCount: lastResult.impactedCount,
+    perEventImpacts,
+  };
+}
