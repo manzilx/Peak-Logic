@@ -1,7 +1,18 @@
 "use client";
 
 import { useState, useCallback, useRef, useEffect } from "react";
-import { Tldraw, createShapeId, createBindingId, toRichText, type Editor } from "tldraw";
+import {
+  Tldraw,
+  createShapeId,
+  createBindingId,
+  toRichText,
+  type Editor,
+  type TLShape,
+  type TLShapeId,
+  type TLShapePartial,
+  type TLArrowShape,
+  type TLArrowBinding,
+} from "tldraw";
 import "tldraw/tldraw.css";
 
 import { ActivityShapeUtil } from "../../lib/whiteboard/shapes/activity-shape-util";
@@ -17,7 +28,6 @@ import {
   type ProjectTypeDefinition,
 } from "../../lib/schedule-generator/project-types";
 import {
-  generateScheduleAction,
   runCpmOnWhiteboardAction,
   fetchScheduledActivitiesAction,
 } from "../../app/(workspace)/projects/[projectId]/whiteboard/actions";
@@ -57,6 +67,12 @@ interface ChatMessage {
 
 export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawLicenseKey }: Props) {
   const editorRef = useRef<Editor | null>(null);
+  const generateAbortRef = useRef<AbortController | null>(null);
+
+  // Abort in-flight generation on unmount
+  useEffect(() => {
+    return () => { generateAbortRef.current?.abort(); };
+  }, []);
 
   // Panel state
   const [activePanel, setActivePanel] = useState<Panel>("closed");
@@ -92,7 +108,7 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
   const [scheduleReady, setScheduleReady] = useState(false);
   // Dependency editor state
   const [editingArrow, setEditingArrow] = useState<{
-    id: string;
+    id: TLShapeId;
     depType: string;
     lagDays: number;
     predecessorCode: string;
@@ -108,7 +124,7 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
 
   // Activity editor state
   const [editingActivity, setEditingActivity] = useState<{
-    id: string;
+    id: TLShapeId;
     code: string;
     name: string;
     duration: number;
@@ -184,7 +200,7 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
         props: { w: g.w, h: g.h, code: g.code, name: g.name },
       }));
 
-      const activityCodeToId = new Map<string, string>();
+      const activityCodeToId = new Map<string, TLShapeId>();
       const activityShapes = data.activities.map((act) => {
         const pos = layout.activities.find((p) => p.code === act.code);
         const id = createShapeId();
@@ -215,8 +231,8 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
       });
 
       // Build arrow shapes and bindings for dependencies
-      const arrowShapes: any[] = [];
-      const arrowBindings: any[] = [];
+      const arrowShapes: TLShapePartial<TLArrowShape>[] = [];
+      const arrowBindings: Array<Omit<TLArrowBinding, "typeName" | "meta">> = [];
 
       for (const dep of data.dependencies) {
         const predId = activityCodeToId.get(dep.predecessorCode);
@@ -314,11 +330,11 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
         ...groupShapes,
         ...activityShapes,
         ...arrowShapes,
-      ] as any);
+      ] as TLShapePartial[]);
 
       // Create bindings after shapes exist
       if (arrowBindings.length > 0) {
-        editor.createBindings(arrowBindings as any);
+        editor.createBindings(arrowBindings);
       }
 
       editor.zoomToFit({ animation: { duration: 400 } });
@@ -363,17 +379,18 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
       const editor = editorRef.current;
       if (editor) {
         const allShapes = editor.getCurrentPageShapes();
-        const updates: any[] = [];
+        const updates: TLShapePartial[] = [];
 
         for (const shape of allShapes) {
-          if ((shape.type as string) !== "activity") continue;
-          const p = (shape as any).props;
+          if (shape.type !== "activity") continue;
+          const activityShape = shape as Extract<TLShape, { type: "activity" }>;
+          const p = activityShape.props;
           const match = activities.find((a) => a.code === p.code);
           if (!match) continue;
 
           const hasScheduleDates = !!match.earlyStart;
           updates.push({
-            id: (shape as any).id,
+            id: shape.id,
             type: "activity",
             props: {
               dbId: match.id,
@@ -427,24 +444,41 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
     setWizardStep("generating");
     setError(null);
 
+    // Abort any previous in-flight generation
+    generateAbortRef.current?.abort();
+    const controller = new AbortController();
+    generateAbortRef.current = controller;
+
     try {
-      const result = await generateScheduleAction({
-        projectType: selectedType.id,
-        projectName,
-        scopePackages: selectedType.scopePackages.map((sp) => ({
-          name: sp.name,
-          included: scopeStates[sp.id]?.included ?? sp.defaultIncluded,
-          customerScope: scopeStates[sp.id]?.customerScope ?? false,
-        })),
-        durationMonths,
-        notes,
+      const res = await fetch("/api/generate-schedule", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          projectType: selectedType.id,
+          projectName,
+          scopePackages: selectedType.scopePackages.map((sp) => ({
+            name: sp.name,
+            included: scopeStates[sp.id]?.included ?? sp.defaultIncluded,
+            customerScope: scopeStates[sp.id]?.customerScope ?? false,
+          })),
+          durationMonths,
+          notes,
+        }),
+        signal: controller.signal,
       });
 
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error ?? `Generation failed (${res.status})`);
+      }
+
+      const result = await res.json();
       placeScheduleOnCanvas(result);
       setGeneratedData(result);
       setExportDone(false);
       setActivePanel("closed");
     } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
       setError(
         e instanceof Error ? e.message : "Generation failed"
       );
@@ -457,8 +491,6 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
     durationMonths,
     notes,
     placeScheduleOnCanvas,
-    apiBaseUrl,
-    projectId,
   ]);
 
   // ── Export to Project (bulk-import + CPM) ──
@@ -1437,7 +1469,7 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
                     : `${data.depType}${data.lagDays > 0 ? "+" : ""}${data.lagDays}`;
 
                 editor.updateShape({
-                  id: data.id as any,
+                  id: data.id,
                   type: "arrow",
                   meta: {
                     depType: data.depType,
@@ -1470,7 +1502,7 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
               onClick={() => {
                 const editor = editorRef.current;
                 if (!editor || !editingArrow) return;
-                editor.deleteShape(editingArrow.id as any);
+                editor.deleteShape(editingArrow.id);
                 closePopup();
               }}
               style={{
@@ -1655,7 +1687,7 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
 
                 editor.updateShape({
                   id: data.id,
-                  type: "activity" as any,
+                  type: "activity",
                   props: {
                     name: data.name,
                     duration: data.duration,
@@ -1666,7 +1698,7 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
                     w: data.activityType === "milestone" ? 60 : 220,
                     h: data.activityType === "milestone" ? 60 : 72,
                   },
-                } as any);
+                } as TLShapePartial);
 
                 closePopup();
               }}
@@ -1688,7 +1720,7 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
               onClick={() => {
                 const editor = editorRef.current;
                 if (!editor || !editingActivity) return;
-                editor.deleteShape(editingActivity.id as any);
+                editor.deleteShape(editingActivity.id);
                 closePopup();
               }}
               style={{
@@ -1758,8 +1790,17 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
               // Activity selected
               if ((shape.type as string) === "activity") {
                 setEditingArrow(null);
-                const p = (shape as any).props;
-                const bounds = editor.getShapePageBounds((shape as any).id);
+                const p = shape.props as unknown as {
+                  code: string;
+                  name: string;
+                  duration: number;
+                  activityType: "task" | "milestone";
+                  status: "not_started" | "in_progress" | "complete";
+                  percentComplete: number;
+                  isCritical: boolean;
+                  wbsCode: string;
+                };
+                const bounds = editor.getShapePageBounds(shape.id);
                 if (!bounds) return;
                 const vp = editor.pageToViewport({ x: bounds.maxX, y: bounds.minY });
 
@@ -1787,7 +1828,7 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
                 }
 
                 setEditingActivity({
-                  id: (shape as any).id,
+                  id: shape.id,
                   code: p.code,
                   name: p.name,
                   duration: p.duration,

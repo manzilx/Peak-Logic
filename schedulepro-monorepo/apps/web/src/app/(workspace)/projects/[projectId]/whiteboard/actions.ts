@@ -1,37 +1,5 @@
 "use server";
 
-import { AiScheduleOutputSchema } from "../../../../../lib/whiteboard/ai/schedule-output-schema";
-import { buildSchedulePrompt } from "../../../../../lib/whiteboard/ai/prompt-builder";
-
-export async function generateScheduleAction(input: {
-  projectType: string;
-  projectName: string;
-  scopePackages: Array<{
-    name: string;
-    included: boolean;
-    customerScope: boolean;
-  }>;
-  durationMonths: number;
-  notes: string;
-}) {
-  const { generateObject } = await import("ai");
-  const { createXai } = await import("@ai-sdk/xai");
-
-  const xai = createXai({ apiKey: process.env.XAI_API_KEY ?? "" });
-  const model = process.env.GROK_MODEL ?? "grok-3-fast";
-  const prompt = buildSchedulePrompt(input);
-
-  const result = await generateObject({
-    model: xai(model),
-    schema: AiScheduleOutputSchema,
-    prompt,
-    temperature: 0.3,
-    maxOutputTokens: 16000,
-  });
-
-  return result.object;
-}
-
 const ENGINE_URL = process.env.SCHEDULER_ENGINE_URL ?? "http://localhost:8000";
 
 export async function runCpmOnWhiteboardAction(projectId: string) {
@@ -67,8 +35,8 @@ export async function fetchScheduledActivitiesAction(projectId: string) {
     code: string;
     name: string;
     duration: number;
-    activityType: string;
-    status: string;
+    activityType: "task" | "milestone";
+    status: "not_started" | "in_progress" | "complete";
     percentComplete: number;
     earlyStart: string | null;
     earlyFinish: string | null;
