@@ -1,4 +1,4 @@
-import { getApiBaseUrl } from "../../../../../lib/api/client";
+import { getBrowserApiBaseUrl } from "../../../../../lib/api/client";
 import { WhiteboardCanvasLoader } from "../../../../../components/whiteboard/whiteboard-canvas-loader";
 
 interface Props {
@@ -7,7 +7,7 @@ interface Props {
 
 export default async function WhiteboardPage({ params }: Props) {
   const { projectId } = await params;
-  const apiBaseUrl = getApiBaseUrl();
+  const apiBaseUrl = getBrowserApiBaseUrl();
   const engineBaseUrl =
     process.env.NEXT_PUBLIC_ENGINE_URL ?? "http://localhost:8000";
   const tldrawLicenseKey =
