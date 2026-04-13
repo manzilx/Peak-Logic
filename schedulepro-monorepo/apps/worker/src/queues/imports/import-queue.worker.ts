@@ -373,7 +373,7 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
 
     // ── Create activities ──
     const xerTaskIdToDbId: Record<string, string> = {};
-    const hoursPerDay = 8; // Standard P6 calendar
+    const hoursPerDay = 8.5; // Standard 6-day calendar
 
     for (const task of taskTable.rows) {
       const targetDurationHrs = parseFloat(task.target_drtn_hr_cnt) || 0;

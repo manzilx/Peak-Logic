@@ -187,7 +187,7 @@ async function main() {
       projectId: project.id,
       name: "Standard 6-Day (Indian Construction)",
       workDays: 63,  // Mon-Sat
-      hoursPerDay: 8.0,
+      hoursPerDay: 8.5,
       isDefault: true,
     }
   });

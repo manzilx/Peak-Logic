@@ -66,8 +66,8 @@ class Calendar(Base):
     id = Column(String, primary_key=True)
     projectId = Column("projectId", String, ForeignKey("Project.id"), nullable=False)
     name = Column(String, nullable=False)
-    workDays = Column("workDays", Integer, default=31)
-    hoursPerDay = Column("hoursPerDay", Float, default=8.0)
+    workDays = Column("workDays", Integer, default=63)
+    hoursPerDay = Column("hoursPerDay", Float, default=8.5)
     isDefault = Column("isDefault", Boolean, default=False)
 
     project = relationship("Project", back_populates="calendars", foreign_keys=[projectId])
@@ -76,7 +76,7 @@ class Calendar(Base):
 
     @property
     def work_days(self) -> int:
-        return self.workDays or 31
+        return self.workDays or 63
 
     @property
     def project_id(self) -> str:

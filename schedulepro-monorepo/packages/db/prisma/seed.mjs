@@ -60,9 +60,9 @@ async function main() {
     create: {
       id: "demo-calendar",
       projectId: project.id,
-      name: "Standard 5-Day",
-      workDays: 31, // Mon-Fri bitmask (1+2+4+8+16)
-      hoursPerDay: 8.0,
+      name: "Standard 6-Day",
+      workDays: 63, // Mon-Sat bitmask (1+2+4+8+16+32)
+      hoursPerDay: 8.5,
       isDefault: true
     }
   });

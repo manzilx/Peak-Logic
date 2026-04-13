@@ -81,8 +81,8 @@ model Calendar {
   id          String              @id @default(cuid())
   projectId   String
   name        String
-  workDays    Int                 @default(31) // Bitmask: Mon=1, Tue=2, Wed=4, Thu=8, Fri=16, Sat=32, Sun=64
-  hoursPerDay Float               @default(8.0)
+  workDays    Int                 @default(63) // Bitmask: Mon=1, Tue=2, Wed=4, Thu=8, Fri=16, Sat=32, Sun=64. 63=Mon-Sat
+  hoursPerDay Float               @default(8.5)
   isDefault   Boolean             @default(false)
   createdAt   DateTime            @default(now())
   updatedAt   DateTime            @updatedAt

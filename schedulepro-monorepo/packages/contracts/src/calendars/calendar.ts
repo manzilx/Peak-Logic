@@ -16,8 +16,8 @@ export type Calendar = z.infer<typeof CalendarSchema>;
 export const CreateCalendarSchema = z.object({
   projectId: z.string().min(1),
   name: z.string().min(1),
-  workDays: z.number().int().default(31),
-  hoursPerDay: z.number().default(8.0),
+  workDays: z.number().int().default(63),
+  hoursPerDay: z.number().default(8.5),
   isDefault: z.boolean().default(false)
 });
 

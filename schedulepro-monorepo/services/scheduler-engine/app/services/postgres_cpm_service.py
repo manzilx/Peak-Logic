@@ -100,7 +100,7 @@ def _working_days_between(
 class CalCache:
     def __init__(self, session: Session):
         self._cache: Dict[str, Tuple[Set[int], Set[date], Set[date]]] = {}
-        self._default = (_get_work_day_set(31), set(), set())
+        self._default = (_get_work_day_set(63), set(), set())  # Mon-Sat
         for cal in session.query(Calendar).all():
             wd = _get_work_day_set(cal.work_days)
             hols: Set[date] = set()

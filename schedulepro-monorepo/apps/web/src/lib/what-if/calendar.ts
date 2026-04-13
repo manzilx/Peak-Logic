@@ -10,7 +10,7 @@
  *
  * workDays bitmask convention (matches schema.prisma):
  *   Mon=1, Tue=2, Wed=4, Thu=8, Fri=16, Sat=32, Sun=64
- *   Default 31 = Mon–Fri.
+ *   Default 63 = Mon–Sat.
  */
 
 export interface WorkCalendarException {
@@ -23,7 +23,7 @@ export interface WorkCalendarException {
 export interface WorkCalendar {
   /** Display name */
   name: string;
-  /** Bitmask: Mon=1…Sun=64. 31 = Mon–Fri */
+  /** Bitmask: Mon=1…Sun=64. 63 = Mon–Sat */
   workDays: number;
   /** Work hours per working day (used for hours ↔ days conversions) */
   hoursPerDay: number;
@@ -33,11 +33,11 @@ export interface WorkCalendar {
 
 const MS_PER_DAY = 86400000;
 
-/** Default Mon–Fri, 8h/day, no holidays — same default as Prisma schema. */
+/** Default Mon–Sat, 8.5h/day, no holidays — same default as Prisma schema. */
 export const DEFAULT_CALENDAR: WorkCalendar = {
   name: "Standard",
-  workDays: 31, // Mon–Fri
-  hoursPerDay: 8.0,
+  workDays: 63, // Mon–Sat (1+2+4+8+16+32)
+  hoursPerDay: 8.5,
   exceptions: [],
 };
 

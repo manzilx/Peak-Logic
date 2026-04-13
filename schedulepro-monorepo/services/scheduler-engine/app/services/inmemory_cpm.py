@@ -128,9 +128,9 @@ class InMemoryCalCache:
 
     def __init__(self, calendars: List[dict]):
         self._cache: Dict[str, Tuple[Set[int], Set[date], Set[date]]] = {}
-        self._default = (_get_work_day_set(31), set(), set())  # Mon-Fri
+        self._default = (_get_work_day_set(63), set(), set())  # Mon-Sat
         for cal in calendars:
-            wd = _get_work_day_set(cal.get("workDays", 31))
+            wd = _get_work_day_set(cal.get("workDays", 63))
             hols: Set[date] = set()
             extra: Set[date] = set()
             for exc in cal.get("exceptions", []):

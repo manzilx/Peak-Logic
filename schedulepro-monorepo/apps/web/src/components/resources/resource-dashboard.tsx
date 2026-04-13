@@ -93,13 +93,13 @@ export function ResourceDashboard({ resources: raw }: { resources: unknown[] }) 
 
   // Manhours = sum(units * duration * 8hrs) for each assignment on labor resources
   const laborManhours = labor.reduce((total, r) =>
-    total + r.assignments.reduce((s, a) => s + (a.units * a.duration * 8), 0), 0);
+    total + r.assignments.reduce((s, a) => s + (a.units * a.duration * 8.5), 0), 0);
 
   // Engineering manhours: filter labor resources whose name contains "Engineer" or "Design"
   const enggResources = labor.filter(r =>
     /engineer|design|document/i.test(r.name));
   const enggManhours = enggResources.reduce((total, r) =>
-    total + r.assignments.reduce((s, a) => s + (a.units * a.duration * 8), 0), 0);
+    total + r.assignments.reduce((s, a) => s + (a.units * a.duration * 8.5), 0), 0);
 
   // Total labor cost
   const laborTotalCost = labor.reduce((total, r) =>
@@ -263,7 +263,7 @@ export function ResourceDashboard({ resources: raw }: { resources: unknown[] }) 
           const isExpanded = expandedIds.has(r.id);
           const totalCost = r.assignments.reduce((s, a) => s + a.cost, 0);
           const totalManhours = r.resourceType === "labor"
-            ? r.assignments.reduce((s, a) => s + (a.units * a.duration * 8), 0)
+            ? r.assignments.reduce((s, a) => s + (a.units * a.duration * 8.5), 0)
             : 0;
 
           return (
@@ -318,7 +318,7 @@ export function ResourceDashboard({ resources: raw }: { resources: unknown[] }) 
                     </thead>
                     <tbody>
                       {r.assignments.map((a) => {
-                        const manhrs = r.resourceType === "labor" ? a.units * a.duration * 8 : 0;
+                        const manhrs = r.resourceType === "labor" ? a.units * a.duration * 8.5 : 0;
                         return (
                           <tr key={a.id}>
                             <td><code>{a.activityCode}</code></td>
