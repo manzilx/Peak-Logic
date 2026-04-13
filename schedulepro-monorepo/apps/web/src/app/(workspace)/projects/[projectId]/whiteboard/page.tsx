@@ -1,13 +1,5 @@
-import dynamic from "next/dynamic";
 import { getApiBaseUrl } from "../../../../../lib/api/client";
-
-const WhiteboardCanvas = dynamic(
-  () =>
-    import("../../../../../components/whiteboard/whiteboard-canvas").then(
-      (mod) => mod.WhiteboardCanvas
-    ),
-  { ssr: false }
-);
+import { WhiteboardCanvasLoader } from "../../../../../components/whiteboard/whiteboard-canvas-loader";
 
 interface Props {
   params: Promise<{ projectId: string }>;
@@ -30,7 +22,7 @@ export default async function WhiteboardPage({ params }: Props) {
         </span>
       </div>
 
-      <WhiteboardCanvas
+      <WhiteboardCanvasLoader
         projectId={projectId}
         apiBaseUrl={apiBaseUrl}
         engineBaseUrl={engineBaseUrl}
