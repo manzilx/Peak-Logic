@@ -1,4 +1,4 @@
-import { getApiClient, getApiBaseUrl } from "../../../../../lib/api/client";
+import { getApiClient, getBrowserApiBaseUrl } from "../../../../../lib/api/client";
 import { ComputeJobsPanel } from "../../../../../components/compute/compute-jobs-panel";
 
 interface ComputePageProps {
@@ -38,7 +38,7 @@ export default async function ComputePage({ params }: ComputePageProps) {
       ) : (
         <ComputeJobsPanel
           projectId={projectId}
-          apiBaseUrl={getApiBaseUrl()}
+          apiBaseUrl={getBrowserApiBaseUrl()}
           initialJobs={jobs}
         />
       )}

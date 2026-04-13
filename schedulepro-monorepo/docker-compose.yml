@@ -97,6 +97,12 @@ services:
     environment:
       NODE_ENV: production
       INTERNAL_API_URL: http://api:4000
+      # Server actions (runTiaAction, etc.) run inside this container and must
+      # reach the engine via Docker DNS, not the host-exposed localhost:8000.
+      SCHEDULER_ENGINE_URL: http://scheduler-engine:8000
+      # Server actions that call xAI directly (aiChatAction) need these.
+      XAI_API_KEY: ${XAI_API_KEY:-}
+      GROK_MODEL: ${GROK_MODEL:-grok-4-1-fast-reasoning}
       TLDRAW_LICENSE_KEY: ${TLDRAW_LICENSE_KEY:-}
     depends_on:
       - api

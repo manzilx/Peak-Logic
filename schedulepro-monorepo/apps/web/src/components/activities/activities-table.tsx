@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useRef, useEffect, useTransition } from "react";
+import React, { useState, useCallback, useRef, useEffect, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
   updateActivityAction,
@@ -38,6 +38,14 @@ interface ActivityRow {
   calendarId?: string | null;
 }
 
+interface WbsNodeInfo {
+  id: string;
+  code: string;
+  name: string;
+  /** Full breadcrumb path, e.g. "Project / Phase 1 / Civil Works" */
+  path: string;
+}
+
 interface ActivitiesTableProps {
   projectId: string;
   activities: ActivityRow[];
@@ -46,6 +54,8 @@ interface ActivitiesTableProps {
   currentStatus?: string;
   currentCritical?: string;
   currentSearch?: string;
+  /** Flattened WBS lookup — when provided, activities are grouped under WBS headers. */
+  wbsNodes?: WbsNodeInfo[];
 }
 
 // ── Status helpers ───────────────────────────────
@@ -93,9 +103,10 @@ export function ActivitiesTable({
   currentStatus,
   currentCritical,
   currentSearch,
+  wbsNodes,
 }: ActivitiesTableProps) {
   const router = useRouter();
-  const [isPending, startTransition] = useTransition();
+  const [, startTransition] = useTransition();
   const [activities, setActivities] = useState(initialActivities);
   const [total, setTotal] = useState(initialTotal);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -105,8 +116,40 @@ export function ActivitiesTable({
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
   const [rescheduling, setRescheduling] = useState(false);
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [editedFields, setEditedFields] = useState<Record<string, Partial<ActivityRow>>>({});
+
+  // WBS grouping — collapsed state keyed by wbsId (or "__none__" for unassigned)
+  const [collapsedWbs, setCollapsedWbs] = useState<Set<string>>(new Set());
+  const toggleWbs = useCallback((wbsId: string) => {
+    setCollapsedWbs((prev) => {
+      const next = new Set(prev);
+      if (next.has(wbsId)) next.delete(wbsId);
+      else next.add(wbsId);
+      return next;
+    });
+  }, []);
+
+  // Build WBS lookup + ordered groups from activities
+  const wbsMap = new Map<string, WbsNodeInfo>();
+  if (wbsNodes) {
+    for (const n of wbsNodes) wbsMap.set(n.id, n);
+  }
+
+  /** Group activities by wbsId, preserving order of first appearance. */
+  const wbsGroups = (() => {
+    if (!wbsNodes || wbsNodes.length === 0) return null; // no WBS → flat table
+    const groups = new Map<string, ActivityRow[]>();
+    const order: string[] = [];
+    for (const a of activities) {
+      const key = a.wbsId ?? "__none__";
+      if (!groups.has(key)) {
+        groups.set(key, []);
+        order.push(key);
+      }
+      groups.get(key)!.push(a);
+    }
+    return { groups, order };
+  })();
 
   // Baseline comparison
   const baselineCtx = useBaselinesOptional();
@@ -193,7 +236,6 @@ export function ActivitiesTable({
       ...prev,
       [id]: { ...prev[id], [field]: value },
     }));
-    setHasUnsavedChanges(true);
 
     // Update local display
     setActivities((prev) =>
@@ -229,7 +271,6 @@ export function ActivitiesTable({
         delete next[id];
         return next;
       });
-      setHasUnsavedChanges(Object.keys(editedFields).length > 1);
       setSaveMsg("Saved");
       setTimeout(() => setSaveMsg(null), 2000);
     } catch (e) {
@@ -261,6 +302,127 @@ export function ActivitiesTable({
       setSaveMsg(`CPM Error: ${e instanceof Error ? e.message : "Failed"}`);
       setRescheduling(false);
     }
+  }
+
+  // ── Render helpers ──
+
+  function renderActivityRow(a: ActivityRow) {
+    const risk = floatRisk(a.totalFloat);
+    const isSelected = a.id === selectedId;
+    const sc = STATUS_COLORS[a.status ?? "not_started"] ?? STATUS_COLORS.not_started;
+    const dateStyle: React.CSSProperties = { fontSize: "0.75rem", whiteSpace: "nowrap", color: "#334155" };
+
+    return (
+      <tr
+        key={a.id}
+        onClick={() => setSelectedId(isSelected ? null : a.id)}
+        style={{
+          cursor: "pointer",
+          background: isSelected ? "#eff6ff" : undefined,
+          borderLeft: a.isCritical ? "3px solid #dc2626" : "3px solid transparent",
+        }}
+      >
+        <td>
+          <code>{a.code ?? "-"}</code>
+        </td>
+        <td
+          style={{
+            maxWidth: 200,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+          }}
+        >
+          {a.name}
+        </td>
+        <td>{a.duration ?? "-"}</td>
+        <td>
+          <span
+            style={{
+              display: "inline-flex",
+              borderRadius: "999px",
+              padding: "0.15rem 0.45rem",
+              fontSize: "0.7rem",
+              fontWeight: 600,
+              border: `1px solid ${sc.border}`,
+              background: sc.bg,
+              color: sc.color,
+              whiteSpace: "nowrap",
+            }}
+          >
+            {statusLabel(a.status ?? "not_started")}
+          </span>
+        </td>
+        <td style={{ fontWeight: 600, fontSize: "0.75rem" }}>
+          {a.percentComplete != null ? `${Math.round(a.percentComplete)}%` : "-"}
+        </td>
+        <td style={dateStyle}>{fmtDate(a.earlyStart)}</td>
+        <td style={dateStyle}>{fmtDate(a.earlyFinish)}</td>
+        <td style={dateStyle}>{fmtDate(a.lateStart)}</td>
+        <td style={dateStyle}>{fmtDate(a.lateFinish)}</td>
+        <td
+          style={{
+            fontWeight: 700,
+            color: risk.color,
+            fontSize: "0.8rem",
+          }}
+        >
+          {a.totalFloat ?? "-"}
+        </td>
+        <td style={dateStyle}>{fmtDate(a.plannedStart)}</td>
+        <td style={dateStyle}>{fmtDate(a.plannedFinish)}</td>
+        <td style={{ ...dateStyle, color: a.actualStart ? "#0f172a" : "#94a3b8" }}>
+          {fmtDate(a.actualStart) || "-"}
+        </td>
+        <td style={{ ...dateStyle, color: a.actualFinish ? "#16a34a" : "#94a3b8" }}>
+          {fmtDate(a.actualFinish) || "-"}
+        </td>
+        <td>
+          {risk.label && (
+            <span
+              style={{
+                fontSize: "0.7rem",
+                fontWeight: 700,
+                padding: "0.15rem 0.4rem",
+                borderRadius: "4px",
+                background:
+                  risk.label === "Critical"
+                    ? "#fef2f2"
+                    : risk.label === "Near-Critical"
+                      ? "#fff7ed"
+                      : "#fffbeb",
+                color: risk.color,
+              }}
+            >
+              {risk.label}
+            </span>
+          )}
+        </td>
+        {showVariance && (() => {
+          const v = comparisonData?.get(a.id);
+          const startSlip = v?.startSlip;
+          const finishSlip = v?.finishSlip;
+          return (
+            <>
+              <td style={{
+                fontSize: "0.75rem",
+                fontWeight: 700,
+                color: startSlip == null ? "#94a3b8" : startSlip > 0 ? "#dc2626" : startSlip < 0 ? "#16a34a" : "#64748b",
+              }}>
+                {startSlip == null ? "-" : startSlip > 0 ? `+${startSlip}d` : `${startSlip}d`}
+              </td>
+              <td style={{
+                fontSize: "0.75rem",
+                fontWeight: 700,
+                color: finishSlip == null ? "#94a3b8" : finishSlip > 0 ? "#dc2626" : finishSlip < 0 ? "#16a34a" : "#64748b",
+              }}>
+                {finishSlip == null ? "-" : finishSlip > 0 ? `+${finishSlip}d` : `${finishSlip}d`}
+              </td>
+            </>
+          );
+        })()}
+      </tr>
+    );
   }
 
   // ── Render ──
@@ -414,125 +576,112 @@ export function ActivitiesTable({
                     </span>
                   </td>
                 </tr>
-              ) : (
-                activities.map((a) => {
-                  const risk = floatRisk(a.totalFloat);
-                  const isSelected = a.id === selectedId;
-                  const sc = STATUS_COLORS[a.status ?? "not_started"] ?? STATUS_COLORS.not_started;
-                  const dateStyle: React.CSSProperties = { fontSize: "0.75rem", whiteSpace: "nowrap", color: "#334155" };
+              ) : wbsGroups ? (
+                /* ── WBS-grouped rendering ── */
+                wbsGroups.order.map((wbsKey) => {
+                  const groupActivities = wbsGroups.groups.get(wbsKey) ?? [];
+                  const wbsInfo = wbsKey !== "__none__" ? wbsMap.get(wbsKey) : null;
+                  const isCollapsed = collapsedWbs.has(wbsKey);
+                  const colCount = showVariance ? 17 : 15;
+                  const criticalCount = groupActivities.filter((a) => a.isCritical).length;
 
                   return (
-                    <tr
-                      key={a.id}
-                      onClick={() => setSelectedId(isSelected ? null : a.id)}
-                      style={{
-                        cursor: "pointer",
-                        background: isSelected ? "#eff6ff" : undefined,
-                        borderLeft: a.isCritical ? "3px solid #dc2626" : "3px solid transparent",
-                      }}
-                    >
-                      <td>
-                        <code>{a.code ?? "-"}</code>
-                      </td>
-                      <td
+                    <React.Fragment key={`wbs-${wbsKey}`}>
+                      {/* WBS Group Header Row */}
+                      <tr
+                        onClick={() => toggleWbs(wbsKey)}
                         style={{
-                          maxWidth: 200,
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
+                          cursor: "pointer",
+                          background: "#f1f5f9",
+                          borderBottom: "2px solid #e2e8f0",
                         }}
                       >
-                        {a.name}
-                      </td>
-                      <td>{a.duration ?? "-"}</td>
-                      <td>
-                        <span
+                        <td
+                          colSpan={colCount}
                           style={{
-                            display: "inline-flex",
-                            borderRadius: "999px",
-                            padding: "0.15rem 0.45rem",
-                            fontSize: "0.7rem",
-                            fontWeight: 600,
-                            border: `1px solid ${sc.border}`,
-                            background: sc.bg,
-                            color: sc.color,
-                            whiteSpace: "nowrap",
+                            padding: "0.5rem 0.75rem",
+                            fontWeight: 700,
+                            fontSize: "0.82rem",
                           }}
                         >
-                          {statusLabel(a.status ?? "not_started")}
-                        </span>
-                      </td>
-                      <td style={{ fontWeight: 600, fontSize: "0.75rem" }}>
-                        {a.percentComplete != null ? `${Math.round(a.percentComplete)}%` : "-"}
-                      </td>
-                      <td style={dateStyle}>{fmtDate(a.earlyStart)}</td>
-                      <td style={dateStyle}>{fmtDate(a.earlyFinish)}</td>
-                      <td style={dateStyle}>{fmtDate(a.lateStart)}</td>
-                      <td style={dateStyle}>{fmtDate(a.lateFinish)}</td>
-                      <td
-                        style={{
-                          fontWeight: 700,
-                          color: risk.color,
-                          fontSize: "0.8rem",
-                        }}
-                      >
-                        {a.totalFloat ?? "-"}
-                      </td>
-                      <td style={dateStyle}>{fmtDate(a.plannedStart)}</td>
-                      <td style={dateStyle}>{fmtDate(a.plannedFinish)}</td>
-                      <td style={{ ...dateStyle, color: a.actualStart ? "#0f172a" : "#94a3b8" }}>
-                        {fmtDate(a.actualStart) || "-"}
-                      </td>
-                      <td style={{ ...dateStyle, color: a.actualFinish ? "#16a34a" : "#94a3b8" }}>
-                        {fmtDate(a.actualFinish) || "-"}
-                      </td>
-                      <td>
-                        {risk.label && (
-                          <span
-                            style={{
-                              fontSize: "0.7rem",
-                              fontWeight: 700,
-                              padding: "0.15rem 0.4rem",
-                              borderRadius: "4px",
-                              background:
-                                risk.label === "Critical"
-                                  ? "#fef2f2"
-                                  : risk.label === "Near-Critical"
-                                    ? "#fff7ed"
-                                    : "#fffbeb",
-                              color: risk.color,
-                            }}
-                          >
-                            {risk.label}
-                          </span>
-                        )}
-                      </td>
-                      {showVariance && (() => {
-                        const v = comparisonData?.get(a.id);
-                        const startSlip = v?.startSlip;
-                        const finishSlip = v?.finishSlip;
-                        return (
-                          <>
-                            <td style={{
-                              fontSize: "0.75rem",
-                              fontWeight: 700,
-                              color: startSlip == null ? "#94a3b8" : startSlip > 0 ? "#dc2626" : startSlip < 0 ? "#16a34a" : "#64748b",
-                            }}>
-                              {startSlip == null ? "-" : startSlip > 0 ? `+${startSlip}d` : `${startSlip}d`}
-                            </td>
-                            <td style={{
-                              fontSize: "0.75rem",
-                              fontWeight: 700,
-                              color: finishSlip == null ? "#94a3b8" : finishSlip > 0 ? "#dc2626" : finishSlip < 0 ? "#16a34a" : "#64748b",
-                            }}>
-                              {finishSlip == null ? "-" : finishSlip > 0 ? `+${finishSlip}d` : `${finishSlip}d`}
-                            </td>
-                          </>
-                        );
-                      })()}
-                    </tr>
+                          <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                width: 18,
+                                height: 18,
+                                fontSize: "0.7rem",
+                                color: "#64748b",
+                                transition: "transform 0.15s",
+                                transform: isCollapsed ? "rotate(-90deg)" : "rotate(0deg)",
+                              }}
+                            >
+                              &#9660;
+                            </span>
+                            {wbsInfo ? (
+                              <>
+                                <code
+                                  style={{
+                                    background: "#e2e8f0",
+                                    padding: "0.1rem 0.4rem",
+                                    borderRadius: "4px",
+                                    fontSize: "0.75rem",
+                                    color: "#334155",
+                                  }}
+                                >
+                                  {wbsInfo.code}
+                                </code>
+                                <span style={{ color: "#0f172a" }}>{wbsInfo.name}</span>
+                                {wbsInfo.path && wbsInfo.path !== wbsInfo.name && (
+                                  <span style={{ color: "#94a3b8", fontSize: "0.72rem", fontWeight: 400 }}>
+                                    {wbsInfo.path}
+                                  </span>
+                                )}
+                              </>
+                            ) : (
+                              <span style={{ color: "#94a3b8", fontStyle: "italic" }}>Unassigned (no WBS)</span>
+                            )}
+                            <span
+                              style={{
+                                marginLeft: "auto",
+                                display: "flex",
+                                gap: "0.5rem",
+                                alignItems: "center",
+                                fontSize: "0.72rem",
+                                fontWeight: 500,
+                              }}
+                            >
+                              {criticalCount > 0 && (
+                                <span
+                                  style={{
+                                    background: "#fef2f2",
+                                    color: "#dc2626",
+                                    padding: "0.1rem 0.4rem",
+                                    borderRadius: "4px",
+                                    fontWeight: 700,
+                                  }}
+                                >
+                                  {criticalCount} critical
+                                </span>
+                              )}
+                              <span style={{ color: "#64748b" }}>
+                                {groupActivities.length} {groupActivities.length === 1 ? "activity" : "activities"}
+                              </span>
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+                      {/* Activity rows within this WBS group */}
+                      {!isCollapsed &&
+                        groupActivities.map((a) => renderActivityRow(a))}
+                    </React.Fragment>
                   );
                 })
+              ) : (
+                /* ── Flat rendering (no WBS data) ── */
+                activities.map((a) => renderActivityRow(a))
               )}
             </tbody>
           </table>

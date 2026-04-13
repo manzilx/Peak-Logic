@@ -1,4 +1,4 @@
-import { getApiClient, getApiBaseUrl } from "../../../../../lib/api/client";
+import { getApiClient, getBrowserApiBaseUrl } from "../../../../../lib/api/client";
 import { ExportJobsPanel } from "../../../../../components/exports/export-jobs-panel";
 
 interface ExportsPageProps {
@@ -41,7 +41,7 @@ export default async function ExportsPage({ params }: ExportsPageProps) {
       ) : (
         <ExportJobsPanel
           projectId={projectId}
-          apiBaseUrl={getApiBaseUrl()}
+          apiBaseUrl={getBrowserApiBaseUrl()}
           initialJobs={jobs}
         />
       )}

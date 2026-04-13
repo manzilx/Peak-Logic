@@ -1,5 +1,8 @@
 from dotenv import load_dotenv
-load_dotenv()  # Load .env before anything else
+# override=True so an empty XAI_API_KEY="" inherited from the parent shell
+# can't shadow the real key in .env — several AI endpoints silently 401 when
+# that happens, and the frontend falls back to keyword matching with no UI hint.
+load_dotenv(override=True)
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware

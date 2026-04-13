@@ -34,7 +34,6 @@ const ROW_HEIGHT = 100;
 const GROUP_PADDING = 40;
 const GROUP_HEADER = 32;
 const ACTIVITY_W = 220;
-const ACTIVITY_H = 72;
 
 export interface LayoutResult {
   activities: PositionedShape[];

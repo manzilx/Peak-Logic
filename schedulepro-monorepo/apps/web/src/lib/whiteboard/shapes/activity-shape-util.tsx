@@ -4,6 +4,9 @@ import {
   Rectangle2d,
   T,
 } from "tldraw";
+import type { TLShape } from "@tldraw/tlschema";
+
+import "./shape-types"; // augments TLGlobalShapePropsMap
 
 // ── Shape props interface ──────────────────────
 
@@ -26,9 +29,11 @@ export interface ActivityShapeProps {
   wbsCode: string;
 }
 
+export type ActivityShape = Extract<TLShape, { type: "activity" }>;
+
 // ── ShapeUtil ──────────────────────────────────
 
-export class ActivityShapeUtil extends ShapeUtil<any> {
+export class ActivityShapeUtil extends ShapeUtil<ActivityShape> {
   static override type = "activity" as const;
 
   static override props = {
@@ -50,7 +55,7 @@ export class ActivityShapeUtil extends ShapeUtil<any> {
     wbsCode: T.string,
   };
 
-  getGeometry(shape: any) {
+  getGeometry(shape: ActivityShape) {
     return new Rectangle2d({
       width: shape.props.w,
       height: shape.props.h,
@@ -91,7 +96,7 @@ export class ActivityShapeUtil extends ShapeUtil<any> {
     return true;
   }
 
-  component(shape: any) {
+  component(shape: ActivityShape) {
     const { props } = shape;
     const isMilestone = props.activityType === "milestone";
 
@@ -319,7 +324,7 @@ export class ActivityShapeUtil extends ShapeUtil<any> {
     );
   }
 
-  indicator(shape: any) {
+  indicator(shape: ActivityShape) {
     const isMilestone = shape.props.activityType === "milestone";
     if (isMilestone) {
       return (

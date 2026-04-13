@@ -29,7 +29,7 @@ export default async function WbsPage({ params }: WbsPageProps) {
   const api = getApiClient();
 
   let tree: TreeNode[] = [];
-  let activitiesByWbs: Record<string, WbsActivity[]> = {};
+  const activitiesByWbs: Record<string, WbsActivity[]> = {};
   let allProjects: Array<{ id: string; name: string }> = [];
   let error: string | null = null;
 

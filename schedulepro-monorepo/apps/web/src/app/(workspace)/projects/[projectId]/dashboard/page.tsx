@@ -53,7 +53,7 @@ export default async function ProjectDashboardPage({
     startDate?: string | null;
     finishDate?: string | null;
   }> = [];
-  let projectStatsMap: Record<string, ProjectStats> = {};
+  const projectStatsMap: Record<string, ProjectStats> = {};
   let currentProject: ProjectStats | null = null;
   let baselines: Array<{
     id: string;
@@ -79,10 +79,13 @@ export default async function ProjectDashboardPage({
         try {
           const jobs = await api.listComputeJobs(p.id);
           const cpmJob = jobs.find(
-            (j: any) => j.type === "cpm" && j.status === "completed"
+            (j) => j.type === "cpm" && j.status === "completed"
           );
-          projectFinish = (cpmJob?.result as any)?.projectFinish ?? null;
-        } catch {}
+          const result = cpmJob?.result as { projectFinish?: string } | null | undefined;
+          projectFinish = result?.projectFinish ?? null;
+        } catch {
+          // swallow — projectFinish stays null
+        }
 
         return {
           id: p.id,

@@ -23,7 +23,6 @@ const TYPE_COLORS: Record<string, string> = {
 export function ScheduleVersionSelector({ projectId }: { projectId: string }) {
   const {
     baselines,
-    activeBaseline,
     comparisonBaselineId,
     setComparisonBaselineId,
     refresh,

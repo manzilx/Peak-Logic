@@ -35,11 +35,19 @@ RUN pnpm --filter @schedulepro/web run build
 # ── Runtime ────────────────────────────────────
 FROM base AS runtime
 ENV NODE_ENV=production
+# Next.js standalone server.js reads HOSTNAME to decide what interface to
+# bind. Default is the container hostname, which resolves only to the
+# container's external IP — so an in-container healthcheck to
+# 127.0.0.1:3000 is refused. Force bind-all so localhost healthchecks work.
+ENV HOSTNAME=0.0.0.0
+ENV PORT=3000
 COPY --from=build /app/apps/web/.next/standalone ./
 COPY --from=build /app/apps/web/.next/static ./apps/web/.next/static
 
 EXPOSE 3000
+# Use 127.0.0.1 (not localhost) — busybox wget resolves "localhost" to ::1
+# first and fails because Next.js standalone binds IPv4-only on 0.0.0.0.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
-  CMD wget -qO- http://localhost:3000/ || exit 1
+  CMD wget -qO- http://127.0.0.1:3000/ || exit 1
 
 CMD ["node", "apps/web/server.js"]

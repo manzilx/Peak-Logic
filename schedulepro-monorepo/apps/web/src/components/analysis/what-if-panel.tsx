@@ -2,7 +2,6 @@
 
 import { useMemo, useState } from "react";
 import { Button } from "@schedulepro/ui";
-import { GanttChart } from "../gantt/gantt-chart";
 import {
   simulateWhatIf,
   type SimActivity,
@@ -44,9 +43,6 @@ interface ScenarioResult {
   deltaDays: number;
   criticalPathChanged: boolean;
   impactedActivities: number;
-  scenarioActivities: SimActivity[];
-  criticalIdsAdded: string[];
-  criticalIdsRemoved: string[];
 }
 
 interface WhatIfPanelProps {
@@ -75,14 +71,11 @@ export function WhatIfPanel({
   const [scenarios, setScenarios] = useState<ScenarioResult[]>([]);
   const [isComputing, setIsComputing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [activeScenarioIdx, setActiveScenarioIdx] = useState<number | null>(
-    null
-  );
 
   const selectedAct = activities.find((a) => a.id === selectedActivity);
   const baseline = projectFinish ?? "N/A";
 
-  // Convert current activities to SimActivity shape for simulator + Gantt
+  // Convert current activities to SimActivity shape for the simulator.
   const baselineSimActivities: SimActivity[] = useMemo(
     () =>
       activities.map((a) => ({
@@ -153,15 +146,15 @@ export function WhatIfPanel({
             };
 
       // Diff critical ids
-      const added: string[] = [];
-      const removed: string[] = [];
+      let addedCount = 0;
+      let removedCount = 0;
       sim.criticalIds.forEach((id) => {
-        if (!sim.originalCriticalIds.has(id)) added.push(id);
+        if (!sim.originalCriticalIds.has(id)) addedCount++;
       });
       sim.originalCriticalIds.forEach((id) => {
-        if (!sim.criticalIds.has(id)) removed.push(id);
+        if (!sim.criticalIds.has(id)) removedCount++;
       });
-      const criticalPathChanged = added.length > 0 || removed.length > 0;
+      const criticalPathChanged = addedCount > 0 || removedCount > 0;
 
       const scenario: ScenarioResult = {
         name: `Scenario ${scenarios.length + 1}: ${selectedAct.code} ${
@@ -180,107 +173,15 @@ export function WhatIfPanel({
         deltaDays: sim.deltaDays,
         criticalPathChanged,
         impactedActivities: sim.impactedCount,
-        scenarioActivities: sim.activities,
-        criticalIdsAdded: added,
-        criticalIdsRemoved: removed,
       };
 
       setScenarios((prev) => [scenario, ...prev]);
-      setActiveScenarioIdx(0); // show the newest scenario in the Gantt
     } catch (e) {
       setError(e instanceof Error ? e.message : "Scenario analysis failed");
     } finally {
       setIsComputing(false);
     }
   }
-
-  // Active scenario for Gantt comparison
-  const activeScenario =
-    activeScenarioIdx != null ? scenarios[activeScenarioIdx] : null;
-
-  // Trim Gantt data for performance — focus on impacted + critical + nearby
-  const ganttData = useMemo(() => {
-    if (!activeScenario) return null;
-
-    const { scenarioActivities, criticalIdsAdded, criticalIdsRemoved } =
-      activeScenario;
-
-    // Build id → original activity lookup
-    const origById = new Map(baselineSimActivities.map((a) => [a.id, a]));
-
-    // Find impacted activities (date changed)
-    const impactedIds = new Set<string>();
-    scenarioActivities.forEach((a) => {
-      const orig = origById.get(a.id);
-      if (!orig) return;
-      if (
-        a.plannedStart !== orig.plannedStart ||
-        a.duration !== orig.duration ||
-        a.isCritical !== orig.isCritical
-      ) {
-        impactedIds.add(a.id);
-      }
-    });
-    // Always include the critical-path diff
-    criticalIdsAdded.forEach((id) => impactedIds.add(id));
-    criticalIdsRemoved.forEach((id) => impactedIds.add(id));
-    // Also include any current-critical or previously-critical activity
-    scenarioActivities.forEach((a) => {
-      if (a.isCritical) impactedIds.add(a.id);
-    });
-    baselineSimActivities.forEach((a) => {
-      if (a.isCritical) impactedIds.add(a.id);
-    });
-
-    // Convert simulator activities → GanttActivity shape
-    const scenarioGantt = scenarioActivities
-      .filter((a) => impactedIds.has(a.id) && a.plannedStart)
-      .map((a) => ({
-        id: a.id,
-        code: a.code,
-        name: a.name,
-        duration: a.duration,
-        plannedStart: a.plannedStart,
-        status: a.status,
-        isCritical: a.isCritical,
-        percentComplete: a.percentComplete ?? 0,
-      }));
-
-    const baselineGantt = baselineSimActivities
-      .filter((a) => impactedIds.has(a.id) && a.plannedStart)
-      .map((a) => ({
-        id: a.id,
-        code: a.code,
-        name: a.name,
-        duration: a.duration,
-        plannedStart: a.plannedStart,
-        status: a.status,
-        isCritical: a.isCritical,
-        percentComplete: a.percentComplete ?? 0,
-      }));
-
-    // Filter dependencies to only include those between visible activities
-    const visibleIds = new Set(scenarioGantt.map((a) => a.id));
-    const visibleDeps = dependencies
-      .filter(
-        (d) => visibleIds.has(d.predecessorId) && visibleIds.has(d.successorId)
-      )
-      .map((d) => ({
-        id: d.id,
-        predecessorId: d.predecessorId,
-        successorId: d.successorId,
-        type: d.type,
-        lagDays: d.lagDays,
-      }));
-
-    return {
-      activities: scenarioGantt,
-      baselineActivities: baselineGantt,
-      dependencies: visibleDeps,
-      visibleCount: scenarioGantt.length,
-      totalCount: scenarioActivities.length,
-    };
-  }, [activeScenario, baselineSimActivities, dependencies]);
 
   return (
     <>
@@ -518,7 +419,6 @@ export function WhatIfPanel({
           <table className="data-table">
             <thead>
               <tr>
-                <th></th>
                 <th>Scenario</th>
                 <th>Change</th>
                 <th>Original Finish</th>
@@ -530,22 +430,7 @@ export function WhatIfPanel({
             </thead>
             <tbody>
               {scenarios.map((s, i) => (
-                <tr
-                  key={i}
-                  style={{
-                    background:
-                      activeScenarioIdx === i ? "#eff6ff" : undefined,
-                    cursor: "pointer",
-                  }}
-                  onClick={() => setActiveScenarioIdx(i)}
-                >
-                  <td>
-                    <input
-                      type="radio"
-                      checked={activeScenarioIdx === i}
-                      onChange={() => setActiveScenarioIdx(i)}
-                    />
-                  </td>
+                <tr key={i}>
                   <td>
                     <strong>{s.name}</strong>
                   </td>
@@ -599,91 +484,6 @@ export function WhatIfPanel({
         </div>
       )}
 
-      {/* Baseline-vs-Scenario Gantt Comparison */}
-      {activeScenario && ganttData && (
-        <div className="card">
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              marginBottom: "1rem",
-              flexWrap: "wrap",
-              gap: 12,
-            }}
-          >
-            <div>
-              <h3 style={{ margin: 0 }}>Baseline vs. Scenario Gantt</h3>
-              <p
-                className="muted"
-                style={{ fontSize: 12, margin: "4px 0 0" }}
-              >
-                Showing {ganttData.visibleCount} impacted &amp; critical
-                activities (of {ganttData.totalCount} total)
-              </p>
-            </div>
-            <div style={{ display: "flex", gap: 16, fontSize: 12 }}>
-              <div>
-                <div className="muted">Original Finish</div>
-                <div style={{ fontWeight: 700 }}>
-                  {activeScenario.originalFinish}
-                </div>
-              </div>
-              <div>
-                <div className="muted">New Finish</div>
-                <div
-                  style={{
-                    fontWeight: 700,
-                    color:
-                      activeScenario.deltaDays > 0 ? "#dc2626" : "#16a34a",
-                  }}
-                >
-                  {activeScenario.newFinish}
-                </div>
-              </div>
-              <div>
-                <div className="muted">Slip</div>
-                <div
-                  style={{
-                    fontWeight: 700,
-                    color:
-                      activeScenario.deltaDays > 0 ? "#dc2626" : "#16a34a",
-                  }}
-                >
-                  {activeScenario.deltaDays > 0
-                    ? `+${activeScenario.deltaDays}d`
-                    : "0d"}
-                </div>
-              </div>
-              <div>
-                <div className="muted">Critical +/−</div>
-                <div style={{ fontWeight: 700 }}>
-                  <span style={{ color: "#dc2626" }}>
-                    +{activeScenario.criticalIdsAdded.length}
-                  </span>{" "}
-                  /{" "}
-                  <span style={{ color: "#16a34a" }}>
-                    −{activeScenario.criticalIdsRemoved.length}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <GanttChart
-            activities={ganttData.activities}
-            dependencies={ganttData.dependencies}
-            baselineActivities={ganttData.baselineActivities}
-            baselineLabel="Baseline (before change)"
-          />
-
-          <p className="muted" style={{ fontSize: 11, marginTop: 10 }}>
-            <strong>Dark charcoal bars</strong> show the baseline (original
-            dates). <strong>Coloured bars</strong> show the scenario. Red bars
-            indicate activities that are critical in the scenario.
-          </p>
-        </div>
-      )}
     </>
   );
 }

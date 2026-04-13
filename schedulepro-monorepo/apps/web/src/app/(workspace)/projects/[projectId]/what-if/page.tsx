@@ -1,4 +1,4 @@
-import { getApiClient, getApiBaseUrl } from "../../../../../lib/api/client";
+import { getApiClient, getBrowserApiBaseUrl } from "../../../../../lib/api/client";
 import { WhatIfPanel } from "../../../../../components/analysis/what-if-panel";
 import { ProjectSwitcher } from "../../../../../components/layout/project-switcher";
 import {
@@ -133,7 +133,7 @@ export default async function WhatIfPage({ params }: Props) {
       ) : (
         <WhatIfPanel
           projectId={projectId}
-          apiBaseUrl={getApiBaseUrl()}
+          apiBaseUrl={getBrowserApiBaseUrl()}
           initialActivities={activities}
           initialDependencies={dependencies}
           projectFinish={projectFinish}

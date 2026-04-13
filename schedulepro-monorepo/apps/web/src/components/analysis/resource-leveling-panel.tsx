@@ -146,7 +146,7 @@ const priorityColors: Record<string, string> = {
 
 // ── Component ────────────────────────────────
 
-export function ResourceLevelingPanel({ projectId, projectName, resources }: ResourceLevelingPanelProps) {
+export function ResourceLevelingPanel({ projectName, resources }: ResourceLevelingPanelProps) {
   const [overallocations] = useState<OverallocationRow[]>(() =>
     analyzeResourceOverallocations(resources)
   );
@@ -158,6 +158,46 @@ export function ResourceLevelingPanel({ projectId, projectName, resources }: Res
   const totalAssignments = resources.reduce((s, r) => s + r.assignmentCount, 0);
   const shiftableCount = resources.reduce((s, r) =>
     s + r.assignments.filter(a => !a.isCritical && (a.totalFloat ?? 0) > 0 && a.status !== "complete").length, 0);
+
+  // ── Computed insights ──────────────────────────
+  const allAssignments = resources.flatMap((r) => r.assignments);
+  const criticalAssignments = allAssignments.filter((a) => a.isCritical);
+  const completedAssignments = allAssignments.filter((a) => a.status === "complete");
+  const inProgressAssignments = allAssignments.filter((a) => a.status === "in_progress");
+
+  // Resource type breakdown
+  const laborResources = resources.filter((r) => r.resourceType === "labor");
+  const equipmentResources = resources.filter((r) => r.resourceType === "equipment");
+  const materialResources = resources.filter((r) => r.resourceType === "material");
+
+  // Utilization: avg assignments per resource (excluding zero-assignment)
+  const activeResources = resources.filter((r) => r.assignmentCount > 0);
+  const avgAssignmentsPerResource = activeResources.length > 0
+    ? (activeResources.reduce((s, r) => s + r.assignmentCount, 0) / activeResources.length).toFixed(1)
+    : "0";
+  const idleResources = resources.filter((r) => r.assignmentCount === 0);
+
+  // Most loaded resource
+  const mostLoaded = resources.length > 0
+    ? resources.reduce((a, b) => (a.assignmentCount > b.assignmentCount ? a : b))
+    : null;
+
+  // Peak overallocation severity
+  const worstOveralloc = overallocations.length > 0 ? overallocations[0] : null;
+
+  // Cost exposure
+  const totalEstCost = allAssignments.reduce((s, a) => s + (a.cost ?? 0), 0);
+
+  // Health score (0-100): penalize for overallocations, idle resources, critical-path exposure
+  const healthScore = Math.max(0, Math.min(100, Math.round(
+    100
+    - (overallocations.length / Math.max(resources.length, 1)) * 40   // overallocation penalty
+    - (idleResources.length / Math.max(resources.length, 1)) * 15     // idle penalty
+    - (criticalAssignments.length / Math.max(allAssignments.length, 1)) * 20 // critical path exposure
+    + (shiftableCount / Math.max(allAssignments.length, 1)) * 10     // flexibility bonus
+  )));
+  const healthColor = healthScore >= 75 ? "#16a34a" : healthScore >= 50 ? "#d97706" : "#dc2626";
+  const healthLabel = healthScore >= 75 ? "Healthy" : healthScore >= 50 ? "Needs Attention" : "At Risk";
 
   async function runAiLeveling() {
     setIsAnalyzing(true);
@@ -227,6 +267,184 @@ export function ResourceLevelingPanel({ projectId, projectName, resources }: Res
           <div style={{ fontSize: "2rem", fontWeight: 700 }}>{shiftableCount}</div>
           <div className="muted">Shiftable (with float)</div>
         </div>
+      </div>
+
+      {/* ── Insights Section ── */}
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem", marginBottom: "1.5rem" }}>
+        {/* Resource Health Score */}
+        <div className="card" style={{ padding: "1.25rem" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "1rem" }}>
+            <div style={{
+              width: 56, height: 56, borderRadius: "50%",
+              display: "flex", alignItems: "center", justifyContent: "center",
+              background: `conic-gradient(${healthColor} ${healthScore * 3.6}deg, #e2e8f0 0deg)`,
+              flexShrink: 0,
+            }}>
+              <div style={{
+                width: 44, height: 44, borderRadius: "50%", background: "#fff",
+                display: "flex", alignItems: "center", justifyContent: "center",
+                fontWeight: 800, fontSize: "1rem", color: healthColor,
+              }}>
+                {healthScore}
+              </div>
+            </div>
+            <div>
+              <div style={{ fontWeight: 700, fontSize: "1rem", color: healthColor }}>{healthLabel}</div>
+              <div style={{ fontSize: "0.78rem", color: "#64748b", lineHeight: 1.4, marginTop: 2 }}>
+                Resource Health Score
+              </div>
+            </div>
+          </div>
+          <div style={{ fontSize: "0.8rem", color: "#475569", lineHeight: 1.6 }}>
+            {overallocations.length === 0 ? (
+              <span>All resources are within capacity. Your schedule has good resource balance.</span>
+            ) : overallocations.length <= 3 ? (
+              <span>
+                <strong>{overallocations.length}</strong> resource{overallocations.length > 1 ? "s" : ""} overallocated.
+                {shiftableCount > 0 && <> <strong>{shiftableCount}</strong> assignments have float and can be shifted to resolve conflicts.</>}
+              </span>
+            ) : (
+              <span>
+                <strong>{overallocations.length}</strong> resources overallocated &mdash; significant leveling needed.
+                {worstOveralloc && <> Worst case: <strong>{worstOveralloc.resource.name}</strong> at +{worstOveralloc.overallocationPct}% over capacity.</>}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Resource Type Breakdown */}
+        <div className="card" style={{ padding: "1.25rem" }}>
+          <div style={{ fontWeight: 700, fontSize: "0.9rem", marginBottom: "0.75rem" }}>Resource Breakdown</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.6rem" }}>
+            {[
+              { label: "Labor", count: laborResources.length, assignments: laborResources.reduce((s, r) => s + r.assignmentCount, 0), color: "#3b82f6", bg: "#eff6ff" },
+              { label: "Equipment", count: equipmentResources.length, assignments: equipmentResources.reduce((s, r) => s + r.assignmentCount, 0), color: "#f59e0b", bg: "#fffbeb" },
+              { label: "Material", count: materialResources.length, assignments: materialResources.reduce((s, r) => s + r.assignmentCount, 0), color: "#8b5cf6", bg: "#f5f3ff" },
+            ].filter((t) => t.count > 0).map((t) => (
+              <div key={t.label} style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
+                <div style={{
+                  width: 8, height: 8, borderRadius: "50%", background: t.color, flexShrink: 0,
+                }} />
+                <span style={{ fontSize: "0.82rem", fontWeight: 600, width: 80 }}>{t.label}</span>
+                <div style={{ flex: 1, height: 8, background: "#f1f5f9", borderRadius: 4, overflow: "hidden" }}>
+                  <div style={{
+                    height: "100%", borderRadius: 4, background: t.color, opacity: 0.7,
+                    width: `${Math.max(4, (t.count / Math.max(resources.length, 1)) * 100)}%`,
+                    transition: "width 0.3s",
+                  }} />
+                </div>
+                <span style={{ fontSize: "0.78rem", color: "#64748b", whiteSpace: "nowrap" }}>
+                  {t.count} res / {t.assignments} assign
+                </span>
+              </div>
+            ))}
+          </div>
+          {idleResources.length > 0 && (
+            <div style={{
+              marginTop: "0.75rem", padding: "0.4rem 0.6rem", borderRadius: 6,
+              background: "#fefce8", border: "1px solid #fde047", fontSize: "0.78rem", color: "#92400e",
+            }}>
+              {idleResources.length} idle resource{idleResources.length > 1 ? "s" : ""} with no assignments
+            </div>
+          )}
+        </div>
+
+        {/* Utilization Insights */}
+        <div className="card" style={{ padding: "1.25rem" }}>
+          <div style={{ fontWeight: 700, fontSize: "0.9rem", marginBottom: "0.75rem" }}>Utilization Insights</div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.6rem" }}>
+            <div style={{ padding: "0.5rem 0.65rem", background: "#f8fafc", borderRadius: 8 }}>
+              <div style={{ fontSize: "1.25rem", fontWeight: 700, color: "#0f172a" }}>{avgAssignmentsPerResource}</div>
+              <div style={{ fontSize: "0.72rem", color: "#64748b" }}>Avg Assign/Resource</div>
+            </div>
+            <div style={{ padding: "0.5rem 0.65rem", background: "#f8fafc", borderRadius: 8 }}>
+              <div style={{ fontSize: "1.25rem", fontWeight: 700, color: "#0f172a" }}>{activeResources.length}/{resources.length}</div>
+              <div style={{ fontSize: "0.72rem", color: "#64748b" }}>Active Resources</div>
+            </div>
+            <div style={{ padding: "0.5rem 0.65rem", background: "#f8fafc", borderRadius: 8 }}>
+              <div style={{ fontSize: "1.25rem", fontWeight: 700, color: criticalAssignments.length > 0 ? "#dc2626" : "#16a34a" }}>{criticalAssignments.length}</div>
+              <div style={{ fontSize: "0.72rem", color: "#64748b" }}>Critical Path Assign.</div>
+            </div>
+            <div style={{ padding: "0.5rem 0.65rem", background: "#f8fafc", borderRadius: 8 }}>
+              <div style={{ fontSize: "1.25rem", fontWeight: 700, color: "#0f172a" }}>
+                {totalEstCost > 0 ? `$${totalEstCost >= 1000 ? `${(totalEstCost / 1000).toFixed(1)}k` : totalEstCost.toFixed(0)}` : "-"}
+              </div>
+              <div style={{ fontSize: "0.72rem", color: "#64748b" }}>Est. Resource Cost</div>
+            </div>
+          </div>
+          {mostLoaded && mostLoaded.assignmentCount > 0 && (
+            <div style={{
+              marginTop: "0.65rem", fontSize: "0.78rem", color: "#475569", lineHeight: 1.5,
+            }}>
+              Most loaded: <strong>{mostLoaded.name}</strong> with {mostLoaded.assignmentCount} assignments
+            </div>
+          )}
+        </div>
+
+        {/* Schedule Status */}
+        <div className="card" style={{ padding: "1.25rem" }}>
+          <div style={{ fontWeight: 700, fontSize: "0.9rem", marginBottom: "0.75rem" }}>Assignment Status</div>
+          {(() => {
+            const total = allAssignments.length || 1;
+            const compPct = Math.round((completedAssignments.length / total) * 100);
+            const ipPct = Math.round((inProgressAssignments.length / total) * 100);
+            const nsPct = 100 - compPct - ipPct;
+            return (
+              <>
+                {/* Stacked bar */}
+                <div style={{ display: "flex", height: 14, borderRadius: 7, overflow: "hidden", marginBottom: "0.75rem" }}>
+                  {compPct > 0 && <div style={{ width: `${compPct}%`, background: "#22c55e" }} />}
+                  {ipPct > 0 && <div style={{ width: `${ipPct}%`, background: "#3b82f6" }} />}
+                  {nsPct > 0 && <div style={{ width: `${nsPct}%`, background: "#e2e8f0" }} />}
+                </div>
+                <div style={{ display: "flex", gap: "1rem", fontSize: "0.78rem" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                    <div style={{ width: 8, height: 8, borderRadius: "50%", background: "#22c55e" }} />
+                    <span>Complete ({completedAssignments.length})</span>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                    <div style={{ width: 8, height: 8, borderRadius: "50%", background: "#3b82f6" }} />
+                    <span>In Progress ({inProgressAssignments.length})</span>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                    <div style={{ width: 8, height: 8, borderRadius: "50%", background: "#e2e8f0" }} />
+                    <span>Not Started ({allAssignments.length - completedAssignments.length - inProgressAssignments.length})</span>
+                  </div>
+                </div>
+              </>
+            );
+          })()}
+          <div style={{ marginTop: "0.75rem", fontSize: "0.78rem", color: "#475569", lineHeight: 1.5 }}>
+            {completedAssignments.length === allAssignments.length ? (
+              <span>All assignments are complete. No leveling action needed.</span>
+            ) : shiftableCount > 0 ? (
+              <span>
+                <strong>{shiftableCount}</strong> of {allAssignments.length} assignments have positive float and are non-critical &mdash;
+                these can be shifted to resolve resource conflicts without extending the project.
+              </span>
+            ) : (
+              <span>
+                Most assignments are on or near the critical path. Leveling may extend the project finish date.
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Explanation Banner */}
+      <div style={{
+        marginBottom: "1.5rem", padding: "1rem 1.25rem", borderRadius: 10,
+        background: "#f8fafc", border: "1px solid #e2e8f0",
+        fontSize: "0.82rem", color: "#475569", lineHeight: 1.65,
+      }}>
+        <strong style={{ color: "#0f172a" }}>What is Resource Leveling?</strong>
+        <p style={{ margin: "0.4rem 0 0" }}>
+          Resource leveling resolves overallocations &mdash; situations where a resource is assigned to more work than
+          it can handle in a given time period. The process delays non-critical activities (those with positive total float)
+          to smooth out demand peaks, keeping the project finish date intact when possible. When all float is consumed,
+          the project end date may need to extend. Use the <strong>Analyze with AI</strong> button below to get specific
+          recommendations on which activities to shift, split, or reassign.
+        </p>
       </div>
 
       {/* Action bar */}

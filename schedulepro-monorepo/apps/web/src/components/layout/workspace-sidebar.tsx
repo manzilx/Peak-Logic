@@ -42,10 +42,7 @@ export function WorkspaceSidebar({
 
       <div className="sidebar-section">Monitor</div>
       <Link href={`${base}/activities`} className={linkClass(`${base}/activities`)}>
-        Activities
-      </Link>
-      <Link href={`${base}/wbs`} className={linkClass(`${base}/wbs`)}>
-        WBS
+        Activities &amp; WBS
       </Link>
       <Link href={`${base}/gantt`} className={linkClass(`${base}/gantt`)}>
         Gantt

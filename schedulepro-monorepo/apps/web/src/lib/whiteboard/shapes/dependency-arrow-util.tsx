@@ -4,10 +4,27 @@ import {
   Rectangle2d,
   T,
 } from "tldraw";
+import type { TLShape } from "@tldraw/tlschema";
+
+import "./shape-types"; // augments TLGlobalShapePropsMap
+
+// ── Shape props interface ──────────────────────
+
+export interface DependencyArrowShapeProps {
+  w: number;
+  h: number;
+  dbId: string | null;
+  depType: "FS" | "SS" | "FF" | "SF";
+  lagDays: number;
+  predecessorCode: string;
+  successorCode: string;
+}
+
+export type DependencyArrowShape = Extract<TLShape, { type: "dependency-arrow" }>;
 
 // ── ShapeUtil ──────────────────────────────────
 
-export class DependencyArrowShapeUtil extends ShapeUtil<any> {
+export class DependencyArrowShapeUtil extends ShapeUtil<DependencyArrowShape> {
   static override type = "dependency-arrow" as const;
 
   static override props = {
@@ -32,7 +49,7 @@ export class DependencyArrowShapeUtil extends ShapeUtil<any> {
     };
   }
 
-  getGeometry(shape: any) {
+  getGeometry(shape: DependencyArrowShape) {
     return new Rectangle2d({
       width: shape.props.w,
       height: shape.props.h,
@@ -56,7 +73,7 @@ export class DependencyArrowShapeUtil extends ShapeUtil<any> {
     return true;
   }
 
-  component(shape: any) {
+  component(shape: DependencyArrowShape) {
     const label =
       shape.props.lagDays === 0
         ? shape.props.depType
@@ -92,7 +109,7 @@ export class DependencyArrowShapeUtil extends ShapeUtil<any> {
     );
   }
 
-  indicator(shape: any) {
+  indicator(shape: DependencyArrowShape) {
     return (
       <rect
         width={shape.props.w}

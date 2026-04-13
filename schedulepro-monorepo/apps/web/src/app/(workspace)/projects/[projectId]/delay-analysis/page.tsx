@@ -1,4 +1,4 @@
-import { getApiClient, getApiBaseUrl } from "../../../../../lib/api/client";
+import { getApiClient, getBrowserApiBaseUrl } from "../../../../../lib/api/client";
 import { DelayAnalysisPanel } from "../../../../../components/analysis/delay-analysis-panel";
 import { ProjectSwitcher } from "../../../../../components/layout/project-switcher";
 import {
@@ -150,7 +150,7 @@ export default async function DelayAnalysisPage({ params }: Props) {
       ) : (
         <DelayAnalysisPanel
           projectId={projectId}
-          apiBaseUrl={getApiBaseUrl()}
+          apiBaseUrl={getBrowserApiBaseUrl()}
           initialActivities={activities}
           initialDependencies={dependencies}
           initialDelayEvents={delayEvents}

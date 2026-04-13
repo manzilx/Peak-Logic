@@ -4,10 +4,24 @@ import {
   Rectangle2d,
   T,
 } from "tldraw";
+import type { TLShape } from "@tldraw/tlschema";
+
+import "./shape-types"; // augments TLGlobalShapePropsMap
+
+// ── Shape props interface ──────────────────────
+
+export interface WbsGroupShapeProps {
+  w: number;
+  h: number;
+  code: string;
+  name: string;
+}
+
+export type WbsGroupShape = Extract<TLShape, { type: "wbs-group" }>;
 
 // ── ShapeUtil ──────────────────────────────────
 
-export class WbsGroupShapeUtil extends ShapeUtil<any> {
+export class WbsGroupShapeUtil extends ShapeUtil<WbsGroupShape> {
   static override type = "wbs-group" as const;
 
   static override props = {
@@ -26,7 +40,7 @@ export class WbsGroupShapeUtil extends ShapeUtil<any> {
     };
   }
 
-  getGeometry(shape: any) {
+  getGeometry(shape: WbsGroupShape) {
     return new Rectangle2d({
       width: shape.props.w,
       height: shape.props.h,
@@ -42,7 +56,7 @@ export class WbsGroupShapeUtil extends ShapeUtil<any> {
     return true;
   }
 
-  component(shape: any) {
+  component(shape: WbsGroupShape) {
     return (
       <HTMLContainer
         style={{
@@ -99,7 +113,7 @@ export class WbsGroupShapeUtil extends ShapeUtil<any> {
     );
   }
 
-  indicator(shape: any) {
+  indicator(shape: WbsGroupShape) {
     return (
       <rect
         width={shape.props.w}

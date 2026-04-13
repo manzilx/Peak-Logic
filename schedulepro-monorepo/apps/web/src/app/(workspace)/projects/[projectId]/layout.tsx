@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { Baseline } from "@schedulepro/contracts";
 import { getApiClient } from "../../../../lib/api/client";
 import { WorkspaceSidebar } from "../../../../components/layout/workspace-sidebar";
 import { BaselineLayoutWrapper } from "../../../../components/baselines/baseline-layout-wrapper";
@@ -17,7 +18,7 @@ export default async function ProjectLayout({
   let projectName = projectId;
   let projectStatus = "";
   let projectStartDate = "";
-  let baselines: import("@schedulepro/contracts").Baseline[] = [];
+  let baselines: Baseline[] = [];
 
   try {
     const api = getApiClient();
