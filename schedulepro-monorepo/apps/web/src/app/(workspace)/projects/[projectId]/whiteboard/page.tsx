@@ -1,5 +1,13 @@
+import dynamic from "next/dynamic";
 import { getApiBaseUrl } from "../../../../../lib/api/client";
-import { WhiteboardCanvas } from "../../../../../components/whiteboard/whiteboard-canvas";
+
+const WhiteboardCanvas = dynamic(
+  () =>
+    import("../../../../../components/whiteboard/whiteboard-canvas").then(
+      (mod) => mod.WhiteboardCanvas
+    ),
+  { ssr: false }
+);
 
 interface Props {
   params: Promise<{ projectId: string }>;
