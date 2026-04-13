@@ -22,6 +22,7 @@ chroma_db/
 # Environment
 .env
 .env.*
+!.env.example
 
 # IDE
 .vscode/
@@ -38,3 +39,12 @@ Thumbs.db
 
 # Claude
 .claude/
+
+# Legacy migration plans
+TS-migration-plan.md
+migration-plan.md
+repo-scaffold-plan.md
+
+# Tauri build artifacts
+**/src-tauri/target/
+**/sidecar.tar.gz
