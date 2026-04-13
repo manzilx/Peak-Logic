@@ -9,6 +9,7 @@ import type {
   Calendar,
   CalendarException,
   CreateCalendar,
+  UpdateCalendar,
   Dependency,
   CreateDependency,
   Resource,
@@ -184,6 +185,10 @@ export class ApiClient {
 
   async createCalendar(input: CreateCalendar): Promise<Calendar> {
     return this.post("/calendars", input);
+  }
+
+  async updateCalendar(id: string, input: UpdateCalendar): Promise<Calendar> {
+    return this.patch(`/calendars/${encodeURIComponent(id)}`, input);
   }
 
   async listCalendarExceptions(calendarId: string): Promise<CalendarException[]> {
