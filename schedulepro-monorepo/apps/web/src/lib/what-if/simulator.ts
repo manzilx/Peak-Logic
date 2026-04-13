@@ -554,88 +554,88 @@ export function simulateWhatIf(
 
   const baselineFinish = baseline.latestFinish;
 
-  // ── Backward pass ──────────────────────────────────────────────
+  // ── Backward pass (shared helper) ─────────────────────────────
   //
-  // Seeds every activity's late finish with the project finish, then walks
-  // the order in reverse and pulls each late finish back to the earliest
-  // late-start of its successors (accounting for dependency type and lag).
-  for (const [, s] of state) {
-    s.lateFinish = latestFinish;
-    s.lateStart = computeLateStart(latestFinish, s.duration, cc);
-  }
-
-  for (let i = order.length - 1; i >= 0; i--) {
-    const id = order[i];
-    const cur = state.get(id);
-    if (!cur) continue;
-
-    const succs = depsByPred.get(id) ?? [];
-    // Constrain late finish based on the successors this activity feeds.
-    let lateFinish = cur.lateFinish;
-    for (const dep of succs) {
-      const s = state.get(dep.successorId);
-      if (!s) continue;
-      const lag = dep.lagDays || 0;
-      let candidate: Date;
-      switch ((dep.type || "fs").toLowerCase()) {
-        case "ss": {
-          // succ.start >= pred.start + lag
-          // => pred.lateStart <= succ.lateStart - lag
-          // => pred.lateFinish <= lateStart_from_pred + (dur-1)
-          const lsFromSucc = addWorkingDays(s.lateStart, -lag, cc);
-          candidate =
-            cur.duration > 0
-              ? addWorkingDays(lsFromSucc, cur.duration - 1, cc)
-              : lsFromSucc;
-          break;
-        }
-        case "ff": {
-          // succ.finish >= pred.finish + lag
-          // => pred.lateFinish <= succ.lateFinish - lag
-          candidate = addWorkingDays(s.lateFinish, -lag, cc);
-          break;
-        }
-        case "sf": {
-          // succ.finish >= pred.start + lag
-          // => pred.lateStart <= succ.lateFinish - lag
-          const lsFromSucc = addWorkingDays(s.lateFinish, -lag, cc);
-          candidate =
-            cur.duration > 0
-              ? addWorkingDays(lsFromSucc, cur.duration - 1, cc)
-              : lsFromSucc;
-          break;
-        }
-        case "fs":
-        default: {
-          // succ.start >= pred.finish + 1 + lag
-          // => pred.lateFinish <= succ.lateStart - 1 - lag
-          const lsFromSucc = addWorkingDays(
-            s.lateStart,
-            -(1 + lag),
-            cc
-          );
-          candidate = lsFromSucc;
-          break;
-        }
-      }
-      if (candidate < lateFinish) lateFinish = candidate;
+  // Seeds every activity's late finish with the given project finish, then
+  // walks the order in reverse and pulls each late finish back to the
+  // earliest late-start of its successors (accounting for dep type & lag).
+  // Returns the set of critical activity ids (totalFloat <= 0).
+  function runBackwardPass(
+    target: Map<string, ActState>,
+    projFinish: Date
+  ): Set<string> {
+    for (const [, s] of target) {
+      s.lateFinish = projFinish;
+      s.lateStart = computeLateStart(projFinish, s.duration, cc);
     }
-    cur.lateFinish = lateFinish;
-    cur.lateStart = computeLateStart(lateFinish, cur.duration, cc);
-    cur.totalFloat = workingDaysBetween(cur.start, cur.lateStart, cc);
+
+    for (let i = order.length - 1; i >= 0; i--) {
+      const id = order[i];
+      const cur = target.get(id);
+      if (!cur) continue;
+
+      const succs = depsByPred.get(id) ?? [];
+      let lateFinish = cur.lateFinish;
+      for (const dep of succs) {
+        const s = target.get(dep.successorId);
+        if (!s) continue;
+        const lag = dep.lagDays || 0;
+        let candidate: Date;
+        switch ((dep.type || "fs").toLowerCase()) {
+          case "ss": {
+            const lsFromSucc = addWorkingDays(s.lateStart, -lag, cc);
+            candidate =
+              cur.duration > 0
+                ? addWorkingDays(lsFromSucc, cur.duration - 1, cc)
+                : lsFromSucc;
+            break;
+          }
+          case "ff": {
+            candidate = addWorkingDays(s.lateFinish, -lag, cc);
+            break;
+          }
+          case "sf": {
+            const lsFromSucc = addWorkingDays(s.lateFinish, -lag, cc);
+            candidate =
+              cur.duration > 0
+                ? addWorkingDays(lsFromSucc, cur.duration - 1, cc)
+                : lsFromSucc;
+            break;
+          }
+          case "fs":
+          default: {
+            const lsFromSucc = addWorkingDays(
+              s.lateStart,
+              -(1 + lag),
+              cc
+            );
+            candidate = lsFromSucc;
+            break;
+          }
+        }
+        if (candidate < lateFinish) lateFinish = candidate;
+      }
+      cur.lateFinish = lateFinish;
+      cur.lateStart = computeLateStart(lateFinish, cur.duration, cc);
+      cur.totalFloat = workingDaysBetween(cur.start, cur.lateStart, cc);
+    }
+
+    const ids = new Set<string>();
+    target.forEach((s, id) => {
+      if (s.totalFloat <= 0) ids.add(id);
+    });
+    return ids;
   }
 
-  // Critical = total float <= 0 (working days). Using a small tolerance of 0
-  // because all math is already integer-valued working days.
-  const criticalIds = new Set<string>();
-  state.forEach((s, id) => {
-    if (s.totalFloat <= 0) criticalIds.add(id);
-  });
-
-  // Build new activity list
-  const originalCriticalIds = new Set(
-    activities.filter((a) => a.isCritical).map((a) => a.id)
-  );
+  // ── Compute critical paths for both baseline and scenario ──────
+  //
+  // Both use the simulator's own backward pass so the comparison is
+  // apples-to-apples. Previously originalCriticalIds came from the
+  // database's isCritical flag (set by the backend engine) which could
+  // differ due to calendar/rounding/tie-breaking differences, producing
+  // false "Critical Path Changed" indicators.
+  const originalCriticalIds = runBackwardPass(baseline.state, baselineFinish);
+  const criticalIds = runBackwardPass(state, latestFinish);
 
   let impactedCount = 0;
   const newActivities: SimActivity[] = activities.map((a) => {

@@ -460,7 +460,7 @@ export function WhatIfPanel({
                       </span>
                     ) : (
                       <span style={{ color: "#16a34a", fontWeight: 700 }}>
-                        No delay
+                        0d (absorbed by float)
                       </span>
                     )}
                   </td>
