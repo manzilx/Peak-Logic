@@ -150,11 +150,22 @@ function topoSort(
     }
   }
 
-  // Append any remaining nodes (cycle safety)
+  // Append any remaining nodes (cycle safety). CPM requires a DAG; a
+  // cycle means the schedule data is malformed. We still return a usable
+  // order so the UI doesn't crash, but log a warning for diagnostics.
   if (order.length < activities.length) {
-    activities.forEach((a) => {
-      if (!order.includes(a.id)) order.push(a.id);
-    });
+    const sorted = new Set(order);
+    const cycleNodes: string[] = [];
+    for (const a of activities) {
+      if (!sorted.has(a.id)) {
+        cycleNodes.push(a.id);
+        order.push(a.id);
+      }
+    }
+    console.warn(
+      `[CPM] Circular dependency detected — ${cycleNodes.length} activities in cycle:`,
+      cycleNodes.slice(0, 10)
+    );
   }
   return order;
 }
@@ -651,8 +662,11 @@ export function simulateWhatIf(
       ...a,
       plannedStart: newStart,
       earlyStart: newStart,
-      // For display we show the "calendar finish" (start + duration working
-      // days) so Gantt bars in the UI still span the right number of days.
+      // DISPLAY CONVENTION: earlyFinish = start + duration (exclusive end).
+      // Internal CPM uses start + (duration - 1) (inclusive, see computeFinish).
+      // The +1 offset is intentional so Gantt bars and date-range checks
+      // (e.g. resource histograms, optioneering overlap) work correctly.
+      // The backend API returns earlyFinish using the same exclusive convention.
       earlyFinish: toISODate(
         addWorkingDays(s.start, Math.max(newDur, 0), cc)
       ),
