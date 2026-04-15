@@ -27,12 +27,12 @@ export default async function OptioneeringPage({ params }: Props) {
   let error: string | null = null;
 
   try {
-    const projects = await api.getProjects();
-    allProjects = projects.map((p) => ({ id: p.id, name: p.name }));
-    const [actResult, jobs] = await Promise.all([
+    const [projects, actResult, jobs] = await Promise.all([
+      api.getProjects(),
       api.listActivities(projectId, { pageSize: 500 }),
       api.listComputeJobs(projectId),
     ]);
+    allProjects = projects.map((p) => ({ id: p.id, name: p.name }));
 
     activities = actResult.data.map((a) => {
       const raw = a as Record<string, unknown>;

@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import React, { useState, useCallback, useRef, useEffect } from "react";
 import { Button } from "@schedulepro/ui";
 import { getApiClient } from "../../lib/api/client";
+import { optioneeringChatAction } from "../../app/(workspace)/projects/[projectId]/optioneering/actions";
 
 interface Activity {
   id: string;
@@ -80,8 +81,16 @@ export function OptioneeringPanel({
   const [isDone, setIsDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<
-    "summary" | "scenarios" | "changes" | "crashable" | "bottlenecks"
+    "summary" | "scenarios" | "changes" | "crashable" | "bottlenecks" | "ai"
   >("summary");
+
+  // AI Chat state
+  const [aiMessages, setAiMessages] = useState<
+    Array<{ id: string; role: "user" | "assistant"; content: string }>
+  >([]);
+  const [aiInput, setAiInput] = useState("");
+  const [aiLoading, setAiLoading] = useState(false);
+  const aiEndRef = useRef<HTMLDivElement>(null);
 
   const criticalActivities = activities.filter((a) => a.isCritical);
   const baseline = projectFinish ?? "N/A";
@@ -261,12 +270,137 @@ export function OptioneeringPanel({
     }
   }
 
+  // Auto-scroll AI chat
+  useEffect(() => {
+    aiEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [aiMessages]);
+
+  // Build context string from all tabs for AI
+  const buildContext = useCallback(() => {
+    const parts: string[] = [];
+
+    // Executive summary data
+    parts.push("=== EXECUTIVE SUMMARY ===");
+    parts.push(`Current Project Finish: ${baseline}`);
+    parts.push(`Critical Path Activities: ${criticalActivities.length}`);
+    parts.push(`Total Activities: ${activities.length}`);
+    if (scenarios.length > 0) {
+      parts.push(`Scenarios Generated: ${scenarios.length}`);
+      parts.push(`Best Scenario Finish: ${scenarios[0]?.projectedFinish ?? "N/A"}`);
+      parts.push(`Max Acceleration: ${scenarios[0]?.deltaDays ?? 0} days`);
+    }
+    parts.push(`Crashable Activities: ${crashable.length}`);
+    parts.push(`Bottleneck Activities: ${bottlenecks.length}`);
+
+    // Scenario comparison
+    if (scenarios.length > 0) {
+      parts.push("\n=== SCENARIO COMPARISON ===");
+      parts.push("Name | Activities Changed | Duration Reduction | Projected Finish | Delta | Cost Impact | Feasibility");
+      for (const s of scenarios) {
+        parts.push(
+          `${s.name} | ${s.activitiesChanged} | ${s.totalDurationReduction}d | ${s.projectedFinish} | ${s.deltaDays}d | ${s.costImpact} | ${s.feasibility}`
+        );
+      }
+    }
+
+    // Change register
+    if (changes.length > 0) {
+      parts.push("\n=== CHANGE REGISTER ===");
+      parts.push("Scenario | Activity Code | Activity Name | Field | From | To");
+      for (const c of changes) {
+        const scName = scenarios.find((s) => s.id === c.scenarioId)?.name ?? `S${c.scenarioId}`;
+        parts.push(
+          `${scName} | ${c.activityCode} | ${c.activityName} | ${c.field} | ${c.fromValue} | ${c.toValue}`
+        );
+      }
+    }
+
+    // Crashable rankings
+    if (crashable.length > 0) {
+      parts.push("\n=== CRASHABLE ACTIVITIES RANKING ===");
+      parts.push("Rank | Code | Name | Current Duration | Min Duration | Max Crash | Cost/Day | Priority Score");
+      crashable.forEach((c, i) => {
+        parts.push(
+          `${i + 1} | ${c.code} | ${c.name} | ${c.currentDuration}d | ${c.minDuration}d | -${c.maxCrash}d | $${c.costPerDay} | ${c.crashPriority.toFixed(0)}`
+        );
+      });
+    }
+
+    // Bottleneck table
+    if (bottlenecks.length > 0) {
+      parts.push("\n=== BOTTLENECK TABLE ===");
+      parts.push("Rank | Code | Name | Successors | Total Float | Fan-Out | Bottleneck Score");
+      bottlenecks.forEach((b, i) => {
+        parts.push(
+          `${i + 1} | ${b.code} | ${b.name} | ${b.successorCount} | ${b.totalFloat}d | ${b.fanOut} | ${b.bottleneckScore}`
+        );
+      });
+    }
+
+    // Full activity list (compact)
+    parts.push("\n=== SCHEDULE ACTIVITIES ===");
+    parts.push("Code | Name | Duration | TotalFloat | Critical | Status | Start | Finish");
+    for (const a of activities) {
+      parts.push(
+        `${a.code} | ${a.name} | ${a.duration}d | ${a.totalFloat ?? "?"}d | ${a.isCritical ? "YES" : "no"} | ${a.status} | ${a.earlyStart ?? "?"} | ${a.earlyFinish ?? "?"}`
+      );
+    }
+
+    return parts.join("\n");
+  }, [activities, scenarios, changes, crashable, bottlenecks, criticalActivities.length, baseline]);
+
+  // Send AI message
+  const sendAiMessage = useCallback(
+    async (text: string) => {
+      if (!text.trim() || aiLoading) return;
+      const userMsg = { id: `u-${Date.now()}`, role: "user" as const, content: text.trim() };
+      const assistantId = `a-${Date.now()}`;
+
+      const messagesForApi = [
+        ...aiMessages.map((m) => ({ role: m.role, content: m.content })),
+        { role: "user" as const, content: text.trim() },
+      ];
+
+      setAiMessages((prev) => [
+        ...prev,
+        userMsg,
+        { id: assistantId, role: "assistant" as const, content: "" },
+      ]);
+      setAiInput("");
+      setAiLoading(true);
+
+      try {
+        const responseText = await optioneeringChatAction({
+          messages: messagesForApi,
+          context: buildContext(),
+        });
+        setAiMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId ? { ...m, content: responseText } : m
+          )
+        );
+      } catch (e) {
+        setAiMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? { ...m, content: `Error: ${e instanceof Error ? e.message : "Failed"}` }
+              : m
+          )
+        );
+      } finally {
+        setAiLoading(false);
+      }
+    },
+    [aiMessages, aiLoading, buildContext]
+  );
+
   const tabs = [
     { id: "summary" as const, label: "Executive Summary" },
     { id: "scenarios" as const, label: "Scenario Comparison" },
     { id: "changes" as const, label: "Change Register" },
     { id: "crashable" as const, label: "Crashable Rankings" },
     { id: "bottlenecks" as const, label: "Bottleneck Table" },
+    { id: "ai" as const, label: "AI Advisor" },
   ];
 
   return (
@@ -598,6 +732,119 @@ export function OptioneeringPanel({
         </div>
       )}
 
+      {/* ── AI Advisor Chat ── */}
+      {isDone && activeTab === "ai" && (
+        <div style={{ display: "flex", flexDirection: "column", height: "calc(100vh - 320px)", minHeight: 400 }}>
+          {/* Quick-ask chips */}
+          <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
+            {[
+              "Which scenario gives the best cost-to-schedule trade-off?",
+              "What are the top 3 activities I should crash first and why?",
+              "Summarize the key bottlenecks and their downstream risks",
+              "Compare all scenarios and recommend the safest acceleration plan",
+              "Draft an acceleration proposal for management review",
+            ].map((q, i) => (
+              <button
+                key={i}
+                onClick={() => void sendAiMessage(q)}
+                disabled={aiLoading}
+                style={{
+                  padding: "6px 14px",
+                  border: "1px solid #e2e8f0",
+                  borderRadius: 20,
+                  background: "#f8fafc",
+                  cursor: aiLoading ? "not-allowed" : "pointer",
+                  fontSize: 12,
+                  color: "#334155",
+                  fontWeight: 500,
+                  whiteSpace: "nowrap",
+                  transition: "all 0.15s ease",
+                }}
+                onMouseEnter={(e) => { e.currentTarget.style.background = "#f1f5f9"; e.currentTarget.style.borderColor = "#94a3b8"; }}
+                onMouseLeave={(e) => { e.currentTarget.style.background = "#f8fafc"; e.currentTarget.style.borderColor = "#e2e8f0"; }}
+              >
+                {q}
+              </button>
+            ))}
+          </div>
+
+          {/* Context banner */}
+          <div style={{
+            display: "flex", gap: 12, marginBottom: 12, padding: "8px 12px",
+            background: "#f0f9ff", borderRadius: 8, border: "1px solid #bae6fd",
+            fontSize: 12, alignItems: "center", flexWrap: "wrap",
+          }}>
+            <span style={{ fontWeight: 700, color: "#0369a1" }}>Data Loaded</span>
+            <span>{scenarios.length} scenarios</span>
+            <span>{crashable.length} crashable</span>
+            <span>{bottlenecks.length} bottlenecks</span>
+            <span>{criticalActivities.length} critical activities</span>
+            <span>Finish: <strong>{baseline}</strong></span>
+          </div>
+
+          {/* Chat messages */}
+          <div className="card" style={{
+            flex: 1, overflowY: "auto", padding: 16,
+            display: "flex", flexDirection: "column", gap: 10, marginBottom: 12,
+          }}>
+            {aiMessages.length === 0 && (
+              <div style={{ textAlign: "center", padding: "2rem", color: "#94a3b8" }}>
+                <div style={{ fontSize: 20, marginBottom: 8 }}>Optioneering AI Advisor</div>
+                <p style={{ fontSize: 13, maxWidth: 520, margin: "0 auto" }}>
+                  I can see all five analysis tabs — <strong>Executive Summary</strong>,{" "}
+                  <strong>Scenario Comparison</strong>, <strong>Change Register</strong>,{" "}
+                  <strong>Crashable Rankings</strong>, and <strong>Bottleneck Table</strong> — plus the
+                  full activity list. Ask me to compare scenarios, explain trade-offs, identify risks,
+                  or draft acceleration recommendations.
+                </p>
+              </div>
+            )}
+
+            {aiMessages.map((msg) => (
+              <div key={msg.id} style={{ display: "flex", justifyContent: msg.role === "user" ? "flex-end" : "flex-start" }}>
+                <div style={{
+                  maxWidth: msg.role === "assistant" ? "95%" : "85%",
+                  padding: msg.role === "assistant" ? "12px 16px" : "10px 14px",
+                  borderRadius: msg.role === "user" ? "12px 12px 2px 12px" : "12px 12px 12px 2px",
+                  background: msg.role === "user" ? "#0f172a" : "#f8fafc",
+                  color: msg.role === "user" ? "#fff" : "#0f172a",
+                  border: msg.role === "assistant" ? "1px solid #e2e8f0" : "none",
+                  fontSize: 13, lineHeight: 1.6,
+                }}>
+                  {msg.role === "assistant" && (
+                    <div style={{ fontSize: 10, fontWeight: 600, color: "#0369a1", marginBottom: 6, letterSpacing: "0.03em", textTransform: "uppercase" }}>
+                      AI Advisor
+                    </div>
+                  )}
+                  {msg.role === "assistant"
+                    ? (msg.content ? renderOptMarkdown(msg.content) : (aiLoading ? "Analyzing..." : ""))
+                    : (msg.content || "")
+                  }
+                </div>
+              </div>
+            ))}
+            <div ref={aiEndRef} />
+          </div>
+
+          {/* Input */}
+          <form onSubmit={(e) => { e.preventDefault(); void sendAiMessage(aiInput); }} style={{ display: "flex", gap: 8 }}>
+            <input
+              value={aiInput}
+              onChange={(e) => setAiInput(e.target.value)}
+              placeholder="Ask about scenarios, crashable activities, bottlenecks, cost trade-offs..."
+              disabled={aiLoading}
+              style={{
+                flex: 1, padding: "10px 14px", borderRadius: 10,
+                border: "1px solid #e2e8f0", fontSize: 13, outline: "none", background: "#fff",
+              }}
+            />
+            <Button type="submit" disabled={aiLoading || !aiInput.trim()}>
+              {aiLoading ? "..." : "Ask"}
+            </Button>
+          </form>
+        </div>
+      )}
+
       {/* Not run yet */}
       {!isDone && !isRunning && (
         <div className="card">
@@ -612,4 +859,147 @@ export function OptioneeringPanel({
       )}
     </>
   );
+}
+
+// ── Simple Markdown Renderer ────────────────────────────────────
+
+function renderOptMarkdown(text: string): React.ReactNode {
+  if (!text) return null;
+
+  const lines = text.split("\n");
+  const elements: React.ReactNode[] = [];
+  let i = 0;
+  let key = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // Markdown table
+    if (line && line.trim().startsWith("|") && line.trim().endsWith("|")) {
+      const tableRows: string[][] = [];
+      while (i < lines.length && lines[i]?.trim().startsWith("|") && lines[i]?.trim().endsWith("|")) {
+        const row = lines[i].trim().split("|").filter(Boolean).map((c) => c.trim());
+        if (!row.every((c) => /^[-:]+$/.test(c))) {
+          tableRows.push(row);
+        }
+        i++;
+      }
+      if (tableRows.length > 0) {
+        const headerRow = tableRows[0];
+        const bodyRows = tableRows.slice(1);
+        elements.push(
+          <div key={key++} style={{ overflowX: "auto", margin: "8px 0" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+              <thead>
+                <tr style={{ background: "#f1f5f9" }}>
+                  {headerRow.map((h, ci) => (
+                    <th key={ci} style={{ padding: "6px 10px", borderBottom: "2px solid #cbd5e1", textAlign: "left", fontWeight: 700, whiteSpace: "nowrap" }}>
+                      {fmtInline(h)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {bodyRows.map((row, ri) => (
+                  <tr key={ri} style={{ background: ri % 2 === 0 ? "#fff" : "#f8fafc" }}>
+                    {row.map((cell, ci) => (
+                      <td key={ci} style={{ padding: "5px 10px", borderBottom: "1px solid #e2e8f0", fontSize: 12 }}>
+                        {fmtInline(cell)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      }
+      continue;
+    }
+
+    if (line?.startsWith("### ")) {
+      elements.push(<h4 key={key++} style={{ margin: "10px 0 4px", fontSize: 13, fontWeight: 700 }}>{fmtInline(line.slice(4))}</h4>);
+      i++; continue;
+    }
+    if (line?.startsWith("## ")) {
+      elements.push(<h3 key={key++} style={{ margin: "12px 0 4px", fontSize: 14, fontWeight: 700, borderBottom: "1px solid #e2e8f0", paddingBottom: 2 }}>{fmtInline(line.slice(3))}</h3>);
+      i++; continue;
+    }
+
+    if (line && /^\s*[-*]\s/.test(line)) {
+      const bullets: string[] = [];
+      while (i < lines.length && /^\s*[-*]\s/.test(lines[i] ?? "")) {
+        bullets.push((lines[i] ?? "").replace(/^\s*[-*]\s/, ""));
+        i++;
+      }
+      elements.push(
+        <ul key={key++} style={{ margin: "4px 0", paddingLeft: 20 }}>
+          {bullets.map((b, bi) => (
+            <li key={bi} style={{ marginBottom: 2, fontSize: 13 }}>{fmtInline(b)}</li>
+          ))}
+        </ul>
+      );
+      continue;
+    }
+
+    if (line && /^\s*\d+\.\s/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*\d+\.\s/.test(lines[i] ?? "")) {
+        items.push((lines[i] ?? "").replace(/^\s*\d+\.\s/, ""));
+        i++;
+      }
+      elements.push(
+        <ol key={key++} style={{ margin: "4px 0", paddingLeft: 20 }}>
+          {items.map((item, ii) => (
+            <li key={ii} style={{ marginBottom: 2, fontSize: 13 }}>{fmtInline(item)}</li>
+          ))}
+        </ol>
+      );
+      continue;
+    }
+
+    if (!line?.trim()) {
+      elements.push(<div key={key++} style={{ height: 6 }} />);
+      i++; continue;
+    }
+
+    elements.push(<p key={key++} style={{ margin: "3px 0", fontSize: 13 }}>{fmtInline(line)}</p>);
+    i++;
+  }
+
+  return <>{elements}</>;
+}
+
+function fmtInline(text: string): React.ReactNode {
+  const parts: React.ReactNode[] = [];
+  let remaining = text;
+  let k = 0;
+
+  while (remaining.length > 0) {
+    const boldMatch = remaining.match(/\*\*(.+?)\*\*/);
+    const codeMatch = remaining.match(/`([^`]+)`/);
+    const boldIdx = boldMatch?.index ?? Infinity;
+    const codeIdx = codeMatch?.index ?? Infinity;
+
+    if (boldIdx === Infinity && codeIdx === Infinity) {
+      parts.push(remaining);
+      break;
+    }
+
+    if (boldIdx <= codeIdx && boldMatch) {
+      if (boldIdx > 0) parts.push(remaining.slice(0, boldIdx));
+      parts.push(<strong key={k++}>{boldMatch[1]}</strong>);
+      remaining = remaining.slice(boldIdx + boldMatch[0].length);
+    } else if (codeMatch) {
+      if (codeIdx > 0) parts.push(remaining.slice(0, codeIdx));
+      parts.push(
+        <code key={k++} style={{ background: "#f1f5f9", padding: "1px 5px", borderRadius: 3, fontSize: 12 }}>
+          {codeMatch[1]}
+        </code>
+      );
+      remaining = remaining.slice(codeIdx + codeMatch[0].length);
+    }
+  }
+
+  return parts.length === 1 ? parts[0] : <>{parts}</>;
 }
