@@ -27,3 +27,9 @@ services/scheduler-engine/chroma_data/
 
 # Build info
 *.tsbuildinfo
+
+# Tauri / Rust desktop build artifacts
+apps/desktop/src-tauri/target/
+
+# Keep .env.example trackable
+!.env.example

@@ -51,20 +51,3 @@ export async function fetchScheduledActivitiesAction(projectId: string) {
     actualFinish: string | null;
   }>;
 }
-
-export async function saveSnapshotAction(
-  projectId: string,
-  snapshot: unknown
-) {
-  const apiBaseUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
-  await fetch(`${apiBaseUrl}/projects/${projectId}/snapshot`, {
-    method: "PUT",
-    headers: {
-      "Content-Type": "application/json",
-      "X-User-Id": "demo-user",
-      "X-Org-Id": "demo-org",
-      "X-Role": "owner",
-    },
-    body: JSON.stringify({ snapshot }),
-  });
-}

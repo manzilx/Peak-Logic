@@ -34,12 +34,12 @@ export default async function WbsPage({ params }: WbsPageProps) {
   let error: string | null = null;
 
   try {
-    const projects = await api.getProjects();
-    allProjects = projects.map((p) => ({ id: p.id, name: p.name }));
-    const [wbsTree, actResult] = await Promise.all([
+    const [projects, wbsTree, actResult] = await Promise.all([
+      api.getProjects(),
       api.getWbsTree(projectId) as Promise<TreeNode[]>,
       api.listActivities(projectId, { pageSize: 5000 }),
     ]);
+    allProjects = projects.map((p) => ({ id: p.id, name: p.name }));
     tree = wbsTree;
 
     // Group activities by wbsId
