@@ -71,7 +71,9 @@ services:
     environment:
       DATABASE_URL: postgresql://schedulepro:schedulepro@postgres:5432/schedulepro
       XAI_API_KEY: ${XAI_API_KEY:-}
-      GROK_MODEL: ${GROK_MODEL:-grok-4-1-fast-reasoning}
+      GROK_CHAT_MODEL: ${GROK_CHAT_MODEL:-grok-4-1-fast-non-reasoning}
+      GROK_GENERATION_MODEL: ${GROK_GENERATION_MODEL:-grok-3-fast}
+      GROK_REASONING_MODEL: ${GROK_REASONING_MODEL:-grok-4-1-fast-reasoning}
       VOYAGE_API_KEY: ${VOYAGE_API_KEY:-}
       VOYAGE_EMBED_MODEL: ${VOYAGE_EMBED_MODEL:-voyage-3-lite}
       VOYAGE_RERANK_MODEL: ${VOYAGE_RERANK_MODEL:-rerank-2.5-lite}
