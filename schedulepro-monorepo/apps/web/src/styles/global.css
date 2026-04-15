@@ -1,6 +1,6 @@
 :root {
   color-scheme: light;
-  font-family: "IBM Plex Sans", system-ui, sans-serif;
+  font-family: var(--font-sans), system-ui, sans-serif;
   background: #f1f5f9;
   color: #0f172a;
 }

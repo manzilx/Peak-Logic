@@ -69,49 +69,42 @@ export default async function ProjectDashboardPage({
   try {
     [projects, baselines] = await Promise.all([
       api.getProjects(),
-      api.listBaselines(projectId).catch(() => []),
+      api.listBaselines(projectId).catch(() => [] as typeof baselines),
     ]);
 
+    // Fetch stats and compute jobs for all projects in parallel (not nested)
     const statsPromises = projects.map(async (p) => {
+      const fallback = {
+        id: p.id,
+        name: p.name,
+        status: p.status,
+        startDate: p.startDate ?? null,
+        finishDate: p.finishDate ?? null,
+        totalActivities: 0,
+        criticalCount: 0,
+        nearCriticalCount: 0,
+        completeCount: 0,
+        inProgressCount: 0,
+        notStartedCount: 0,
+        percentComplete: 0,
+        projectFinish: null as string | null,
+      };
       try {
-        const stats = await api.getActivityStats(p.id);
-        let projectFinish: string | null = null;
-        try {
-          const jobs = await api.listComputeJobs(p.id);
-          const cpmJob = jobs.find(
-            (j) => j.type === "cpm" && j.status === "completed"
-          );
-          const result = cpmJob?.result as { projectFinish?: string } | null | undefined;
-          projectFinish = result?.projectFinish ?? null;
-        } catch {
-          // swallow — projectFinish stays null
-        }
-
+        const [stats, jobs] = await Promise.all([
+          api.getActivityStats(p.id),
+          api.listComputeJobs(p.id).catch(() => []),
+        ]);
+        const cpmJob = jobs.find(
+          (j) => j.type === "cpm" && j.status === "completed"
+        );
+        const result = cpmJob?.result as { projectFinish?: string } | null | undefined;
         return {
-          id: p.id,
-          name: p.name,
-          status: p.status,
-          startDate: p.startDate ?? null,
-          finishDate: p.finishDate ?? null,
-          projectFinish,
+          ...fallback,
           ...stats,
+          projectFinish: result?.projectFinish ?? null,
         };
       } catch {
-        return {
-          id: p.id,
-          name: p.name,
-          status: p.status,
-          startDate: p.startDate ?? null,
-          finishDate: p.finishDate ?? null,
-          totalActivities: 0,
-          criticalCount: 0,
-          nearCriticalCount: 0,
-          completeCount: 0,
-          inProgressCount: 0,
-          notStartedCount: 0,
-          percentComplete: 0,
-          projectFinish: null,
-        };
+        return fallback;
       }
     });
 

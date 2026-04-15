@@ -51,14 +51,14 @@ export default async function DelayAnalysisPage({ params }: Props) {
   let error: string | null = null;
 
   try {
-    const projects = await api.getProjects();
-    allProjects = projects.map((p) => ({ id: p.id, name: p.name }));
-    const [actResult, events, deps, calendars] = await Promise.all([
+    const [projects, actResult, events, deps, calendars] = await Promise.all([
+      api.getProjects(),
       api.listActivities(projectId, { pageSize: 2000 }),
       api.listDelayEvents(projectId),
       api.listDependencies(projectId),
       api.listCalendars(projectId).catch(() => []),
     ]);
+    allProjects = projects.map((p) => ({ id: p.id, name: p.name }));
 
     // Pick the default calendar (or the first one) and load its exceptions.
     // Falls back to DEFAULT_CALENDAR (Mon–Fri, 8h, no holidays) if the

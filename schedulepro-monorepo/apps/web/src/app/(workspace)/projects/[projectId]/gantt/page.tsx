@@ -33,12 +33,12 @@ export default async function ProjectGanttPage({ params }: GanttPageProps) {
   let error: string | null = null;
 
   try {
-    const projects = await api.getProjects();
-    allProjects = projects.map((p) => ({ id: p.id, name: p.name }));
-    const [actResult, deps] = await Promise.all([
+    const [projects, actResult, deps] = await Promise.all([
+      api.getProjects(),
       api.listActivities(projectId, { pageSize: 2000 }),
       api.listDependencies(projectId),
     ]);
+    allProjects = projects.map((p) => ({ id: p.id, name: p.name }));
     activities = actResult.data.map((a) => {
       const raw = a as Record<string, unknown>;
       return {

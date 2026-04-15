@@ -57,9 +57,8 @@ export default async function ActivitiesPage({
   let error: string | null = null;
 
   try {
-    const projects = await api.getProjects();
-    allProjects = projects.map((p) => ({ id: p.id, name: p.name }));
-    const [result, wbsTree] = await Promise.all([
+    const [projects, result, wbsTree] = await Promise.all([
+      api.getProjects(),
       api.listActivities(projectId, {
         page,
         pageSize: 50,
@@ -69,6 +68,7 @@ export default async function ActivitiesPage({
       }),
       api.getWbsTree(projectId).catch(() => [] as WbsNode[]),
     ]);
+    allProjects = projects.map((p) => ({ id: p.id, name: p.name }));
     data = result.data;
     total = result.total;
     wbsNodes = flattenWbs(wbsTree as WbsNode[]);

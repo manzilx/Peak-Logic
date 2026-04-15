@@ -41,14 +41,14 @@ export default async function WhatIfPage({ params }: Props) {
   let error: string | null = null;
 
   try {
-    const projects = await api.getProjects();
-    allProjects = projects.map((p) => ({ id: p.id, name: p.name }));
-    const [actResult, jobs, deps, calendars] = await Promise.all([
+    const [projects, actResult, jobs, deps, calendars] = await Promise.all([
+      api.getProjects(),
       api.listActivities(projectId, { pageSize: 2000 }),
       api.listComputeJobs(projectId),
       api.listDependencies(projectId),
       api.listCalendars(projectId).catch(() => []),
     ]);
+    allProjects = projects.map((p) => ({ id: p.id, name: p.name }));
 
     if (calendars.length > 0) {
       const chosen = calendars.find((c) => c.isDefault) ?? calendars[0];
