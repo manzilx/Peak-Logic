@@ -921,7 +921,17 @@ export function DelayAnalysisPanel({
           category: tmpl.category,
           activities: availableActivities,
         })
-          .then((data) => {
+          .then((result) => {
+            if (!result.ok) {
+              console.warn("[delay-analysis] suggest-activities failed:", result.error);
+              const { ids, reason } = keywordFallback();
+              setFormActivityIds(ids);
+              setAiActivityReasoning(
+                `${result.error}. Using keyword fallback. ${reason}`.trim()
+              );
+              return;
+            }
+            const data = result.data as { suggested_ids?: string[]; reasoning?: string };
             const suggested: string[] = Array.isArray(data?.suggested_ids)
               ? data.suggested_ids
               : [];
@@ -940,16 +950,6 @@ export function DelayAnalysisPanel({
             setFormActivityIds(ids);
             setAiActivityReasoning(
               `${suggested.length === 0 ? "AI returned no suggestions — used keyword fallback." : "AI suggestions did not match any activities — used keyword fallback."} ${reason}`.trim()
-            );
-          })
-          .catch((err: unknown) => {
-            const msg =
-              err instanceof Error ? err.message : "AI suggestion failed";
-            console.warn("[delay-analysis] suggest-activities failed:", msg);
-            const { ids, reason } = keywordFallback();
-            setFormActivityIds(ids);
-            setAiActivityReasoning(
-              `${msg}. Using keyword fallback. ${reason}`.trim()
             );
           })
           .finally(() => setAiActivityLoading(false));
@@ -972,7 +972,14 @@ export function DelayAnalysisPanel({
         category: tmpl.category,
         activities: availableActivities,
       })
-        .then((data) => {
+        .then((result) => {
+          if (!result.ok) {
+            console.warn("[delay-analysis] identify-delay-scope failed:", result.error);
+            setScopeError(result.error);
+            runLegacySuggestActivities();
+            return;
+          }
+          const data = result.data as { scopes?: ScopeOption[]; reasoning?: string };
           const rawScopes: ScopeOption[] = Array.isArray(data?.scopes)
             ? data.scopes
             : [];
@@ -996,19 +1003,13 @@ export function DelayAnalysisPanel({
             );
 
           if (cleaned.length === 0) {
-            throw new Error("no usable scope options");
+            console.warn("[delay-analysis] identify-delay-scope returned no usable scopes");
+            setScopeError("no usable scope options");
+            runLegacySuggestActivities();
+            return;
           }
           setScopeOptions(cleaned);
           setScopeReasoning(String(data?.reasoning ?? "").trim());
-        })
-        .catch((err: unknown) => {
-          const msg =
-            err instanceof Error ? err.message : "scope lookup failed";
-          console.warn("[delay-analysis] identify-delay-scope failed:", msg);
-          setScopeError(msg);
-          // Fall back to the original one-shot suggest-activities flow so
-          // the user still gets a populated checklist.
-          runLegacySuggestActivities();
         })
         .finally(() => setScopeLoading(false));
     },
@@ -1036,7 +1037,13 @@ export function DelayAnalysisPanel({
       category: tmpl.category,
       activities: availableActivities,
     })
-      .then((data) => {
+      .then((result) => {
+        if (!result.ok) {
+          console.warn("[delay-analysis] scope retry failed:", result.error);
+          setScopeError(result.error);
+          return;
+        }
+        const data = result.data as { scopes?: ScopeOption[]; reasoning?: string };
         const rawScopes: ScopeOption[] = Array.isArray(data?.scopes)
           ? data.scopes
           : [];
@@ -1057,16 +1064,11 @@ export function DelayAnalysisPanel({
             (s) => s.activity_count > 0 || /individual/i.test(s.label)
           );
         if (cleaned.length === 0) {
-          throw new Error("no usable scope options");
+          setScopeError("no usable scope options");
+          return;
         }
         setScopeOptions(cleaned);
         setScopeReasoning(String(data?.reasoning ?? "").trim());
-      })
-      .catch((err: unknown) => {
-        const msg =
-          err instanceof Error ? err.message : "scope lookup failed";
-        console.warn("[delay-analysis] scope retry failed:", msg);
-        setScopeError(msg);
       })
       .finally(() => setScopeLoading(false));
   }, [activities, formName]);
@@ -1130,7 +1132,16 @@ export function DelayAnalysisPanel({
         category: formCategory,
         activities: scopedActivities,
       })
-        .then((data) => {
+        .then((result) => {
+          if (!result.ok) {
+            console.warn("[delay-analysis] scope refinement failed:", result.error);
+            setFormActivityIds(scope.activity_ids);
+            setAiActivityReasoning(
+              `Scope: ${scope.label} — AI refinement failed (${result.error}); ${scope.activity_count} activit${scope.activity_count === 1 ? "y" : "ies"} pre-selected from scope.`
+            );
+            return;
+          }
+          const data = result.data as { suggested_ids?: string[]; reasoning?: string };
           const suggested: string[] = Array.isArray(data?.suggested_ids)
             ? data.suggested_ids
             : [];
@@ -1151,15 +1162,6 @@ export function DelayAnalysisPanel({
           setFormActivityIds(scope.activity_ids);
           setAiActivityReasoning(
             `Scope: ${scope.label} — AI had no narrower suggestion; ${scope.activity_count} activit${scope.activity_count === 1 ? "y" : "ies"} pre-selected. Adjust below.`
-          );
-        })
-        .catch((err: unknown) => {
-          const msg =
-            err instanceof Error ? err.message : "AI refinement failed";
-          console.warn("[delay-analysis] scope refinement failed:", msg);
-          setFormActivityIds(scope.activity_ids);
-          setAiActivityReasoning(
-            `Scope: ${scope.label} — AI refinement failed (${msg}); ${scope.activity_count} activit${scope.activity_count === 1 ? "y" : "ies"} pre-selected from scope.`
           );
         })
         .finally(() => setAiActivityLoading(false));
@@ -1349,11 +1351,15 @@ export function DelayAnalysisPanel({
     if (!tiaResult) return;
     setIsEnhancing(true);
     try {
-      const data = await enhanceTiaAction({
+      const result = await enhanceTiaAction({
         projectId,
         tiaResult,
       });
-      setAiEnhancement(data);
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      setAiEnhancement(result.data as AiEnhancement);
     } catch (e) {
       setError(e instanceof Error ? e.message : "AI enhancement failed");
     } finally {

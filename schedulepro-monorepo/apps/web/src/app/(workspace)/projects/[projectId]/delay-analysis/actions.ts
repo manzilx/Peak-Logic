@@ -26,28 +26,52 @@ export async function runTiaAction(input: {
 // Proxy the scope/suggest/enhance AI calls through the server so they hit the
 // engine via SCHEDULER_ENGINE_URL (server-side env). The browser does not need
 // — and used to wrongly rely on — NEXT_PUBLIC_ENGINE_URL for these.
+//
+// IMPORTANT: server actions that throw get their messages REDACTED by Next.js
+// in production ("An error occurred in the Server Components render…"). To
+// surface real diagnostics to the UI we return a discriminated union and the
+// caller checks `result.ok` instead of relying on a try/catch.
+
+export type ActionResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; error: string };
+
+async function callEngine<T>(path: string, body: unknown): Promise<ActionResult<T>> {
+  const url = `${ENGINE_URL}${path}`;
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      // Log full diagnostics server-side (Railway logs) — the UI only sees
+      // the trimmed message because long bodies can leak sensitive context.
+      console.error(`[engine ${path}] ${res.status} from ${url}: ${text.slice(0, 500)}`);
+      return {
+        ok: false,
+        error: `engine ${path} returned ${res.status}${text ? `: ${text.slice(0, 200)}` : ""}`,
+      };
+    }
+    return { ok: true, data: (await res.json()) as T };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.error(`[engine ${path}] fetch failed against ${url}: ${msg}`);
+    return { ok: false, error: `engine ${path} fetch failed: ${msg}` };
+  }
+}
 
 export async function identifyDelayScopeAction(input: {
   eventName: string;
   category: string;
   activities: Array<{ id: string; code: string; name: string }>;
 }) {
-  const res = await fetch(`${ENGINE_URL}/ai/identify-delay-scope`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      event_name: input.eventName,
-      category: input.category,
-      activities: input.activities,
-    }),
+  return callEngine("/ai/identify-delay-scope", {
+    event_name: input.eventName,
+    category: input.category,
+    activities: input.activities,
   });
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(
-      `scope service returned ${res.status}${text ? `: ${text.slice(0, 160)}` : ""}`
-    );
-  }
-  return res.json();
 }
 
 export async function suggestActivitiesAction(input: {
@@ -55,43 +79,21 @@ export async function suggestActivitiesAction(input: {
   category: string;
   activities: Array<{ id: string; code: string; name: string }>;
 }) {
-  const res = await fetch(`${ENGINE_URL}/ai/suggest-activities`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      event_name: input.eventName,
-      category: input.category,
-      activities: input.activities,
-    }),
+  return callEngine("/ai/suggest-activities", {
+    event_name: input.eventName,
+    category: input.category,
+    activities: input.activities,
   });
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(
-      `AI service returned ${res.status}${text ? `: ${text.slice(0, 160)}` : ""}`
-    );
-  }
-  return res.json();
 }
 
 export async function enhanceTiaAction(input: {
   projectId: string;
   tiaResult: unknown;
 }) {
-  const res = await fetch(`${ENGINE_URL}/ai/enhance-tia`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      project_id: input.projectId,
-      tia_result: input.tiaResult,
-    }),
+  return callEngine("/ai/enhance-tia", {
+    project_id: input.projectId,
+    tia_result: input.tiaResult,
   });
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(
-      `AI enhancement failed (${res.status})${text ? `: ${text.slice(0, 160)}` : ""}`
-    );
-  }
-  return res.json();
 }
 
 export async function aiChatAction(input: {
