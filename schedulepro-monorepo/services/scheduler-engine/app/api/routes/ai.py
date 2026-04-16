@@ -307,26 +307,31 @@ def identify_delay_scope_endpoint(payload: IdentifyScopeRequest):
             "- Discipline events (RFI, design change, variation order) → group by discipline "
             "inferred from activity codes/names (e.g. 'Civil', 'Mechanical', 'Electrical').\n"
             "- Material/equipment events → group by the affected trade or system.\n\n"
-            "ALWAYS include a final 'Individual activities' option with an empty activity_indices "
-            "list so the user can build their own selection from scratch.\n\n"
+            "ALWAYS include a final 'Individual activities' option (mode='none') so the user "
+            "can build their own selection from scratch.\n\n"
             "Set 'suggests_specific' to true when the event type implies a narrow scope "
             "(e.g. a specific location for site access), false for project-wide events.\n\n"
             f"Activity list ({len(truncated_activities)} activities, 1-indexed):\n{activity_lines}\n\n"
-            "Respond in JSON using the 1-based index numbers above (NOT names or codes):\n"
+            "EACH SCOPE MUST HAVE A `mode` FIELD:\n"
+            '- "all"     → include every activity in the list. DO NOT enumerate indices.\n'
+            '- "indices" → include only the activities listed in `activity_indices` (1-based).\n'
+            '- "none"    → empty selection (user picks manually). Use only for "Individual activities".\n\n'
+            "Respond in JSON:\n"
             "{\n"
             '  "scopes": [\n'
             '    {"label": "Location: BOI", "description": "Activities at the BOI site",\n'
-            '     "activity_indices": [1, 4, 7, 12]},\n'
+            '     "mode": "indices", "activity_indices": [1, 4, 7, 12]},\n'
             '    {"label": "Entire site", "description": "All incomplete activities",\n'
-            '     "activity_indices": [1, 2, 3, 4, 5, 6, 7]},\n'
+            '     "mode": "all"},\n'
             '    {"label": "Individual activities", "description": "Pick activities manually",\n'
-            '     "activity_indices": []}\n'
+            '     "mode": "none"}\n'
             "  ],\n"
             '  "suggests_specific": true,\n'
             '  "reasoning": "Site access restrictions typically impact a single location; pick the specific site affected."\n'
             "}\n\n"
             "Rules:\n"
-            "- Use only the 1-based index numbers from the list above.\n"
+            "- For mode='all' DO NOT include activity_indices — it is implicit.\n"
+            "- For mode='indices' use only the 1-based numbers from the list above.\n"
             "- Do not return more than 6 scope options.\n"
             "- Order scopes from most specific to least specific, with 'Individual activities' last."
         )
@@ -352,24 +357,37 @@ def identify_delay_scope_endpoint(payload: IdentifyScopeRequest):
             "/ai/identify-delay-scope",
         )
 
-        # Map indices → UUIDs. Tolerate the legacy `activity_ids` shape too
-        # in case the model occasionally falls back to UUIDs.
+        # Expand mode → activity_ids. Mode='all' is the key win: the LLM
+        # only emits the literal string "all" instead of enumerating every
+        # UUID for an "Entire site" scope (the source of every truncation
+        # bug we saw). We still accept legacy `activity_indices` /
+        # `activity_ids` shapes for forward-compat with prompt drift.
         valid_ids = {a["id"] for a in truncated_activities}
+        all_ids = [a["id"] for a in truncated_activities]
         raw_scopes = result.get("scopes", [])
         cleaned: list[ScopeOption] = []
         for s in raw_scopes:
+            mode = str(s.get("mode", "")).lower().strip()
             ids: list[str] = []
-            for v in s.get("activity_indices", []):
-                try:
-                    idx = int(v)
-                except (TypeError, ValueError):
-                    continue
-                if 1 <= idx <= len(truncated_activities):
-                    ids.append(truncated_activities[idx - 1]["id"])
-            # Legacy fallback: accept activity_ids if present and valid.
-            for v in s.get("activity_ids", []):
-                if isinstance(v, str) and v in valid_ids and v not in ids:
-                    ids.append(v)
+
+            if mode == "all":
+                ids = list(all_ids)
+            elif mode == "none":
+                ids = []
+            else:
+                # mode == "indices" or unspecified — derive from the index list.
+                for v in s.get("activity_indices", []):
+                    try:
+                        idx = int(v)
+                    except (TypeError, ValueError):
+                        continue
+                    if 1 <= idx <= len(truncated_activities):
+                        ids.append(truncated_activities[idx - 1]["id"])
+                # Legacy fallback: accept activity_ids if present and valid.
+                for v in s.get("activity_ids", []):
+                    if isinstance(v, str) and v in valid_ids and v not in ids:
+                        ids.append(v)
+
             cleaned.append(
                 ScopeOption(
                     label=str(s.get("label", "Scope")).strip() or "Scope",
