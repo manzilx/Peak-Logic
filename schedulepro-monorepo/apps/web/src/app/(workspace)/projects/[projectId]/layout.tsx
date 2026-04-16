@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { Suspense } from "react";
 import type { Baseline } from "@schedulepro/contracts";
 import { getApiClient } from "../../../../lib/api/client";
 import { WorkspaceSidebar } from "../../../../components/layout/workspace-sidebar";
