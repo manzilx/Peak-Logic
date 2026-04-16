@@ -3364,54 +3364,81 @@ export function DelayAnalysisPanel({
                           color: "#475569",
                         }}
                       >
-                        {baselineFinish}
+                        {tiaResult?.baselineFinish ?? baselineFinish}
                       </div>
                     </div>
-                    <div
-                      style={{
-                        padding: "10px 14px",
-                        background: "#fef2f2",
-                        borderRadius: 8,
-                        flex: "1 1 140px",
-                        border:
-                          deltaDays > 0 ? "1px solid #fecaca" : undefined,
-                      }}
-                    >
-                      <div style={{ fontSize: 11, color: "#dc2626" }}>
-                        Scenario Finish
-                      </div>
-                      <div
-                        style={{
-                          fontSize: 16,
-                          fontWeight: 700,
-                          color: deltaDays > 0 ? "#dc2626" : "#16a34a",
-                        }}
-                      >
-                        {projectFinish}
-                      </div>
-                    </div>
-                    <div
-                      style={{
-                        padding: "10px 14px",
-                        background: deltaDays > 0 ? "#fee2e2" : "#f0fdf4",
-                        borderRadius: 8,
-                        flex: "1 1 140px",
-                      }}
-                      title="Iterative SCL Protocol preview: every selected event is applied chronologically against the previous CPM pass. This is the raw project-finish shift from ALL events (employer + contractor + neutral combined)."
-                    >
-                      <div style={{ fontSize: 11, color: "#64748b" }}>
-                        Total Slip
-                      </div>
-                      <div
-                        style={{
-                          fontSize: 16,
-                          fontWeight: 700,
-                          color: deltaDays > 0 ? "#dc2626" : "#16a34a",
-                        }}
-                      >
-                        {deltaDays > 0 ? `+${deltaDays}d` : "0d"}
-                      </div>
-                    </div>
+                    {(() => {
+                      // When the authoritative backend TIA has run, use its
+                      // Impacted Finish and total-slip figures so this card
+                      // matches the Impact Analysis / Waterfall / EOT Summary
+                      // tabs exactly. Fall back to the client-side simulator
+                      // only when TIA hasn't been run yet.
+                      const backendTotalSlip = tiaResult
+                        ? tiaResult.totalEmployerDelay +
+                          tiaResult.totalContractorDelay +
+                          tiaResult.totalNeutralDelay
+                        : null;
+                      const displayScenarioFinish =
+                        tiaResult?.impactedFinish ?? projectFinish;
+                      const displaySlip =
+                        backendTotalSlip !== null ? backendTotalSlip : deltaDays;
+                      return (
+                        <>
+                          <div
+                            style={{
+                              padding: "10px 14px",
+                              background: "#fef2f2",
+                              borderRadius: 8,
+                              flex: "1 1 140px",
+                              border:
+                                displaySlip > 0
+                                  ? "1px solid #fecaca"
+                                  : undefined,
+                            }}
+                          >
+                            <div style={{ fontSize: 11, color: "#dc2626" }}>
+                              Scenario Finish
+                            </div>
+                            <div
+                              style={{
+                                fontSize: 16,
+                                fontWeight: 700,
+                                color: displaySlip > 0 ? "#dc2626" : "#16a34a",
+                              }}
+                            >
+                              {displayScenarioFinish}
+                            </div>
+                          </div>
+                          <div
+                            style={{
+                              padding: "10px 14px",
+                              background:
+                                displaySlip > 0 ? "#fee2e2" : "#f0fdf4",
+                              borderRadius: 8,
+                              flex: "1 1 140px",
+                            }}
+                            title={
+                              tiaResult
+                                ? "Total Slip from the backend TIA — sum of impact_days across every event (employer + contractor + neutral). Matches the 'Total Delay' figure on the Impact Analysis tab."
+                                : "Iterative SCL Protocol preview: every selected event applied chronologically against the previous CPM pass. Raw project-finish shift from ALL events combined."
+                            }
+                          >
+                            <div style={{ fontSize: 11, color: "#64748b" }}>
+                              Total Slip{tiaResult ? "" : " (preview)"}
+                            </div>
+                            <div
+                              style={{
+                                fontSize: 16,
+                                fontWeight: 700,
+                                color: displaySlip > 0 ? "#dc2626" : "#16a34a",
+                              }}
+                            >
+                              {displaySlip > 0 ? `+${displaySlip}d` : "0d"}
+                            </div>
+                          </div>
+                        </>
+                      );
+                    })()}
                     {/* Authoritative Net EOT — reads directly from the
                         backend TIA result so it always matches the Impact
                         Analysis / Waterfall / EOT Summary tabs. Falls back to
@@ -3480,9 +3507,10 @@ export function DelayAnalysisPanel({
                         borderRadius: 8,
                         flex: "1 1 180px",
                       }}
+                      title="Change in the set of critical-path activities (zero/negative float) from the client-side simulator. For large schedules with many actualised activities this count can be approximate — the Net EOT / Total Slip numbers above are the claim-grade figures."
                     >
                       <div style={{ fontSize: 11, color: "#64748b" }}>
-                        Critical Path Change
+                        Critical Path Change{tiaResult ? " (preview)" : ""}
                       </div>
                       <div style={{ fontSize: 14, fontWeight: 700 }}>
                         <span style={{ color: "#dc2626" }}>
