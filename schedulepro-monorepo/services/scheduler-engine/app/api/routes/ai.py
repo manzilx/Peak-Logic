@@ -13,20 +13,83 @@ from app.services.rag_service import index_project, retrieve, chat, _get_xai, GR
 router = APIRouter()
 
 
-def _parse_llm_json(raw: str | None, finish_reason: str | None, endpoint: str) -> dict:
-    """Parse a JSON-mode LLM response, tolerating common reasoning-model quirks.
+def _repair_truncated_json(text: str) -> str | None:
+    """Attempt to repair a truncated JSON object by balancing brackets.
 
-    Grok's reasoning model occasionally emits a short preamble before the JSON
-    object (despite ``response_format={"type": "json_object"}``) or hits the
-    output cap mid-array. Both produce a ``json.JSONDecodeError`` from a naive
+    LLMs routinely hit output-token limits mid-array and leave us with
+    unbalanced ``{`` / ``[`` / open strings. This walks the text honouring
+    string/escape boundaries and appends the matching closers, then trims
+    any trailing incomplete element (e.g. half-typed number, dangling
+    ``,``). Returns the repaired JSON string, or None if repair isn't
+    possible (no opening brace, etc.).
+    """
+    start = text.find("{")
+    if start == -1:
+        return None
+
+    # Walk from the first `{`, tracking structural context.
+    stack: list[str] = []
+    in_string = False
+    escape = False
+    last_safe = start  # index just after the last completed value/key
+
+    for i in range(start, len(text)):
+        ch = text[i]
+        if escape:
+            escape = False
+            continue
+        if in_string:
+            if ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+                last_safe = i + 1
+            continue
+        if ch == '"':
+            in_string = True
+            continue
+        if ch in "{[":
+            stack.append(ch)
+        elif ch in "}]":
+            if stack and ((ch == "}" and stack[-1] == "{") or (ch == "]" and stack[-1] == "[")):
+                stack.pop()
+                last_safe = i + 1
+                if not stack:
+                    # Reached the outermost close — whatever follows is trailing
+                    # garbage we can drop.
+                    return text[start : i + 1]
+        elif ch in ",:" or ch.isspace():
+            # Structural punctuation — not a value; don't advance last_safe.
+            continue
+        else:
+            # Inside a value (number/literal). Move the safety marker forward
+            # so we can cleanly truncate before any half-written trailing value.
+            last_safe = i + 1
+
+    # We ran off the end mid-structure. Truncate back to the last safe point,
+    # strip any trailing comma/colon/whitespace, then close all open brackets.
+    candidate = text[start:last_safe].rstrip(" \t\r\n,:\u00a0")
+    if in_string:
+        candidate += '"'
+    for opener in reversed(stack):
+        candidate += "}" if opener == "{" else "]"
+    return candidate
+
+
+def _parse_llm_json(raw: str | None, finish_reason: str | None, endpoint: str) -> dict:
+    """Parse a JSON-mode LLM response, tolerating common model quirks.
+
+    Grok occasionally emits a short preamble before the JSON object
+    (despite ``response_format={"type": "json_object"}``) or hits the
+    output cap mid-array. Both produce ``JSONDecodeError`` from a naive
     ``json.loads`` even though the actual JSON is recoverable. This helper:
 
       1. Tries the raw text first (fast path).
-      2. Falls back to extracting the substring between the first ``{`` and the
-         matching last ``}``, which strips any leading reasoning chatter and
-         any trailing artefacts.
-      3. Raises a 502 with the finish reason + raw length so the frontend can
-         surface something actionable instead of a cryptic decoder error.
+      2. Falls back to substring between first ``{`` and last ``}`` (strips
+         reasoning preamble and trailing artefacts).
+      3. Falls back to ``_repair_truncated_json`` which balances brackets
+         and drops any half-written trailing element.
+      4. Raises a 502 with diagnostic detail if all three fail.
     """
     text = (raw or "").strip()
     if not text:
@@ -40,23 +103,45 @@ def _parse_llm_json(raw: str | None, finish_reason: str | None, endpoint: str) -
     except json.JSONDecodeError:
         pass
 
-    # Try to recover by isolating the outermost JSON object.
     start = text.find("{")
     end = text.rfind("}")
     if start != -1 and end > start:
-        candidate = text[start : end + 1]
         try:
-            return json.loads(candidate)
-        except json.JSONDecodeError as je:
+            return json.loads(text[start : end + 1])
+        except json.JSONDecodeError:
+            pass
+
+    # Last-ditch: balance unclosed brackets and re-parse.
+    repaired = _repair_truncated_json(text)
+    if repaired is not None:
+        try:
+            return json.loads(repaired)
+        except json.JSONDecodeError:
+            # Repair produced invalid JSON (e.g. truncation happened inside a
+            # key rather than inside a value). Try shrinking the repaired
+            # string back to progressively earlier comma/brace boundaries
+            # and reclose, in case dropping one more partial element lands
+            # us on a parseable prefix.
+            for boundary in (",", "{", "["):
+                cut = repaired.rfind(boundary)
+                while cut > 0:
+                    prefix = repaired[:cut].rstrip(" \t\r\n,:\u00a0")
+                    # Re-balance brackets on the shorter prefix.
+                    rebalanced = _repair_truncated_json(prefix)
+                    if rebalanced is not None:
+                        try:
+                            return json.loads(rebalanced)
+                        except json.JSONDecodeError:
+                            pass
+                    cut = repaired.rfind(boundary, 0, cut)
             raise HTTPException(
                 status_code=502,
                 detail=(
                     f"{endpoint}: AI returned malformed JSON (finish={finish_reason}, "
-                    f"len={len(text)}, recovered_len={len(candidate)}): {je}. "
-                    "This usually means the model truncated or wrapped the response — "
-                    "try a smaller activity list or pick activities manually."
+                    f"len={len(text)}, repaired_len={len(repaired)}): unable to "
+                    "recover. Try a smaller activity list or pick activities manually."
                 ),
-            ) from je
+            )
 
     raise HTTPException(
         status_code=502,
