@@ -20,7 +20,16 @@ async function bootstrap() {
     { logger: ["log", "error", "warn"] }
   );
 
-  app.enableCors();
+  // Explicitly allow the verbs the SDK uses. Without this the
+  // NestJS+Fastify default CORS can drop DELETE/PATCH preflight headers,
+  // which the browser then rejects with "Method X is not allowed by
+  // Access-Control-Allow-Methods".
+  app.enableCors({
+    origin: true,
+    credentials: true,
+    methods: ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With"],
+  });
 
   // Global observability hooks
   app.useGlobalInterceptors(new RequestLoggerInterceptor());
