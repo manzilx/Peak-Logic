@@ -3500,38 +3500,90 @@ export function DelayAnalysisPanel({
                           </div>
                         )}
                     </div>
-                    <div
-                      style={{
-                        padding: "10px 14px",
-                        background: "#f1f5f9",
-                        borderRadius: 8,
-                        flex: "1 1 180px",
-                      }}
-                      title="Change in the set of critical-path activities (zero/negative float) from the client-side simulator. For large schedules with many actualised activities this count can be approximate — the Net EOT / Total Slip numbers above are the claim-grade figures."
-                    >
-                      <div style={{ fontSize: 11, color: "#64748b" }}>
-                        Critical Path Change{tiaResult ? " (preview)" : ""}
-                      </div>
-                      <div style={{ fontSize: 14, fontWeight: 700 }}>
-                        <span style={{ color: "#dc2626" }}>
-                          +{criticalIdsAdded.length}
-                        </span>
-                        {" / "}
-                        <span style={{ color: "#16a34a" }}>
-                          −{criticalIdsRemoved.length}
-                        </span>
-                        <span
+                    {(() => {
+                      // How many of the backend's delay_impacts hit the
+                      // critical path? This is the answer users actually want
+                      // when they see "Critical Path Change". Falls back to
+                      // the simulator's added/removed diff when TIA hasn't
+                      // been run yet.
+                      const eventsOnCP = tiaResult
+                        ? tiaResult.delayImpacts.filter((d) => d.was_critical)
+                            .length
+                        : null;
+                      const eventsOffCP = tiaResult
+                        ? tiaResult.delayImpacts.length - (eventsOnCP ?? 0)
+                        : null;
+                      return (
+                        <div
                           style={{
-                            color: "#64748b",
-                            fontSize: 11,
-                            fontWeight: 400,
+                            padding: "10px 14px",
+                            background: "#f1f5f9",
+                            borderRadius: 8,
+                            flex: "1 1 180px",
                           }}
+                          title={
+                            tiaResult
+                              ? "How many delay events hit the critical path in the pre-delay schedule. Events that landed on the critical path push the project finish; events that hit non-critical activities only consume float."
+                              : "Diff in critical-path membership from the client-side simulator. Run TIA for the authoritative figure."
+                          }
                         >
-                          {" "}
-                          activities
-                        </span>
-                      </div>
-                    </div>
+                          <div style={{ fontSize: 11, color: "#64748b" }}>
+                            {tiaResult
+                              ? "Events Hitting Critical Path"
+                              : "Critical Path Change (preview)"}
+                          </div>
+                          {tiaResult ? (
+                            <div
+                              style={{ fontSize: 14, fontWeight: 700 }}
+                            >
+                              <span
+                                style={{
+                                  color:
+                                    (eventsOnCP ?? 0) > 0
+                                      ? "#dc2626"
+                                      : "#16a34a",
+                                }}
+                              >
+                                {eventsOnCP}
+                              </span>
+                              <span
+                                style={{
+                                  color: "#64748b",
+                                  fontSize: 11,
+                                  fontWeight: 400,
+                                }}
+                              >
+                                {" "}
+                                of {tiaResult.delayImpacts.length} events
+                                {(eventsOffCP ?? 0) > 0
+                                  ? ` (${eventsOffCP} off-path)`
+                                  : ""}
+                              </span>
+                            </div>
+                          ) : (
+                            <div style={{ fontSize: 14, fontWeight: 700 }}>
+                              <span style={{ color: "#dc2626" }}>
+                                +{criticalIdsAdded.length}
+                              </span>
+                              {" / "}
+                              <span style={{ color: "#16a34a" }}>
+                                −{criticalIdsRemoved.length}
+                              </span>
+                              <span
+                                style={{
+                                  color: "#64748b",
+                                  fontSize: 11,
+                                  fontWeight: 400,
+                                }}
+                              >
+                                {" "}
+                                activities
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {/* Gantt body: flex layout, label col + timeline col */}
