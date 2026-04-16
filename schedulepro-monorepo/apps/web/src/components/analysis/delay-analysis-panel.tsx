@@ -1544,7 +1544,7 @@ export function DelayAnalysisPanel({
         parts.push(
           `Gap vs backend Net EOT: ${diff >= 0 ? "+" : ""}${diff}d ` +
             `(backend ${tiaResult.netEot}d − preview ${ganttData.netEotSlip}d). ` +
-            `A small residual gap is possible because the backend runs CPM from the ORIGINAL baseline (BL-0) snapshot whereas this preview runs from the CURRENT DB dates.`
+            `A residual gap is possible when the backend runs against a selected baseline snapshot (Base Schedule dropdown) while the preview runs against the current DB dates, or from modelling differences (progress-aware remaining duration, constraint handling) between the backend CPM and the client-side simulator. The backend number is authoritative.`
         );
       }
 
@@ -2703,6 +2703,7 @@ export function DelayAnalysisPanel({
                 <div
                   className="card"
                   style={{ flex: 1, textAlign: "center" }}
+                  title="Sum of impact_days across every event (employer + contractor + neutral). This is the raw project-finish movement caused by all events combined, not the EOT entitlement."
                 >
                   <div style={{ fontSize: 13, color: "#64748b" }}>
                     Total Delay
@@ -2712,6 +2713,31 @@ export function DelayAnalysisPanel({
                       tiaResult.totalContractorDelay +
                       tiaResult.totalNeutralDelay}
                     d
+                  </div>
+                </div>
+                <div
+                  className="card"
+                  style={{
+                    flex: 1,
+                    textAlign: "center",
+                    background:
+                      tiaResult.netEot > 0 ? "#fef3c7" : "#f0fdf4",
+                    border:
+                      tiaResult.netEot > 0 ? "1px solid #fde68a" : undefined,
+                  }}
+                  title="Net EOT = employer + neutral delays per SCL Protocol. Same number shown on the Critical Path Impact, Waterfall, and EOT Summary tabs."
+                >
+                  <div style={{ fontSize: 13, color: "#a16207" }}>
+                    Net EOT
+                  </div>
+                  <div
+                    style={{
+                      fontSize: "1.25rem",
+                      fontWeight: 700,
+                      color: tiaResult.netEot > 0 ? "#a16207" : "#16a34a",
+                    }}
+                  >
+                    {tiaResult.netEot > 0 ? `+${tiaResult.netEot}d` : "0d"}
                   </div>
                 </div>
               </div>
@@ -3292,14 +3318,18 @@ export function DelayAnalysisPanel({
                       }}
                     >
                       <strong>Methodology:</strong> this preview runs the SCL
-                      Protocol iterative method — every selected event is
-                      applied chronologically against the schedule that existed
-                      when it hit, with a fresh CPM pass between events. The{" "}
-                      <strong>Total Slip</strong> is the raw project-finish
-                      shift from all events combined. The{" "}
-                      <strong>Net EOT Slip</strong> excludes contractor-caused
-                      events and matches the Net EOT figure on the Impact
-                      Analysis tab (employer + neutral only, per SCL Protocol).
+                      Protocol iterative method client-side — every selected
+                      event is applied chronologically against the schedule
+                      that existed when it hit, with a fresh CPM pass between
+                      events. When Time Impact Analysis has been run, the{" "}
+                      <strong>Net EOT</strong> card below displays the
+                      authoritative backend number (same value shown on the
+                      Impact Analysis, Waterfall and EOT Summary tabs). The{" "}
+                      <strong>Preview Slip</strong> is the client-side
+                      calculation — it should match the backend number; any
+                      residual gap comes from the preview running against the
+                      current DB dates while the backend may have run against
+                      a selected baseline snapshot.
                     </p>
                   </div>
 
@@ -3378,35 +3408,66 @@ export function DelayAnalysisPanel({
                         {deltaDays > 0 ? `+${deltaDays}d` : "0d"}
                       </div>
                     </div>
+                    {/* Authoritative Net EOT — reads directly from the
+                        backend TIA result so it always matches the Impact
+                        Analysis / Waterfall / EOT Summary tabs. Falls back to
+                        the client-side preview when TIA hasn't been run yet. */}
                     <div
                       style={{
                         padding: "10px 14px",
                         background:
-                          ganttData.netEotSlip > 0 ? "#fef3c7" : "#f0fdf4",
+                          (tiaResult?.netEot ?? ganttData.netEotSlip) > 0
+                            ? "#fef3c7"
+                            : "#f0fdf4",
                         borderRadius: 8,
                         flex: "1 1 140px",
                         border:
-                          ganttData.netEotSlip > 0
+                          (tiaResult?.netEot ?? ganttData.netEotSlip) > 0
                             ? "1px solid #fde68a"
                             : undefined,
                       }}
-                      title="Net EOT Slip excludes contractor-responsible events (per SCL Protocol, contractor-caused delays earn no EOT). This figure should match the Net EOT number shown on the Impact Analysis tab."
+                      title={
+                        tiaResult
+                          ? "Net EOT from the backend TIA — the authoritative number shared with the Impact Analysis, Waterfall and EOT Summary tabs."
+                          : "Net EOT preview from the client-side iterative simulator. Run Time Impact Analysis for the authoritative backend figure."
+                      }
                     >
                       <div style={{ fontSize: 11, color: "#a16207" }}>
-                        Net EOT Slip
+                        Net EOT{tiaResult ? "" : " (preview)"}
                       </div>
                       <div
                         style={{
                           fontSize: 16,
                           fontWeight: 700,
                           color:
-                            ganttData.netEotSlip > 0 ? "#a16207" : "#16a34a",
+                            (tiaResult?.netEot ?? ganttData.netEotSlip) > 0
+                              ? "#a16207"
+                              : "#16a34a",
                         }}
                       >
-                        {ganttData.netEotSlip > 0
-                          ? `+${ganttData.netEotSlip}d`
-                          : "0d"}
+                        {(() => {
+                          const v = tiaResult?.netEot ?? ganttData.netEotSlip;
+                          return v > 0 ? `+${v}d` : "0d";
+                        })()}
                       </div>
+                      {tiaResult &&
+                        tiaResult.netEot !== ganttData.netEotSlip && (
+                          <div
+                            style={{
+                              marginTop: 4,
+                              fontSize: 10,
+                              color: "#92400e",
+                              fontStyle: "italic",
+                            }}
+                            title={`Backend TIA: ${tiaResult.netEot}d · Preview: ${ganttData.netEotSlip}d. Residual gap is usually float/constraint modelling differences between the backend CPM and the client-side simulator, or the backend running against a baseline while the preview runs against current DB dates.`}
+                          >
+                            preview diff:{" "}
+                            {ganttData.netEotSlip - tiaResult.netEot >= 0
+                              ? "+"
+                              : ""}
+                            {ganttData.netEotSlip - tiaResult.netEot}d
+                          </div>
+                        )}
                     </div>
                     <div
                       style={{
@@ -4075,9 +4136,80 @@ export function DelayAnalysisPanel({
             </div>
           ) : (
             <div className="card">
-              <h3 style={{ marginBottom: "1rem" }}>
+              <h3 style={{ marginBottom: "0.5rem" }}>
                 Delay Waterfall — SCL Protocol
               </h3>
+
+              {/* Summary strip — shows the same Net EOT as Impact Analysis,
+                  Critical Path Impact, and EOT Summary, so users can quickly
+                  reconcile the four tabs. */}
+              <div
+                style={{
+                  display: "flex",
+                  gap: 12,
+                  marginBottom: "1.25rem",
+                  flexWrap: "wrap",
+                }}
+              >
+                <div
+                  style={{
+                    padding: "10px 14px",
+                    background: "#f1f5f9",
+                    borderRadius: 8,
+                    flex: "1 1 160px",
+                  }}
+                  title="Sum of every event's delta_days — includes contractor-caused slip. This is the raw project-finish movement, not the EOT entitlement."
+                >
+                  <div style={{ fontSize: 11, color: "#64748b" }}>
+                    Cumulative Project Slip
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 16,
+                      fontWeight: 700,
+                      color:
+                        tiaResult.waterfallSteps.reduce(
+                          (acc, s) => acc + s.delta_days,
+                          0
+                        ) > 0
+                          ? "#dc2626"
+                          : "#16a34a",
+                    }}
+                  >
+                    {(() => {
+                      const sum = tiaResult.waterfallSteps.reduce(
+                        (acc, s) => acc + s.delta_days,
+                        0
+                      );
+                      return sum > 0 ? `+${sum}d` : "0d";
+                    })()}
+                  </div>
+                </div>
+                <div
+                  style={{
+                    padding: "10px 14px",
+                    background: tiaResult.netEot > 0 ? "#fef3c7" : "#f0fdf4",
+                    border:
+                      tiaResult.netEot > 0 ? "1px solid #fde68a" : undefined,
+                    borderRadius: 8,
+                    flex: "1 1 160px",
+                  }}
+                  title="Net EOT = employer + neutral delays per SCL Protocol. Same number shown on Impact Analysis, Critical Path Impact, and EOT Summary tabs."
+                >
+                  <div style={{ fontSize: 11, color: "#a16207" }}>
+                    Net EOT (matches other tabs)
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 16,
+                      fontWeight: 700,
+                      color: tiaResult.netEot > 0 ? "#a16207" : "#16a34a",
+                    }}
+                  >
+                    {tiaResult.netEot > 0 ? `+${tiaResult.netEot}d` : "0d"}
+                  </div>
+                </div>
+              </div>
 
               {/* Waterfall Chart */}
               <div style={{ marginBottom: "1.5rem" }}>
