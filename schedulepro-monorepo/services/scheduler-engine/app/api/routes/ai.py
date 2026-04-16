@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from app.services.rag_service import index_project, retrieve, chat, _get_xai, GROK_MODEL, GROK_REASONING_MODEL
+from app.services.rag_service import index_project, retrieve, chat, _get_xai, GROK_MODEL
 
 router = APIRouter()
 
@@ -199,13 +199,14 @@ def suggest_activities_endpoint(payload: SuggestActivitiesRequest):
 
         xai = _get_xai()
         response = xai.chat.completions.create(
-            model=GROK_REASONING_MODEL,  # reasoning model for accuracy
+            # Non-reasoning model: structured extraction, not deep reasoning.
+            # The reasoning model burned the entire token budget on internal
+            # reasoning and returned a 250-char truncated stub.
+            model=GROK_MODEL,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.1,
-            # 8000 leaves headroom for ~150 UUIDs (~38 chars each) plus
-            # reasoning tokens. The previous 2000 cap silently truncated
-            # JSON for any non-trivial activity list.
-            max_tokens=8000,
+            # 4000 covers ~100 UUIDs of output comfortably.
+            max_tokens=4000,
             response_format={"type": "json_object"},
         )
 
@@ -313,14 +314,16 @@ def identify_delay_scope_endpoint(payload: IdentifyScopeRequest):
 
         xai = _get_xai()
         response = xai.chat.completions.create(
-            model=GROK_REASONING_MODEL,
+            # Non-reasoning model: see /ai/suggest-activities for the
+            # rationale. With the reasoning model, max_tokens was being
+            # consumed entirely by internal reasoning and the visible
+            # output was truncated mid-word at ~250 chars.
+            model=GROK_MODEL,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.1,
-            # 16000 is the practical Grok-4-1-fast output ceiling. Each scope
-            # may enumerate dozens of 36-char UUIDs, so a 6-scope response
-            # with an "Entire site"-style bucket can easily exceed 5–10k
-            # output tokens before reasoning overhead.
-            max_tokens=16000,
+            # 8000 leaves headroom for several scopes each enumerating
+            # dozens of 36-char UUIDs.
+            max_tokens=8000,
             response_format={"type": "json_object"},
         )
 
@@ -395,7 +398,9 @@ def enhance_tia_endpoint(payload: EnhanceTiaRequest):
 
         xai = _get_xai()
         response = xai.chat.completions.create(
-            model=GROK_REASONING_MODEL,  # reasoning model for accuracy
+            # Non-reasoning model: structured narrative output, not deep
+            # reasoning. See /ai/suggest-activities for the rationale.
+            model=GROK_MODEL,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.2,
             max_tokens=3000,
