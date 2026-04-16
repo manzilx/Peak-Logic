@@ -380,6 +380,8 @@ def _generate_narrative(
     concurrent_names: List[str],
     eot_entitled: int,
     affected_codes: List[str],
+    moved_count: int = -1,
+    affected_count: int = 0,
 ) -> str:
     """Generate a human-readable narrative per SCL Protocol."""
     resp = event["responsibility"]
@@ -407,12 +409,44 @@ def _generate_narrative(
             f"Affected activities had {float_before}d total float before the delay."
         )
 
+    # Distinguish three outcomes per SCL Protocol:
+    #   - impact > 0: delay pushed the project finish
+    #   - impact = 0 AND float_consumed > 0: float absorbed the push
+    #   - impact = 0 AND float_consumed = 0: delay did not bind to the
+    #     selected activities (completed, or planned outside the delay window)
+    float_consumed = max(0, float_before - float_after)
+    delay_did_not_bind = impact_days == 0 and float_consumed == 0
+
     if impact_days > 0:
         parts.append(
-            f"Net impact on project completion: +{impact_days} calendar days."
+            f"Net impact on project completion: +{impact_days} working days."
+        )
+    elif float_consumed > 0:
+        parts.append(
+            f"No impact on project completion date — {float_consumed}d of "
+            f"activity float absorbed the delay."
         )
     else:
-        parts.append("No impact on project completion date (absorbed by float).")
+        # Delay had no effect on the schedule. Most common causes:
+        #   - All selected activities are already COMPLETE (can't un-finish).
+        #   - Selected activities are NOT_STARTED but planned to begin AFTER
+        #     the delay window ends.
+        #   - Selected activities are IN_PROGRESS but Project.dataDate is not
+        #     set, so the CPM pins them in place (legacy mode).
+        if moved_count >= 0 and affected_count > 0:
+            parts.append(
+                f"No impact on project completion: 0 of {affected_count} "
+                f"selected activities were rescheduled by this delay. Most "
+                f"likely they are already complete or planned outside the "
+                f"delay window — re-check the activity selection."
+            )
+        else:
+            parts.append(
+                "No impact on project completion: the delay did not bind to "
+                "the selected activities. Verify that the affected activities "
+                "are not already complete and that their planned/remaining "
+                "work overlaps the delay window."
+            )
 
     if concurrent_names:
         parts.append(
@@ -425,8 +459,16 @@ def _generate_narrative(
             parts.append(
                 f"Employer-responsible delay — Contractor entitled to {eot_entitled}d EOT."
             )
+        elif delay_did_not_bind:
+            parts.append(
+                "Employer-responsible delay — no EOT impact (delay did not affect "
+                "the current schedule)."
+            )
         else:
-            parts.append("Employer-responsible delay — no EOT impact (absorbed by float).")
+            parts.append(
+                f"Employer-responsible delay — no EOT impact "
+                f"({float_consumed}d absorbed by activity float)."
+            )
     elif resp == "CONTRACTOR":
         parts.append("Contractor-responsible delay — no EOT entitlement.")
         if concurrent_names:
@@ -588,6 +630,21 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             )
             float_consumed = max(0, min_float_before - min_float_after)
 
+            # Did the delay actually bind? Compare pre vs post ES for every
+            # affected activity. If zero activities moved, the synthetic
+            # suspension predecessor / LATE_START push had no effect —
+            # usually because selected activities are already complete or
+            # planned outside the delay window.
+            moved_count = 0
+            for aid in affected_ids:
+                pre_es = pre_cpm.early_start.get(aid)
+                post_es = post_cpm.early_start.get(aid)
+                if pre_es and post_es and post_es != pre_es:
+                    moved_count += 1
+            unbound = (
+                len(affected_ids) > 0 and moved_count == 0 and impact_days == 0
+            )
+
             # Detect concurrency (Malmaison)
             concurrent = _detect_concurrency(events, idx)
 
@@ -650,6 +707,8 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 concurrent,
                 eot_entitled,
                 affected_codes,
+                moved_count=moved_count,
+                affected_count=len(affected_ids),
             )
 
             delay_impacts.append(DelayImpactResponse(
