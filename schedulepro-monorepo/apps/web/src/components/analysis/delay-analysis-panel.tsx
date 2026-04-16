@@ -381,6 +381,15 @@ export function DelayAnalysisPanel({
   const [aiEnhancement, setAiEnhancement] = useState<AiEnhancement | null>(null);
   const [isEnhancing, setIsEnhancing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // ── Base Schedule Selector (SCL Protocol methodology) ──
+  // "__CURRENT__" = contemporaneous TIA (SCL §14.4, recommended).
+  // A real baseline id = windows-style retrospective TIA against that snapshot.
+  const [availableBaselines, setAvailableBaselines] = useState<
+    { id: string; name: string; baselineType: string; createdAt: string; isActive: boolean }[]
+  >([]);
+  const [selectedBaselineId, setSelectedBaselineId] = useState<string>("__CURRENT__");
+  const [showMethodologyInfo, setShowMethodologyInfo] = useState(false);
   const [activeTab, setActiveTab] = useState<
     "events" | "results" | "gantt" | "waterfall" | "eot" | "ai"
   >("events");
@@ -799,6 +808,33 @@ export function DelayAnalysisPanel({
       criticalIdsRemoved,
     };
   }, [ganttSimResult, baselineSimActivities, baselineCpm, ganttEventIds, delayEvents, workCalendar]);
+
+  // Load available baselines for this project so the user can pick which
+  // snapshot TIA runs against. Default stays "Current Schedule" per SCL §14.4.
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listBaselines(projectId)
+      .then((list) => {
+        if (cancelled) return;
+        setAvailableBaselines(
+          list.map((b) => ({
+            id: b.id,
+            name: b.name,
+            baselineType: b.baselineType,
+            createdAt: b.createdAt,
+            isActive: b.isActive,
+          }))
+        );
+      })
+      .catch(() => {
+        // Silent — baseline listing is optional. User keeps the "Current
+        // Schedule" default.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, projectId]);
 
   // Auto-select every delay event that has affected activities on first load
   // so the Gantt preview starts with the combined impact of all events.
@@ -1319,6 +1355,7 @@ export function DelayAnalysisPanel({
       const result = await runTiaAction({
         projectId,
         delayEventIds: delayEvents.map((e) => e.id),
+        baselineId: selectedBaselineId,
       });
 
       if (result.status === "failed") {
@@ -1344,7 +1381,7 @@ export function DelayAnalysisPanel({
     } finally {
       setIsRunningTia(false);
     }
-  }, [projectId, delayEvents]);
+  }, [projectId, delayEvents, selectedBaselineId]);
 
   // ── AI Enhance TIA Results ──
   const enhanceTia = useCallback(async () => {
@@ -1732,10 +1769,81 @@ export function DelayAnalysisPanel({
               justifyContent: "space-between",
               alignItems: "center",
               marginBottom: "1rem",
+              gap: 12,
+              flexWrap: "wrap",
             }}
           >
-            <h3>Delay Events</h3>
-            <div style={{ display: "flex", gap: 8 }}>
+            <h3 style={{ margin: 0 }}>Delay Events</h3>
+            <div
+              style={{
+                display: "flex",
+                gap: 8,
+                alignItems: "center",
+                flexWrap: "wrap",
+              }}
+            >
+              {/* Base Schedule selector (SCL Protocol §14.4) */}
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  fontSize: 13,
+                  fontWeight: 600,
+                  color: "#475569",
+                }}
+              >
+                Base schedule:
+                <select
+                  value={selectedBaselineId}
+                  onChange={(e) => setSelectedBaselineId(e.target.value)}
+                  style={{
+                    padding: "6px 10px",
+                    borderRadius: 6,
+                    border: "1px solid #cbd5e1",
+                    background: "#fff",
+                    fontSize: 13,
+                    minWidth: 220,
+                    cursor: "pointer",
+                  }}
+                  title="Which schedule snapshot TIA uses as the pre-delay state. 'Current Schedule' is the SCL Protocol §14.4 contemporaneous default."
+                >
+                  <option value="__CURRENT__">
+                    Current Schedule (contemporaneous, recommended)
+                  </option>
+                  {availableBaselines.length > 0 && (
+                    <optgroup label="Baselines (windows-style retrospective)">
+                      {availableBaselines.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name} — {b.baselineType}
+                          {b.isActive ? " (active)" : ""}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+              </label>
+              <button
+                type="button"
+                onClick={() => setShowMethodologyInfo((v) => !v)}
+                title="TIA methodology (SCL Protocol 2nd Edition)"
+                aria-label="Methodology info"
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: "50%",
+                  border: "1px solid #cbd5e1",
+                  background: showMethodologyInfo ? "#1e293b" : "#f8fafc",
+                  color: showMethodologyInfo ? "#fff" : "#475569",
+                  cursor: "pointer",
+                  fontWeight: 700,
+                  fontSize: 14,
+                  lineHeight: 1,
+                  padding: 0,
+                }}
+              >
+                i
+              </button>
               <Button
                 onClick={runTia}
                 disabled={delayEvents.length === 0 || isRunningTia}
@@ -1761,6 +1869,98 @@ export function DelayAnalysisPanel({
               </Button>
             </div>
           </div>
+
+          {/* ── Methodology popover ── */}
+          {showMethodologyInfo && (
+            <div
+              className="card"
+              style={{
+                marginBottom: "1rem",
+                padding: "14px 18px",
+                background: "#f8fafc",
+                border: "1px solid #cbd5e1",
+                fontSize: 13,
+                lineHeight: 1.55,
+                color: "#1e293b",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "flex-start",
+                  gap: 12,
+                }}
+              >
+                <div style={{ flex: 1 }}>
+                  <div
+                    style={{
+                      fontWeight: 700,
+                      fontSize: 14,
+                      marginBottom: 6,
+                    }}
+                  >
+                    TIA Methodology — SCL Protocol 2nd Edition §14.4
+                  </div>
+                  <p style={{ margin: "0 0 8px 0" }}>
+                    This engine runs <strong>Iterative Time Impact Analysis</strong>.
+                    Delay events are inserted one at a time into the selected
+                    base schedule, a full CPM pass runs after each event, and the
+                    incremental project-finish slip is attributed to that event.
+                    EOT entitlement is the float-absorbed impact — not the raw
+                    delay duration.
+                  </p>
+                  <ul
+                    style={{
+                      margin: "0 0 8px 18px",
+                      padding: 0,
+                    }}
+                  >
+                    <li>
+                      <strong>Current Schedule</strong> (default) — SCL-compliant
+                      contemporaneous TIA. Uses the live updated programme
+                      immediately prior to each delay event, with progress and
+                      actuals preserved. Best for prospective / &quot;what-if this
+                      delay lands now&quot; analysis.
+                    </li>
+                    <li>
+                      <strong>Baseline snapshot</strong> — windows-style retrospective
+                      TIA against a stored baseline. Use when claiming for delays
+                      that landed between two baseline updates.
+                    </li>
+                  </ul>
+                  <p
+                    style={{
+                      margin: 0,
+                      fontStyle: "italic",
+                      color: "#64748b",
+                      fontSize: 12,
+                    }}
+                  >
+                    Concurrency is detected per the Malmaison dominant-cause test.
+                    Events are applied in chronological order; changing the order
+                    changes per-event attribution but not the net EOT.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowMethodologyInfo(false)}
+                  aria-label="Close methodology info"
+                  style={{
+                    background: "transparent",
+                    border: "none",
+                    cursor: "pointer",
+                    fontSize: 18,
+                    color: "#64748b",
+                    padding: 4,
+                    lineHeight: 1,
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* New Event Form */}
           {showForm && (

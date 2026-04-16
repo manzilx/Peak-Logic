@@ -132,20 +132,35 @@ def _load_project_data(session: Session, project_id: str) -> dict:
     }
 
 
+CURRENT_SCHEDULE_SENTINEL = "__CURRENT__"
+
+
 def _load_baseline_activities(
     session: Session,
     project_id: str,
     baseline_id: Optional[str] = None,
 ) -> Optional[dict]:
-    """Load activities from the ORIGINAL (or specified) baseline.
+    """Load activities from a baseline, or return None to use the current schedule.
 
-    Returns a dict mapping activityId → baseline snapshot data,
-    or None if no suitable baseline exists.
+    - ``baseline_id = None``       → legacy behaviour: try ORIGINAL baseline,
+                                     fall back to current if no ORIGINAL exists.
+    - ``baseline_id = "__CURRENT__"`` → skip any baseline overlay; run TIA against
+                                     the live updated schedule (SCL Protocol
+                                     §14.4 contemporaneous TIA).
+    - ``baseline_id = <specific>`` → use that baseline snapshot as the base
+                                     schedule (useful for windows-style
+                                     retrospective analysis).
+
+    Returns a dict mapping activityId → baseline snapshot data, or None when
+    no baseline should be overlaid.
     """
+    if baseline_id == CURRENT_SCHEDULE_SENTINEL:
+        return None
+
     if baseline_id:
         bl = session.query(Baseline).filter(Baseline.id == baseline_id).first()
     else:
-        # Find the ORIGINAL baseline (BL-0) for this project
+        # Legacy default: Find the ORIGINAL baseline (BL-0) for this project
         bl = (
             session.query(Baseline)
             .filter(

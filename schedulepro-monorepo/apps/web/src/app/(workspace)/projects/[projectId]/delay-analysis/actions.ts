@@ -5,14 +5,24 @@ const ENGINE_URL = process.env.SCHEDULER_ENGINE_URL ?? "http://localhost:8000";
 export async function runTiaAction(input: {
   projectId: string;
   delayEventIds: string[];
+  // Pass "__CURRENT__" for SCL Protocol §14.4 contemporaneous TIA (live updated
+  // schedule as the base). Pass a real baseline id for windows-style
+  // retrospective TIA against that snapshot. Null/undefined gives legacy
+  // behaviour (try ORIGINAL baseline, fall back to current).
+  baselineId?: string | null;
 }) {
+  const body: Record<string, unknown> = {
+    project_id: input.projectId,
+    delay_event_ids: input.delayEventIds,
+  };
+  if (input.baselineId) {
+    body.baseline_id = input.baselineId;
+  }
+
   const res = await fetch(`${ENGINE_URL}/tia/run`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      project_id: input.projectId,
-      delay_event_ids: input.delayEventIds,
-    }),
+    body: JSON.stringify(body),
   });
 
   if (!res.ok) {
