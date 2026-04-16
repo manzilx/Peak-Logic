@@ -25,6 +25,8 @@ export default async function DelayAnalysisPage({ params }: Props) {
     plannedStart: string | null;
     earlyStart: string | null;
     earlyFinish: string | null;
+    actualStart: string | null;
+    actualFinish: string | null;
     percentComplete: number;
   }> = [];
   let dependencies: Array<{
@@ -99,6 +101,8 @@ export default async function DelayAnalysisPage({ params }: Props) {
           null,
         earlyStart: (raw.earlyStart as string | null) ?? null,
         earlyFinish: (raw.earlyFinish as string | null) ?? null,
+        actualStart: (raw.actualStart as string | null) ?? null,
+        actualFinish: (raw.actualFinish as string | null) ?? null,
         percentComplete: (raw.percentComplete as number) ?? 0,
       };
     });

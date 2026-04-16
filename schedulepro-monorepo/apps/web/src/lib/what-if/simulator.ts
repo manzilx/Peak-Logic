@@ -42,6 +42,8 @@ export interface SimActivity {
   plannedStart: string | null;
   earlyStart: string | null;
   earlyFinish: string | null;
+  actualStart?: string | null;
+  actualFinish?: string | null;
   totalFloat: number | null;
   isCritical: boolean;
   status: string;
@@ -254,9 +256,57 @@ function runForwardPassInner(
   const notBeforeMap = new Map<string, Date>();
   const state = new Map<string, ActState>();
 
+  // Activities that are pinned to their actual dates (completed or in-progress
+  // without a data_date override). The backend CPM short-circuits these and
+  // ignores all predecessor / constraint logic — we do the same here so the
+  // Critical Path Impact preview agrees with the forensic TIA engine. Without
+  // this, completed activities get rescheduled from scratch and every
+  // downstream row shows a bogus full-cascade delta.
+  const pinnedIds = new Set<string>();
+
   for (const id of order) {
     const a = actMap.get(id);
     if (!a) continue;
+
+    // ── Pin fully-completed activities to (actualStart → actualFinish). ──
+    const actStart = parseDate(a.actualStart ?? null);
+    const actFinish = parseDate(a.actualFinish ?? null);
+    if (actStart && actFinish) {
+      const es = snapToWorkingDay(actStart, cc);
+      const ef = snapToWorkingDay(actFinish, cc);
+      state.set(id, {
+        start: es,
+        finish: ef,
+        duration: a.duration,
+        lateStart: es,
+        lateFinish: ef,
+        totalFloat: 0,
+      });
+      pinnedIds.add(id);
+      continue;
+    }
+
+    // ── Pin in-progress activities (actualStart only) to preserve the ES.
+    //    Matches the backend's legacy pin-it behavior when Project.dataDate
+    //    is not set. If dataDate is set, the backend does smarter
+    //    progress-aware rescheduling — we don't replicate that here for the
+    //    client preview, but we at least stop treating the activity like it
+    //    hasn't started yet. ──
+    if (actStart && !actFinish) {
+      const es = snapToWorkingDay(actStart, cc);
+      const ef = computeFinish(es, a.duration, cc);
+      state.set(id, {
+        start: es,
+        finish: ef,
+        duration: a.duration,
+        lateStart: es,
+        lateFinish: ef,
+        totalFloat: 0,
+      });
+      pinnedIds.add(id);
+      continue;
+    }
+
     const rawStart = parseDate(a.plannedStart) ?? projectOrigin;
     const start = snapToWorkingDay(rawStart, cc);
     let duration = a.duration;
@@ -300,6 +350,11 @@ function runForwardPassInner(
     const cur = state.get(id);
     const a = actMap.get(id);
     if (!cur || !a) continue;
+
+    // Pinned activities (completed or in-progress) ignore all predecessor
+    // constraints — they already happened or are happening, and their
+    // dates are facts, not planning candidates.
+    if (pinnedIds.has(id)) continue;
 
     const preds = depsBySucc.get(id) ?? [];
     let bestStart = cur.start;

@@ -36,6 +36,8 @@ interface Activity {
   plannedStart?: string | null;
   earlyStart?: string | null;
   earlyFinish?: string | null;
+  actualStart?: string | null;
+  actualFinish?: string | null;
   percentComplete?: number;
 }
 
@@ -449,6 +451,8 @@ export function DelayAnalysisPanel({
         plannedStart: a.plannedStart ?? a.earlyStart ?? null,
         earlyStart: a.earlyStart ?? null,
         earlyFinish: a.earlyFinish ?? null,
+        actualStart: a.actualStart ?? null,
+        actualFinish: a.actualFinish ?? null,
         totalFloat: a.totalFloat,
         isCritical: a.isCritical,
         status: a.status,
