@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -9,6 +11,60 @@ from pydantic import BaseModel
 from app.services.rag_service import index_project, retrieve, chat, _get_xai, GROK_MODEL, GROK_REASONING_MODEL
 
 router = APIRouter()
+
+
+def _parse_llm_json(raw: str | None, finish_reason: str | None, endpoint: str) -> dict:
+    """Parse a JSON-mode LLM response, tolerating common reasoning-model quirks.
+
+    Grok's reasoning model occasionally emits a short preamble before the JSON
+    object (despite ``response_format={"type": "json_object"}``) or hits the
+    output cap mid-array. Both produce a ``json.JSONDecodeError`` from a naive
+    ``json.loads`` even though the actual JSON is recoverable. This helper:
+
+      1. Tries the raw text first (fast path).
+      2. Falls back to extracting the substring between the first ``{`` and the
+         matching last ``}``, which strips any leading reasoning chatter and
+         any trailing artefacts.
+      3. Raises a 502 with the finish reason + raw length so the frontend can
+         surface something actionable instead of a cryptic decoder error.
+    """
+    text = (raw or "").strip()
+    if not text:
+        raise HTTPException(
+            status_code=502,
+            detail=f"{endpoint}: AI returned empty content (finish={finish_reason}).",
+        )
+
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+
+    # Try to recover by isolating the outermost JSON object.
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        candidate = text[start : end + 1]
+        try:
+            return json.loads(candidate)
+        except json.JSONDecodeError as je:
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    f"{endpoint}: AI returned malformed JSON (finish={finish_reason}, "
+                    f"len={len(text)}, recovered_len={len(candidate)}): {je}. "
+                    "This usually means the model truncated or wrapped the response — "
+                    "try a smaller activity list or pick activities manually."
+                ),
+            ) from je
+
+    raise HTTPException(
+        status_code=502,
+        detail=(
+            f"{endpoint}: AI response was not JSON (finish={finish_reason}, "
+            f"len={len(text)}). First 120 chars: {text[:120]!r}"
+        ),
+    )
 
 
 class IndexRequest(BaseModel):
@@ -113,8 +169,6 @@ class SuggestActivitiesResponse(BaseModel):
 def suggest_activities_endpoint(payload: SuggestActivitiesRequest):
     """Use AI to suggest which activities are most likely affected by a delay event."""
     try:
-        import json
-
         # Cap activity list to keep prompt under token limits.
         # Each line is ~80-120 chars, so 800 ≈ 20-30k input tokens — well within Grok's context.
         MAX_ACTIVITIES = 800
@@ -148,12 +202,18 @@ def suggest_activities_endpoint(payload: SuggestActivitiesRequest):
             model=GROK_REASONING_MODEL,  # reasoning model for accuracy
             messages=[{"role": "user", "content": prompt}],
             temperature=0.1,
-            max_tokens=2000,
+            # 8000 leaves headroom for ~150 UUIDs (~38 chars each) plus
+            # reasoning tokens. The previous 2000 cap silently truncated
+            # JSON for any non-trivial activity list.
+            max_tokens=8000,
             response_format={"type": "json_object"},
         )
 
-        result_text = response.choices[0].message.content
-        result = json.loads(result_text)
+        result = _parse_llm_json(
+            response.choices[0].message.content,
+            response.choices[0].finish_reason if response.choices else None,
+            "/ai/suggest-activities",
+        )
 
         reasoning = result.get("reasoning", "")
         if was_truncated:
@@ -166,6 +226,8 @@ def suggest_activities_endpoint(payload: SuggestActivitiesRequest):
             suggested_ids=result.get("suggested_ids", []),
             reasoning=reasoning,
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
 
@@ -201,8 +263,6 @@ def identify_delay_scope_endpoint(payload: IdentifyScopeRequest):
     instead of landing on a one-shot AI guess.
     """
     try:
-        import json
-
         MAX_ACTIVITIES = 800
         truncated_activities = payload.activities[:MAX_ACTIVITIES]
         was_truncated = len(payload.activities) > MAX_ACTIVITIES
@@ -256,12 +316,19 @@ def identify_delay_scope_endpoint(payload: IdentifyScopeRequest):
             model=GROK_REASONING_MODEL,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.1,
-            max_tokens=3000,
+            # 16000 is the practical Grok-4-1-fast output ceiling. Each scope
+            # may enumerate dozens of 36-char UUIDs, so a 6-scope response
+            # with an "Entire site"-style bucket can easily exceed 5–10k
+            # output tokens before reasoning overhead.
+            max_tokens=16000,
             response_format={"type": "json_object"},
         )
 
-        result_text = response.choices[0].message.content
-        result = json.loads(result_text)
+        result = _parse_llm_json(
+            response.choices[0].message.content,
+            response.choices[0].finish_reason if response.choices else None,
+            "/ai/identify-delay-scope",
+        )
 
         # Validate ids against the truncated activity set
         valid_ids = {a["id"] for a in truncated_activities}
@@ -290,6 +357,8 @@ def identify_delay_scope_endpoint(payload: IdentifyScopeRequest):
             suggests_specific=bool(result.get("suggests_specific", False)),
             reasoning=reasoning,
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
 
@@ -310,7 +379,6 @@ class EnhanceTiaResponse(BaseModel):
 def enhance_tia_endpoint(payload: EnhanceTiaRequest):
     """Generate AI-enhanced narratives for TIA results using Grok."""
     try:
-        import json
         tia_json = json.dumps(payload.tia_result, indent=2, default=str)
 
         prompt = (
@@ -334,8 +402,11 @@ def enhance_tia_endpoint(payload: EnhanceTiaRequest):
             response_format={"type": "json_object"},
         )
 
-        result_text = response.choices[0].message.content
-        result = json.loads(result_text)
+        result = _parse_llm_json(
+            response.choices[0].message.content,
+            response.choices[0].finish_reason if response.choices else None,
+            "/ai/enhance-tia",
+        )
 
         return EnhanceTiaResponse(
             executive_summary=result.get("executive_summary", ""),
@@ -343,5 +414,7 @@ def enhance_tia_endpoint(payload: EnhanceTiaRequest):
             risk_assessment=result.get("risk_assessment", ""),
             per_event_narratives=result.get("per_event_narratives", []),
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
