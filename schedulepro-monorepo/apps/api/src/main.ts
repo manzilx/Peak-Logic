@@ -28,7 +28,15 @@ async function bootstrap() {
     origin: true,
     credentials: true,
     methods: ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With"],
+    allowedHeaders: [
+      "Content-Type",
+      "Authorization",
+      "X-Requested-With",
+      // Dev auth tuple consumed by AuthGuard — replaced by JWT in prod.
+      "X-User-Id",
+      "X-Org-Id",
+      "X-Role",
+    ],
   });
 
   // Global observability hooks
