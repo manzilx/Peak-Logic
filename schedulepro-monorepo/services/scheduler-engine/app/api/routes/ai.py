@@ -170,6 +170,130 @@ def suggest_activities_endpoint(payload: SuggestActivitiesRequest):
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
+class IdentifyScopeRequest(BaseModel):
+    event_name: str
+    category: str = ""
+    activities: list[dict]  # [{id, code, name}]
+
+
+class ScopeOption(BaseModel):
+    label: str  # short chip label, e.g. "Location: BOI"
+    description: str  # one-line explanation
+    activity_ids: list[str]
+    activity_count: int
+
+
+class IdentifyScopeResponse(BaseModel):
+    scopes: list[ScopeOption]
+    suggests_specific: bool  # true if user should pick a narrow scope (e.g. specific location)
+    reasoning: str
+
+
+@router.post("/identify-delay-scope", response_model=IdentifyScopeResponse)
+def identify_delay_scope_endpoint(payload: IdentifyScopeRequest):
+    """Use AI to identify scope groupings (locations / disciplines / phases) for a delay event.
+
+    For example, a "Site Access Restriction" event may yield location-based groupings like
+    "Location: BOI (45)" and "Entire site (247)", while "Client Suspension" yields project-wide
+    groupings like "Entire project" and "Individual activities".
+
+    This runs BEFORE /ai/suggest-activities and lets the user pick which scope chip to apply
+    instead of landing on a one-shot AI guess.
+    """
+    try:
+        import json
+
+        MAX_ACTIVITIES = 800
+        truncated_activities = payload.activities[:MAX_ACTIVITIES]
+        was_truncated = len(payload.activities) > MAX_ACTIVITIES
+
+        activity_lines = "\n".join(
+            f"- {a.get('code', '?')}: {a.get('name', '?')} [id={a['id']}]"
+            for a in truncated_activities
+        )
+
+        prompt = (
+            "You are an expert CPM scheduler for EPC construction projects.\n"
+            f"A delay event has occurred: \"{payload.event_name}\" (category: {payload.category}).\n\n"
+            "Your job is to analyze the activity list and group activities into 2-6 useful "
+            "SCOPE OPTIONS that the user can choose from to define which activities are affected.\n\n"
+            "Scope options depend on the event type:\n"
+            "- Location/access events (site access, weather, differing site conditions) → "
+            "group by location/area codes inferred from activity codes or names "
+            "(e.g. 'Location: BOI', 'Location: DFG', 'Entire site').\n"
+            "- Global/contractual events (client suspension, force majeure, late payment) → "
+            "offer broad scopes like 'Entire project', 'Critical path only', 'Specific phase'.\n"
+            "- Discipline events (RFI, design change, variation order) → group by discipline "
+            "inferred from activity codes/names (e.g. 'Civil', 'Mechanical', 'Electrical').\n"
+            "- Material/equipment events → group by the affected trade or system.\n\n"
+            "ALWAYS include a final 'Individual activities' option with an empty activity_ids "
+            "list so the user can build their own selection from scratch.\n\n"
+            "Set 'suggests_specific' to true when the event type implies a narrow scope "
+            "(e.g. a specific location for site access), false for project-wide events.\n\n"
+            f"Activity list ({len(truncated_activities)} activities):\n{activity_lines}\n\n"
+            "Respond in JSON:\n"
+            "{\n"
+            '  "scopes": [\n'
+            '    {"label": "Location: BOI", "description": "Activities at the BOI site",\n'
+            '     "activity_ids": ["id1", "id2"], "activity_count": 45},\n'
+            '    {"label": "Entire site", "description": "All incomplete activities",\n'
+            '     "activity_ids": ["id1", "id2", "id3"], "activity_count": 247},\n'
+            '    {"label": "Individual activities", "description": "Pick activities manually",\n'
+            '     "activity_ids": [], "activity_count": 0}\n'
+            "  ],\n"
+            '  "suggests_specific": true,\n'
+            '  "reasoning": "Site access restrictions typically impact a single location; pick the specific site affected."\n'
+            "}\n\n"
+            "Rules:\n"
+            "- activity_count MUST equal the length of activity_ids.\n"
+            "- Every id in activity_ids must come from the list above.\n"
+            "- Do not return more than 6 scope options.\n"
+            "- Order scopes from most specific to least specific, with 'Individual activities' last."
+        )
+
+        xai = _get_xai()
+        response = xai.chat.completions.create(
+            model=GROK_REASONING_MODEL,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.1,
+            max_tokens=3000,
+            response_format={"type": "json_object"},
+        )
+
+        result_text = response.choices[0].message.content
+        result = json.loads(result_text)
+
+        # Validate ids against the truncated activity set
+        valid_ids = {a["id"] for a in truncated_activities}
+        raw_scopes = result.get("scopes", [])
+        cleaned: list[ScopeOption] = []
+        for s in raw_scopes:
+            ids = [i for i in s.get("activity_ids", []) if i in valid_ids]
+            cleaned.append(
+                ScopeOption(
+                    label=str(s.get("label", "Scope")).strip() or "Scope",
+                    description=str(s.get("description", "")).strip(),
+                    activity_ids=ids,
+                    activity_count=len(ids),
+                )
+            )
+
+        reasoning = result.get("reasoning", "")
+        if was_truncated:
+            reasoning = (
+                f"(Note: Analysed first {MAX_ACTIVITIES} of "
+                f"{len(payload.activities)} activities.) {reasoning}"
+            )
+
+        return IdentifyScopeResponse(
+            scopes=cleaned,
+            suggests_specific=bool(result.get("suggests_specific", False)),
+            reasoning=reasoning,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+
+
 class SuggestEntitlementRequest(BaseModel):
     event_name: str
     category: str = ""

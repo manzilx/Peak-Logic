@@ -308,6 +308,13 @@ interface DelayTemplate {
   keywords: string[];
 }
 
+interface ScopeOption {
+  label: string;
+  description: string;
+  activity_ids: string[];
+  activity_count: number;
+}
+
 const DELAY_EVENT_TEMPLATES: DelayTemplate[] = [
   { name: "Late Design Approval", category: "design", responsibility: "employer", delayType: "late_start", keywords: ["design", "engineering", "drawing", "architectural"] },
   { name: "Adverse Weather", category: "weather", responsibility: "neutral", delayType: "suspension", keywords: ["outdoor", "excavation", "foundation", "structural", "roofing", "concrete", "earthwork"] },
@@ -408,6 +415,19 @@ export function DelayAnalysisPanel({
   // AI activity suggestion state
   const [aiActivityReasoning, setAiActivityReasoning] = useState("");
   const [aiActivityLoading, setAiActivityLoading] = useState(false);
+
+  // ── AI Scope Selector State ──
+  // After the user picks a delay-event template we ask the engine to
+  // propose scope groupings (locations / disciplines / "Entire project" /
+  // "Individual activities") so the user can narrow the blast radius
+  // instead of accepting a single AI guess. Clicking a chip pre-fills
+  // formActivityIds with that scope's activity_ids.
+  const [scopeOptions, setScopeOptions] = useState<ScopeOption[]>([]);
+  const [scopeLoading, setScopeLoading] = useState(false);
+  const [selectedScopeLabel, setSelectedScopeLabel] = useState<string | null>(
+    null
+  );
+  const [scopeReasoning, setScopeReasoning] = useState("");
 
   // ── Simulator setup for baseline-vs-scenario Gantt ──
   // Convert DB activities to SimActivity shape (used by both simulator and Gantt)
@@ -797,11 +817,28 @@ export function DelayAnalysisPanel({
   }, [delayEvents, ganttEventIds]);
 
   // ── Auto-populate activities when template is selected ──
+  //
+  // Flow:
+  //   1. Pick a delay-event template.
+  //   2. We fire /ai/suggest-entitlement (yellow banner) AND
+  //      /ai/identify-delay-scope in parallel. The scope endpoint returns
+  //      2-6 groupings (e.g. "Location: BOI", "Entire site",
+  //      "Individual activities") that the user can click as chips.
+  //   3. Clicking a scope chip pre-fills formActivityIds with that scope's
+  //      activity_ids (or clears them for "Individual activities"). The
+  //      user can still tweak the checklist afterwards.
+  //
+  // Falling back: if the scope endpoint fails, we degrade to the original
+  // /ai/suggest-activities call and keyword-matching, so users aren't
+  // stuck when the engine is unreachable.
   const applyTemplate = useCallback(
     (templateName: string) => {
       setFormName(templateName);
       setAiEntitlement(null);
       setAiActivityReasoning("");
+      setScopeOptions([]);
+      setSelectedScopeLabel(null);
+      setScopeReasoning("");
 
       // Set default start date to today
       const today = new Date().toISOString().slice(0, 10);
@@ -846,23 +883,20 @@ export function DelayAnalysisPanel({
         .catch(() => {})
         .finally(() => setAiEntitlementLoading(false));
 
-      // ── AI: Suggest affected activities ──
+      // ── Common: available activities + keyword fallback ──
       const availableActivities = activities
         .filter((a) => a.status !== "COMPLETE")
         .map((a) => ({ id: a.id, code: a.code, name: a.name }));
 
-      // Keyword-matching fallback used whenever AI returns no usable result
-      const keywordFallback = (): {
-        ids: string[];
-        reason: string;
-      } => {
+      const keywordFallback = (): { ids: string[]; reason: string } => {
         if (availableActivities.length === 0) {
           return { ids: [], reason: "No incomplete activities available." };
         }
         if (tmpl.keywords.length === 0) {
           return {
             ids: availableActivities.map((a) => a.id),
-            reason: "Template has no keywords — selected all incomplete activities.",
+            reason:
+              "Template has no keywords — selected all incomplete activities.",
           };
         }
         const matched = activities.filter((a) => {
@@ -876,7 +910,6 @@ export function DelayAnalysisPanel({
             reason: `Keyword match on: ${tmpl.keywords.join(", ")}`,
           };
         }
-        // Last resort: critical path
         const critical = activities.filter(
           (a) => a.isCritical && a.status !== "COMPLETE"
         );
@@ -889,29 +922,204 @@ export function DelayAnalysisPanel({
         };
       };
 
-      const applyFallback = (contextMsg: string) => {
-        const { ids, reason } = keywordFallback();
-        setFormActivityIds(ids);
-        setAiActivityReasoning(`${contextMsg} ${reason}`.trim());
+      // Legacy path: single AI call when scope endpoint is unavailable.
+      const runLegacySuggestActivities = () => {
+        setAiActivityLoading(true);
+        setFormActivityIds([]);
+        setAiActivityReasoning("");
+
+        if (availableActivities.length === 0) {
+          const { ids, reason } = keywordFallback();
+          setFormActivityIds(ids);
+          setAiActivityReasoning(reason);
+          setAiActivityLoading(false);
+          return;
+        }
+
+        fetch(`${ENGINE_URL}/ai/suggest-activities`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            event_name: tmpl.name,
+            category: tmpl.category,
+            activities: availableActivities,
+          }),
+        })
+          .then(async (res) => {
+            if (!res.ok) {
+              const text = await res.text().catch(() => "");
+              throw new Error(
+                `AI service returned ${res.status}${text ? `: ${text.slice(0, 120)}` : ""}`
+              );
+            }
+            return res.json();
+          })
+          .then((data) => {
+            const suggested: string[] = Array.isArray(data?.suggested_ids)
+              ? data.suggested_ids
+              : [];
+            const validIds = new Set(availableActivities.map((a) => a.id));
+            const matched = suggested.filter((id) => validIds.has(id));
+
+            if (matched.length > 0) {
+              setFormActivityIds(matched);
+              setAiActivityReasoning(
+                data?.reasoning ||
+                  `AI selected ${matched.length} activit${matched.length === 1 ? "y" : "ies"}.`
+              );
+              return;
+            }
+            const { ids, reason } = keywordFallback();
+            setFormActivityIds(ids);
+            setAiActivityReasoning(
+              `${suggested.length === 0 ? "AI returned no suggestions — used keyword fallback." : "AI suggestions did not match any activities — used keyword fallback."} ${reason}`.trim()
+            );
+          })
+          .catch((err: unknown) => {
+            const msg =
+              err instanceof Error ? err.message : "AI suggestion failed";
+            console.warn("[delay-analysis] suggest-activities failed:", msg);
+            const { ids, reason } = keywordFallback();
+            setFormActivityIds(ids);
+            setAiActivityReasoning(
+              `${msg}. Using keyword fallback. ${reason}`.trim()
+            );
+          })
+          .finally(() => setAiActivityLoading(false));
       };
 
-      setAiActivityLoading(true);
-      setFormActivityIds([]); // Clear while loading
-      setAiActivityReasoning("");
+      // ── AI: Identify scope groupings (primary path) ──
+      setScopeLoading(true);
+      setFormActivityIds([]);
 
       if (availableActivities.length === 0) {
-        applyFallback("");
-        setAiActivityLoading(false);
+        setScopeLoading(false);
+        const { ids, reason } = keywordFallback();
+        setFormActivityIds(ids);
+        setAiActivityReasoning(reason);
         return;
       }
 
-      fetch(`${ENGINE_URL}/ai/suggest-activities`, {
+      fetch(`${ENGINE_URL}/ai/identify-delay-scope`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           event_name: tmpl.name,
           category: tmpl.category,
           activities: availableActivities,
+        }),
+      })
+        .then(async (res) => {
+          if (!res.ok) {
+            const text = await res.text().catch(() => "");
+            throw new Error(
+              `scope service returned ${res.status}${text ? `: ${text.slice(0, 120)}` : ""}`
+            );
+          }
+          return res.json();
+        })
+        .then((data) => {
+          const rawScopes: ScopeOption[] = Array.isArray(data?.scopes)
+            ? data.scopes
+            : [];
+          const validIds = new Set(availableActivities.map((a) => a.id));
+          const cleaned: ScopeOption[] = rawScopes
+            .map((s) => {
+              const ids = (s.activity_ids ?? []).filter((id) =>
+                validIds.has(id)
+              );
+              return {
+                label: String(s.label ?? "Scope").trim() || "Scope",
+                description: String(s.description ?? "").trim(),
+                activity_ids: ids,
+                activity_count: ids.length,
+              };
+            })
+            .filter(
+              (s) =>
+                // Always keep the "Individual activities" option even if empty.
+                s.activity_count > 0 || /individual/i.test(s.label)
+            );
+
+          if (cleaned.length === 0) {
+            throw new Error("no usable scope options");
+          }
+          setScopeOptions(cleaned);
+          setScopeReasoning(String(data?.reasoning ?? "").trim());
+        })
+        .catch((err: unknown) => {
+          const msg =
+            err instanceof Error ? err.message : "scope lookup failed";
+          console.warn("[delay-analysis] identify-delay-scope failed:", msg);
+          // Fall back to the original one-shot suggest-activities flow.
+          runLegacySuggestActivities();
+        })
+        .finally(() => setScopeLoading(false));
+    },
+    [activities]
+  );
+
+  // ── Scope chip click: refine with a second AI call (Option B) ──
+  //
+  // The scope chip tells us *which* subset of activities is plausibly in
+  // play (e.g. "Location: BOI — 45 activities"). We then re-run
+  // /ai/suggest-activities with that narrowed candidate list so the model
+  // can pick the handful that are actually impacted inside the scope
+  // instead of the user inheriting the full bucket.
+  //
+  // Fallbacks:
+  //   - "Individual activities" (empty scope) → just clear the checklist.
+  //   - AI call fails or returns nothing → keep all scope activities
+  //     pre-selected so the user still has a usable starting point.
+  const selectScope = useCallback(
+    (scope: ScopeOption) => {
+      setSelectedScopeLabel(scope.label);
+
+      // Empty scope = "Individual activities" — don't call the AI.
+      if (scope.activity_ids.length === 0) {
+        setFormActivityIds([]);
+        setAiActivityReasoning(
+          `Scope: ${scope.label} — build your selection manually below.`
+        );
+        return;
+      }
+
+      // Single-activity scope: no point asking the AI to refine.
+      if (scope.activity_ids.length === 1) {
+        setFormActivityIds(scope.activity_ids);
+        setAiActivityReasoning(
+          `Scope: ${scope.label} — 1 activity pre-selected.`
+        );
+        return;
+      }
+
+      // Build the candidate pool from the selected scope only.
+      const scopeIdSet = new Set(scope.activity_ids);
+      const scopedActivities = activities
+        .filter((a) => scopeIdSet.has(a.id))
+        .map((a) => ({ id: a.id, code: a.code, name: a.name }));
+
+      if (scopedActivities.length === 0) {
+        // Defensive: scope ids don't match any activities.
+        setFormActivityIds(scope.activity_ids);
+        setAiActivityReasoning(
+          `Scope: ${scope.label} — ${scope.activity_count} activit${scope.activity_count === 1 ? "y" : "ies"} pre-selected.`
+        );
+        return;
+      }
+
+      // Refine within the scope via a second AI call.
+      setAiActivityLoading(true);
+      setFormActivityIds([]); // clear while refining
+      setAiActivityReasoning("");
+
+      fetch(`${ENGINE_URL}/ai/suggest-activities`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          event_name: formName,
+          category: formCategory,
+          activities: scopedActivities,
         }),
       })
         .then(async (res) => {
@@ -927,34 +1135,37 @@ export function DelayAnalysisPanel({
           const suggested: string[] = Array.isArray(data?.suggested_ids)
             ? data.suggested_ids
             : [];
-          const validIds = new Set(availableActivities.map((a) => a.id));
-          const matched = suggested.filter((id) => validIds.has(id));
+          const matched = suggested.filter((id) => scopeIdSet.has(id));
 
           if (matched.length > 0) {
             setFormActivityIds(matched);
+            const aiReason = data?.reasoning
+              ? ` ${data.reasoning}`
+              : "";
             setAiActivityReasoning(
-              data?.reasoning ||
-                `AI selected ${matched.length} activit${matched.length === 1 ? "y" : "ies"}.`
+              `Scope: ${scope.label} — AI refined to ${matched.length} of ${scope.activity_count} activit${scope.activity_count === 1 ? "y" : "ies"}.${aiReason}`
             );
             return;
           }
 
-          // AI returned nothing usable — fall back silently
-          applyFallback(
-            suggested.length === 0
-              ? "AI returned no suggestions — used keyword fallback."
-              : "AI suggestions did not match any activities — used keyword fallback."
+          // AI returned nothing usable → keep the full scope selected.
+          setFormActivityIds(scope.activity_ids);
+          setAiActivityReasoning(
+            `Scope: ${scope.label} — AI had no narrower suggestion; ${scope.activity_count} activit${scope.activity_count === 1 ? "y" : "ies"} pre-selected. Adjust below.`
           );
         })
         .catch((err: unknown) => {
           const msg =
-            err instanceof Error ? err.message : "AI suggestion failed";
-          console.warn("[delay-analysis] suggest-activities failed:", msg);
-          applyFallback(`${msg}. Using keyword fallback.`);
+            err instanceof Error ? err.message : "AI refinement failed";
+          console.warn("[delay-analysis] scope refinement failed:", msg);
+          setFormActivityIds(scope.activity_ids);
+          setAiActivityReasoning(
+            `Scope: ${scope.label} — AI refinement failed (${msg}); ${scope.activity_count} activit${scope.activity_count === 1 ? "y" : "ies"} pre-selected from scope.`
+          );
         })
         .finally(() => setAiActivityLoading(false));
     },
-    [activities]
+    [activities, formName, formCategory]
   );
 
   // ── Create Delay Event ──
@@ -1479,13 +1690,15 @@ export function DelayAnalysisPanel({
             >
               <h4 style={{ marginBottom: "1rem" }}>New Delay Event</h4>
 
-              {/* Row 1: Event Name dropdown + Custom Name + Description */}
+              {/* Row 1: Event Name dropdown + Scope chips (beside) */}
               <div
                 style={{
                   display: "grid",
-                  gridTemplateColumns: formName === "Custom Event" ? "1fr 1fr 1fr" : "1fr 1fr",
+                  gridTemplateColumns:
+                    formName === "Custom Event" ? "1fr 1fr" : "1fr 2fr",
                   gap: "1rem",
                   marginBottom: "1rem",
+                  alignItems: "start",
                 }}
               >
                 <div>
@@ -1503,7 +1716,8 @@ export function DelayAnalysisPanel({
                     ))}
                   </select>
                 </div>
-                {formName === "Custom Event" && (
+
+                {formName === "Custom Event" ? (
                   <div>
                     <label style={labelStyle}>Custom Event Name *</label>
                     <input
@@ -1514,17 +1728,168 @@ export function DelayAnalysisPanel({
                       style={inputStyle}
                     />
                   </div>
+                ) : (
+                  <div>
+                    <label style={labelStyle}>
+                      Scope{" "}
+                      {formName &&
+                        !scopeLoading &&
+                        scopeOptions.length > 0 && (
+                          <span
+                            style={{
+                              fontWeight: 400,
+                              color: "#64748b",
+                              fontSize: 11,
+                            }}
+                          >
+                            — click to narrow the blast radius
+                          </span>
+                        )}
+                    </label>
+                    {!formName ? (
+                      <div
+                        style={{
+                          ...inputStyle,
+                          display: "flex",
+                          alignItems: "center",
+                          color: "#94a3b8",
+                          background: "#f8fafc",
+                          cursor: "default",
+                        }}
+                      >
+                        Select an event to see scope options
+                      </div>
+                    ) : scopeLoading ? (
+                      <div
+                        style={{
+                          ...inputStyle,
+                          display: "flex",
+                          alignItems: "center",
+                          color: "#0369a1",
+                          background: "#f0f9ff",
+                          border: "1px solid #bae6fd",
+                          cursor: "default",
+                        }}
+                      >
+                        Identifying scope groupings...
+                      </div>
+                    ) : scopeOptions.length > 0 ? (
+                      <div
+                        style={{
+                          padding: "8px 10px",
+                          borderRadius: 8,
+                          background: "#f0f9ff",
+                          border: "1px solid #bae6fd",
+                          minHeight: 40,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            flexWrap: "wrap",
+                            gap: 6,
+                          }}
+                        >
+                          {scopeOptions.map((s) => {
+                            const active = selectedScopeLabel === s.label;
+                            const isIndividual = /individual/i.test(s.label);
+                            return (
+                              <button
+                                key={s.label}
+                                type="button"
+                                onClick={() => selectScope(s)}
+                                title={s.description || s.label}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: 6,
+                                  padding: "5px 11px",
+                                  borderRadius: 999,
+                                  border: `1px solid ${
+                                    active ? "#0284c7" : "#bae6fd"
+                                  }`,
+                                  background: active
+                                    ? "#0284c7"
+                                    : isIndividual
+                                      ? "#f8fafc"
+                                      : "#ffffff",
+                                  color: active
+                                    ? "#ffffff"
+                                    : isIndividual
+                                      ? "#475569"
+                                      : "#0f172a",
+                                  fontSize: 12,
+                                  fontWeight: 600,
+                                  cursor: "pointer",
+                                  transition:
+                                    "background 0.15s, color 0.15s",
+                                }}
+                              >
+                                <span>{s.label}</span>
+                                {!isIndividual && (
+                                  <span
+                                    style={{
+                                      fontSize: 10,
+                                      fontWeight: 500,
+                                      padding: "1px 6px",
+                                      borderRadius: 10,
+                                      background: active
+                                        ? "rgba(255,255,255,0.22)"
+                                        : "#e0f2fe",
+                                      color: active
+                                        ? "#ffffff"
+                                        : "#0369a1",
+                                    }}
+                                  >
+                                    {s.activity_count}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {scopeReasoning && (
+                          <div
+                            style={{
+                              fontSize: 11,
+                              color: "#475569",
+                              fontStyle: "italic",
+                              marginTop: 6,
+                              lineHeight: 1.4,
+                            }}
+                          >
+                            {scopeReasoning}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div
+                        style={{
+                          ...inputStyle,
+                          display: "flex",
+                          alignItems: "center",
+                          color: "#94a3b8",
+                          background: "#f8fafc",
+                          cursor: "default",
+                        }}
+                      >
+                        No scope options — adjust activities below.
+                      </div>
+                    )}
+                  </div>
                 )}
-                <div>
-                  <label style={labelStyle}>Description</label>
-                  <input
-                    type="text"
-                    value={formDescription}
-                    onChange={(e) => setFormDescription(e.target.value)}
-                    placeholder="Brief description..."
-                    style={inputStyle}
-                  />
-                </div>
+              </div>
+
+              {/* Description — its own row so it doesn't crowd the scope chips */}
+              <div style={{ marginBottom: "1rem" }}>
+                <label style={labelStyle}>Description</label>
+                <input
+                  type="text"
+                  value={formDescription}
+                  onChange={(e) => setFormDescription(e.target.value)}
+                  placeholder="Brief description..."
+                  style={inputStyle}
+                />
               </div>
 
               {/* AI Entitlement Suggestion */}
@@ -1784,7 +2149,9 @@ export function DelayAnalysisPanel({
                       fontWeight: 600,
                     }}
                   >
-                    AI is analyzing your schedule to suggest affected activities...
+                    {selectedScopeLabel
+                      ? `AI is refining activities within "${selectedScopeLabel}"...`
+                      : "AI is analyzing your schedule to suggest affected activities..."}
                   </div>
                 )}
                 {!aiActivityLoading && aiActivityReasoning && (
