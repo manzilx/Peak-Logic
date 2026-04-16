@@ -294,62 +294,6 @@ def identify_delay_scope_endpoint(payload: IdentifyScopeRequest):
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
-class SuggestEntitlementRequest(BaseModel):
-    event_name: str
-    category: str = ""
-    responsibility: str = ""
-
-
-class SuggestEntitlementResponse(BaseModel):
-    entitlement: str  # "EOT" | "COST" | "BOTH"
-    reasoning: str
-
-
-@router.post("/suggest-entitlement", response_model=SuggestEntitlementResponse)
-def suggest_entitlement_endpoint(payload: SuggestEntitlementRequest):
-    """Use AI to suggest whether a delay event entitles EOT, cost, or both."""
-    try:
-        prompt = (
-            "You are an expert SCL Protocol delay analyst for EPC construction projects.\n"
-            "Based on industry best practice (FIDIC, NEC, SCL Protocol), determine the likely "
-            "contractual entitlement for the following delay event.\n\n"
-            f"Event Name: {payload.event_name}\n"
-            f"Category: {payload.category}\n"
-            f"Responsibility: {payload.responsibility}\n\n"
-            "Respond in JSON with exactly two fields:\n"
-            '- "entitlement": one of "EOT", "COST", or "BOTH"\n'
-            '- "reasoning": a 1-2 sentence explanation of why this entitlement applies '
-            "based on standard EPC contract provisions and SCL Protocol guidance.\n\n"
-            "Rules:\n"
-            "- Employer-caused delays typically entitle BOTH (time + cost)\n"
-            "- Neutral/force majeure events typically entitle EOT only (no cost)\n"
-            "- Contractor-caused delays typically entitle neither, but if asked, say COST "
-            "(contractor bears the cost, no time relief)\n"
-            "- Variations/changes of scope = BOTH\n"
-            "- Weather delays = EOT only (unless exceptional)\n"
-        )
-
-        import json
-        xai = _get_xai()
-        response = xai.chat.completions.create(
-            model=GROK_REASONING_MODEL,  # reasoning model for accuracy
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.1,
-            max_tokens=300,
-            response_format={"type": "json_object"},
-        )
-
-        result_text = response.choices[0].message.content
-        result = json.loads(result_text)
-
-        return SuggestEntitlementResponse(
-            entitlement=result.get("entitlement", "EOT"),
-            reasoning=result.get("reasoning", ""),
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e)) from e
-
-
 class EnhanceTiaRequest(BaseModel):
     project_id: str
     tia_result: dict

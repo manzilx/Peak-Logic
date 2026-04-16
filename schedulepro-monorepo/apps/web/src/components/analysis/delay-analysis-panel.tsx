@@ -3,7 +3,13 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { Button } from "@schedulepro/ui";
 import { getApiClient } from "../../lib/api/client";
-import { runTiaAction, aiChatAction } from "../../app/(workspace)/projects/[projectId]/delay-analysis/actions";
+import {
+  runTiaAction,
+  aiChatAction,
+  identifyDelayScopeAction,
+  suggestActivitiesAction,
+  enhanceTiaAction,
+} from "../../app/(workspace)/projects/[projectId]/delay-analysis/actions";
 import {
   simulateWhatIf,
   simulateWhatIfIterative,
@@ -114,9 +120,6 @@ interface Props {
    */
   calendar?: WorkCalendar;
 }
-
-// Scheduler engine URL (Python FastAPI — AI/CPM endpoints)
-const ENGINE_URL = process.env.NEXT_PUBLIC_ENGINE_URL ?? "http://localhost:8000";
 
 // ── Styles ───────────────────────────────────────────────────────
 
@@ -404,13 +407,6 @@ export function DelayAnalysisPanel({
   const [isSaving, setIsSaving] = useState(false);
   // null = creating a new event, string = editing the event with that id.
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
-
-  // AI entitlement suggestion state
-  const [aiEntitlement, setAiEntitlement] = useState<{
-    entitlement: string;
-    reasoning: string;
-  } | null>(null);
-  const [aiEntitlementLoading, setAiEntitlementLoading] = useState(false);
 
   const api = getApiClient(apiBaseUrl);
 
@@ -823,8 +819,7 @@ export function DelayAnalysisPanel({
   //
   // Flow:
   //   1. Pick a delay-event template.
-  //   2. We fire /ai/suggest-entitlement (yellow banner) AND
-  //      /ai/identify-delay-scope in parallel. The scope endpoint returns
+  //   2. We fire /ai/identify-delay-scope. The scope endpoint returns
   //      2-6 groupings (e.g. "Location: BOI", "Entire site",
   //      "Individual activities") that the user can click as chips.
   //   3. Clicking a scope chip pre-fills formActivityIds with that scope's
@@ -837,7 +832,6 @@ export function DelayAnalysisPanel({
   const applyTemplate = useCallback(
     (templateName: string) => {
       setFormName(templateName);
-      setAiEntitlement(null);
       setAiActivityReasoning("");
       setScopeOptions([]);
       setSelectedScopeLabel(null);
@@ -868,24 +862,6 @@ export function DelayAnalysisPanel({
       setFormCategory(tmpl.category);
       setFormResponsibility(tmpl.responsibility);
       setFormDelayType(tmpl.delayType);
-
-      // ── AI: Suggest entitlement (EOT / cost / both) ──
-      setAiEntitlementLoading(true);
-      fetch(`${ENGINE_URL}/ai/suggest-entitlement`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          event_name: tmpl.name,
-          category: tmpl.category,
-          responsibility: tmpl.responsibility,
-        }),
-      })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (data) setAiEntitlement(data);
-        })
-        .catch(() => {})
-        .finally(() => setAiEntitlementLoading(false));
 
       // ── Common: available activities + keyword fallback ──
       const availableActivities = activities
@@ -940,24 +916,11 @@ export function DelayAnalysisPanel({
           return;
         }
 
-        fetch(`${ENGINE_URL}/ai/suggest-activities`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            event_name: tmpl.name,
-            category: tmpl.category,
-            activities: availableActivities,
-          }),
+        suggestActivitiesAction({
+          eventName: tmpl.name,
+          category: tmpl.category,
+          activities: availableActivities,
         })
-          .then(async (res) => {
-            if (!res.ok) {
-              const text = await res.text().catch(() => "");
-              throw new Error(
-                `AI service returned ${res.status}${text ? `: ${text.slice(0, 120)}` : ""}`
-              );
-            }
-            return res.json();
-          })
           .then((data) => {
             const suggested: string[] = Array.isArray(data?.suggested_ids)
               ? data.suggested_ids
@@ -1004,24 +967,11 @@ export function DelayAnalysisPanel({
         return;
       }
 
-      fetch(`${ENGINE_URL}/ai/identify-delay-scope`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          event_name: tmpl.name,
-          category: tmpl.category,
-          activities: availableActivities,
-        }),
+      identifyDelayScopeAction({
+        eventName: tmpl.name,
+        category: tmpl.category,
+        activities: availableActivities,
       })
-        .then(async (res) => {
-          if (!res.ok) {
-            const text = await res.text().catch(() => "");
-            throw new Error(
-              `scope service returned ${res.status}${text ? `: ${text.slice(0, 120)}` : ""}`
-            );
-          }
-          return res.json();
-        })
         .then((data) => {
           const rawScopes: ScopeOption[] = Array.isArray(data?.scopes)
             ? data.scopes
@@ -1081,24 +1031,11 @@ export function DelayAnalysisPanel({
     setSelectedScopeLabel(null);
     setScopeReasoning("");
 
-    fetch(`${ENGINE_URL}/ai/identify-delay-scope`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        event_name: tmpl.name,
-        category: tmpl.category,
-        activities: availableActivities,
-      }),
+    identifyDelayScopeAction({
+      eventName: tmpl.name,
+      category: tmpl.category,
+      activities: availableActivities,
     })
-      .then(async (res) => {
-        if (!res.ok) {
-          const text = await res.text().catch(() => "");
-          throw new Error(
-            `scope service returned ${res.status}${text ? `: ${text.slice(0, 120)}` : ""}`
-          );
-        }
-        return res.json();
-      })
       .then((data) => {
         const rawScopes: ScopeOption[] = Array.isArray(data?.scopes)
           ? data.scopes
@@ -1188,24 +1125,11 @@ export function DelayAnalysisPanel({
       setFormActivityIds([]); // clear while refining
       setAiActivityReasoning("");
 
-      fetch(`${ENGINE_URL}/ai/suggest-activities`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          event_name: formName,
-          category: formCategory,
-          activities: scopedActivities,
-        }),
+      suggestActivitiesAction({
+        eventName: formName,
+        category: formCategory,
+        activities: scopedActivities,
       })
-        .then(async (res) => {
-          if (!res.ok) {
-            const text = await res.text().catch(() => "");
-            throw new Error(
-              `AI service returned ${res.status}${text ? `: ${text.slice(0, 120)}` : ""}`
-            );
-          }
-          return res.json();
-        })
         .then((data) => {
           const suggested: string[] = Array.isArray(data?.suggested_ids)
             ? data.suggested_ids
@@ -1255,7 +1179,6 @@ export function DelayAnalysisPanel({
     setFormStartDate("");
     setFormDurationDays(5);
     setFormActivityIds([]);
-    setAiEntitlement(null);
     setAiActivityReasoning("");
     setScopeOptions([]);
     setSelectedScopeLabel(null);
@@ -1426,26 +1349,17 @@ export function DelayAnalysisPanel({
     if (!tiaResult) return;
     setIsEnhancing(true);
     try {
-      const res = await fetch(
-        `${ENGINE_URL}/ai/enhance-tia`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            project_id: projectId,
-            tia_result: tiaResult,
-          }),
-        }
-      );
-      if (!res.ok) throw new Error(`AI enhancement failed: ${res.status}`);
-      const data = await res.json();
+      const data = await enhanceTiaAction({
+        projectId,
+        tiaResult,
+      });
       setAiEnhancement(data);
     } catch (e) {
       setError(e instanceof Error ? e.message : "AI enhancement failed");
     } finally {
       setIsEnhancing(false);
     }
-  }, [tiaResult, apiBaseUrl, projectId]);
+  }, [tiaResult, projectId]);
 
   // ── AI Advisor: auto-scroll ──
   useEffect(() => {
@@ -2097,81 +2011,6 @@ export function DelayAnalysisPanel({
                   style={inputStyle}
                 />
               </div>
-
-              {/* AI Entitlement Suggestion */}
-              {formName && formName !== "" && (
-                <div
-                  style={{
-                    marginBottom: "1rem",
-                    padding: "10px 14px",
-                    borderRadius: 8,
-                    background: aiEntitlement
-                      ? aiEntitlement.entitlement === "BOTH"
-                        ? "#fef3c7"
-                        : aiEntitlement.entitlement === "EOT"
-                          ? "#dbeafe"
-                          : "#fce7f3"
-                      : "#f1f5f9",
-                    border: "1px solid",
-                    borderColor: aiEntitlement
-                      ? aiEntitlement.entitlement === "BOTH"
-                        ? "#fbbf24"
-                        : aiEntitlement.entitlement === "EOT"
-                          ? "#60a5fa"
-                          : "#f472b6"
-                      : "#e2e8f0",
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 8,
-                      fontSize: 13,
-                    }}
-                  >
-                    <span style={{ fontWeight: 700, fontSize: 12, color: "#3b82f6" }}>
-                      AI ENTITLEMENT
-                    </span>
-                    {aiEntitlementLoading ? (
-                      <span style={{ color: "#64748b" }}>
-                        Analyzing entitlement...
-                      </span>
-                    ) : aiEntitlement ? (
-                      <>
-                        <span
-                          style={{
-                            fontWeight: 700,
-                            fontSize: 14,
-                            padding: "2px 10px",
-                            borderRadius: 6,
-                            background:
-                              aiEntitlement.entitlement === "BOTH"
-                                ? "#f59e0b"
-                                : aiEntitlement.entitlement === "EOT"
-                                  ? "#3b82f6"
-                                  : "#ec4899",
-                            color: "#fff",
-                          }}
-                        >
-                          {aiEntitlement.entitlement === "BOTH"
-                            ? "EOT + Cost"
-                            : aiEntitlement.entitlement === "EOT"
-                              ? "EOT Only"
-                              : "Cost Only"}
-                        </span>
-                        <span style={{ color: "#475569", fontSize: 12 }}>
-                          {aiEntitlement.reasoning}
-                        </span>
-                      </>
-                    ) : (
-                      <span style={{ color: "#94a3b8" }}>
-                        Select an event to get AI entitlement suggestion
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
 
               {/* Row 2: Delay Type, Responsibility, Category, Duration */}
               <div
