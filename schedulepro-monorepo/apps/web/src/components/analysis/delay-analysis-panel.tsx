@@ -428,6 +428,7 @@ export function DelayAnalysisPanel({
     null
   );
   const [scopeReasoning, setScopeReasoning] = useState("");
+  const [scopeError, setScopeError] = useState<string | null>(null);
 
   // ── Simulator setup for baseline-vs-scenario Gantt ──
   // Convert DB activities to SimActivity shape (used by both simulator and Gantt)
@@ -839,6 +840,7 @@ export function DelayAnalysisPanel({
       setScopeOptions([]);
       setSelectedScopeLabel(null);
       setScopeReasoning("");
+      setScopeError(null);
 
       // Set default start date to today
       const today = new Date().toISOString().slice(0, 10);
@@ -1051,13 +1053,84 @@ export function DelayAnalysisPanel({
           const msg =
             err instanceof Error ? err.message : "scope lookup failed";
           console.warn("[delay-analysis] identify-delay-scope failed:", msg);
-          // Fall back to the original one-shot suggest-activities flow.
+          setScopeError(msg);
+          // Fall back to the original one-shot suggest-activities flow so
+          // the user still gets a populated checklist.
           runLegacySuggestActivities();
         })
         .finally(() => setScopeLoading(false));
     },
     [activities]
   );
+
+  // ── Manual retry for the scope lookup (e.g. after Railway finishes
+  //     deploying the new /ai/identify-delay-scope endpoint). ──
+  const retryScopeLookup = useCallback(() => {
+    const tmpl = DELAY_EVENT_TEMPLATES.find((t) => t.name === formName);
+    if (!tmpl) return;
+    const availableActivities = activities
+      .filter((a) => a.status !== "COMPLETE")
+      .map((a) => ({ id: a.id, code: a.code, name: a.name }));
+    if (availableActivities.length === 0) return;
+
+    setScopeLoading(true);
+    setScopeError(null);
+    setScopeOptions([]);
+    setSelectedScopeLabel(null);
+    setScopeReasoning("");
+
+    fetch(`${ENGINE_URL}/ai/identify-delay-scope`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        event_name: tmpl.name,
+        category: tmpl.category,
+        activities: availableActivities,
+      }),
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          throw new Error(
+            `scope service returned ${res.status}${text ? `: ${text.slice(0, 120)}` : ""}`
+          );
+        }
+        return res.json();
+      })
+      .then((data) => {
+        const rawScopes: ScopeOption[] = Array.isArray(data?.scopes)
+          ? data.scopes
+          : [];
+        const validIds = new Set(availableActivities.map((a) => a.id));
+        const cleaned: ScopeOption[] = rawScopes
+          .map((s) => {
+            const ids = (s.activity_ids ?? []).filter((id) =>
+              validIds.has(id)
+            );
+            return {
+              label: String(s.label ?? "Scope").trim() || "Scope",
+              description: String(s.description ?? "").trim(),
+              activity_ids: ids,
+              activity_count: ids.length,
+            };
+          })
+          .filter(
+            (s) => s.activity_count > 0 || /individual/i.test(s.label)
+          );
+        if (cleaned.length === 0) {
+          throw new Error("no usable scope options");
+        }
+        setScopeOptions(cleaned);
+        setScopeReasoning(String(data?.reasoning ?? "").trim());
+      })
+      .catch((err: unknown) => {
+        const msg =
+          err instanceof Error ? err.message : "scope lookup failed";
+        console.warn("[delay-analysis] scope retry failed:", msg);
+        setScopeError(msg);
+      })
+      .finally(() => setScopeLoading(false));
+  }, [activities, formName]);
 
   // ── Scope chip click: refine with a second AI call (Option B) ──
   //
@@ -1861,6 +1934,47 @@ export function DelayAnalysisPanel({
                             {scopeReasoning}
                           </div>
                         )}
+                      </div>
+                    ) : scopeError ? (
+                      <div
+                        style={{
+                          padding: "8px 10px",
+                          borderRadius: 8,
+                          background: "#fef2f2",
+                          border: "1px solid #fecaca",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 10,
+                          minHeight: 40,
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontSize: 12,
+                            color: "#991b1b",
+                            lineHeight: 1.4,
+                          }}
+                        >
+                          Scope lookup failed: {scopeError}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={retryScopeLookup}
+                          style={{
+                            fontSize: 12,
+                            padding: "4px 12px",
+                            border: "1px solid #b91c1c",
+                            borderRadius: 6,
+                            background: "#ffffff",
+                            color: "#b91c1c",
+                            cursor: "pointer",
+                            fontWeight: 600,
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          Retry
+                        </button>
                       </div>
                     ) : (
                       <div
