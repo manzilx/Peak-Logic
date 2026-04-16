@@ -178,15 +178,26 @@ def run_inmemory_cpm(
     dependencies: List[dict],
     calendars: List[dict],
     project_start: date,
+    data_date: Optional[date] = None,
 ) -> InMemoryCPMResult:
     """Run a full forward+backward CPM pass on in-memory data.
 
     Each activity dict must have keys:
       id, calendarId, duration, actualStart, actualFinish, plannedStart,
       constraintType, constraintDate, status
+    Optional:
+      percentComplete (float 0.0–1.0)
 
     Each dependency dict must have keys:
       predecessorId, successorId, type (FS/SS/FF/SF), lagDays
+
+    ``data_date`` is the "as-of" date for schedule status. When supplied,
+    IN_PROGRESS activities (actualStart set, actualFinish None) have their
+    remaining duration re-scheduled forward from ``data_date`` and are
+    subject to predecessor/plannedStart constraints for that remaining
+    portion — so a delay event inserted after the data date correctly
+    pushes work-in-progress. Without ``data_date``, legacy behaviour
+    applies (IN_PROGRESS activities are pinned and immovable).
     """
     result = InMemoryCPMResult()
     cal = InMemoryCalCache(calendars)
@@ -224,15 +235,93 @@ def run_inmemory_cpm(
         actual_start = act.get("actualStart")
         actual_finish = act.get("actualFinish")
 
+        # ── Completed activity: pin actual dates, no constraint logic. ──
+        if actual_start and actual_finish:
+            if isinstance(actual_start, str):
+                actual_start = date.fromisoformat(actual_start)
+            if isinstance(actual_finish, str):
+                actual_finish = date.fromisoformat(actual_finish)
+            es[act_id] = actual_start
+            ef[act_id] = actual_finish
+            continue
+
+        # ── In-progress activity with a data_date: ES is historic (actualStart),
+        #    but the REMAINING portion after data_date still participates in
+        #    predecessor/plannedStart constraint resolution so a delay event
+        #    inserted after the data date can push the remaining work. Without
+        #    data_date we fall back to the legacy pin-it-all behaviour. ──
+        if actual_start and data_date is not None:
+            if isinstance(actual_start, str):
+                actual_start = date.fromisoformat(actual_start)
+            es[act_id] = actual_start
+
+            pct = act.get("percentComplete")
+            if pct is None:
+                pct = 0.0
+            try:
+                pct_f = float(pct)
+            except (TypeError, ValueError):
+                pct_f = 0.0
+            # Accept 0–1 or 0–100 conventions.
+            if pct_f > 1.0:
+                pct_f = pct_f / 100.0
+            pct_f = max(0.0, min(1.0, pct_f))
+            remaining = int(round((dur or 0) * (1.0 - pct_f)))
+
+            if remaining <= 0:
+                # Fully progressed but not marked complete — finish on data_date.
+                ef[act_id] = data_date
+                continue
+
+            # Collect predecessor / planned-start constraints that apply to
+            # the REMAINING work. We express them as "remaining can't start
+            # earlier than X" — i.e. treat them like a SNET for the remaining
+            # portion.
+            remain_start_constraints: List[date] = [data_date]
+
+            for pred_id, _, data_edge in G.in_edges(act_id, data=True):
+                dep = data_edge["dep"]
+                p_es = es.get(pred_id)
+                p_ef = ef.get(pred_id)
+                if p_es is None or p_ef is None:
+                    continue
+                lag = dep.get("lagDays", 0) or 0
+                dep_type = (dep.get("type", "FS") or "FS").upper()
+
+                if dep_type == "FS":
+                    base = cal.add_days(p_ef, 1, cid)
+                    d = cal.add_days(base, lag, cid) if lag else base
+                    remain_start_constraints.append(d)
+                elif dep_type == "SS":
+                    d = cal.add_days(p_es, lag, cid) if lag else p_es
+                    remain_start_constraints.append(d)
+                elif dep_type == "FF":
+                    # Predecessor FF means my finish >= pred finish (+lag). Convert
+                    # to required-start for the remainder: required_ef - (remaining - 1).
+                    required_ef = cal.add_days(p_ef, lag, cid) if lag else p_ef
+                    rem_start = cal.add_days(required_ef, -(remaining - 1), cid)
+                    remain_start_constraints.append(rem_start)
+                elif dep_type == "SF":
+                    required_ef = cal.add_days(p_es, lag, cid) if lag else p_es
+                    rem_start = cal.add_days(required_ef, -(remaining - 1), cid)
+                    remain_start_constraints.append(rem_start)
+
+            ps = act.get("plannedStart")
+            if ps:
+                if isinstance(ps, str):
+                    ps = date.fromisoformat(ps)
+                remain_start_constraints.append(ps)
+
+            remain_start = cal.next_working(max(remain_start_constraints), cid)
+            ef[act_id] = cal.add_days(remain_start, remaining - 1, cid)
+            continue
+
+        # ── Legacy pin-it behaviour when data_date isn't supplied. ──
         if actual_start:
             if isinstance(actual_start, str):
                 actual_start = date.fromisoformat(actual_start)
             es[act_id] = actual_start
-            if actual_finish:
-                if isinstance(actual_finish, str):
-                    actual_finish = date.fromisoformat(actual_finish)
-                ef[act_id] = actual_finish
-            elif dur == 0:
+            if dur == 0:
                 ef[act_id] = es[act_id]
             else:
                 ef[act_id] = cal.add_days(es[act_id], dur - 1, cid)

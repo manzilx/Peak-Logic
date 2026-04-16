@@ -91,6 +91,7 @@ def _load_project_data(session: Session, project_id: str) -> dict:
             "totalFloat": a.totalFloat,
             "isCritical": a.isCritical or False,
             "status": a.status or "NOT_STARTED",
+            "percentComplete": getattr(a, "percentComplete", 0.0) or 0.0,
             "constraintType": a.constraintType,
             "constraintDate": a.constraintDate,
         })
@@ -120,9 +121,11 @@ def _load_project_data(session: Session, project_id: str) -> dict:
         })
 
     project_start = project.startDate or date.today()
+    data_date = getattr(project, "dataDate", None)
 
     return {
         "project_start": project_start,
+        "data_date": data_date,
         "activities": activities,
         "dependencies": dependencies,
         "calendars": calendars,
@@ -479,6 +482,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             data["dependencies"],
             data["calendars"],
             data["project_start"],
+            data_date=data.get("data_date"),
         )
 
         if baseline_cpm.errors:
@@ -545,6 +549,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 deepcopy(current_dependencies),
                 data["calendars"],
                 data["project_start"],
+                data_date=data.get("data_date"),
             )
 
             if post_cpm.errors:
