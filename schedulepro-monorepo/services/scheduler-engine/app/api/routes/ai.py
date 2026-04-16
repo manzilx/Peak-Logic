@@ -175,26 +175,28 @@ def suggest_activities_endpoint(payload: SuggestActivitiesRequest):
         truncated_activities = payload.activities[:MAX_ACTIVITIES]
         was_truncated = len(payload.activities) > MAX_ACTIVITIES
 
-        # Build compact activity list for the prompt
+        # 1-indexed activity list. The model returns indices (small ints)
+        # instead of UUIDs (36 chars each) so the JSON output stays compact
+        # — a "select 200 activities" response is ~800 chars vs ~8 KB.
         activity_lines = "\n".join(
-            f"- {a.get('code', '?')}: {a.get('name', '?')} [id={a['id']}]"
-            for a in truncated_activities
+            f"{i + 1}. {a.get('code', '?')}: {a.get('name', '?')}"
+            for i, a in enumerate(truncated_activities)
         )
 
         prompt = (
             "You are an expert CPM scheduler for EPC construction projects.\n"
             f"A delay event has occurred: \"{payload.event_name}\" (category: {payload.category}).\n\n"
-            "From the activity list below, select the activities that would MOST LIKELY be "
-            "directly affected by this delay event. Consider:\n"
+            "From the numbered activity list below, select the activities that would MOST LIKELY "
+            "be directly affected by this delay event. Consider:\n"
             "- Activities whose scope/discipline matches the delay type\n"
             "- Activities on or near the critical path that would be impacted\n"
             "- Predecessor/successor relationships (if an early activity is delayed, "
             "downstream activities in the same discipline are affected)\n\n"
             "Be selective — only pick activities with a clear causal link to this delay.\n"
             "Do NOT select every activity. Typically 5-30 activities are affected.\n\n"
-            f"Activity list:\n{activity_lines}\n\n"
-            "Respond in JSON:\n"
-            '{"suggested_ids": ["id1", "id2", ...], "reasoning": "brief explanation"}'
+            f"Activity list (1-indexed):\n{activity_lines}\n\n"
+            "Respond in JSON with the 1-based index numbers (NOT names or codes):\n"
+            '{"suggested_indices": [1, 5, 12], "reasoning": "brief explanation"}'
         )
 
         xai = _get_xai()
@@ -205,8 +207,8 @@ def suggest_activities_endpoint(payload: SuggestActivitiesRequest):
             model=GROK_MODEL,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.1,
-            # 4000 covers ~100 UUIDs of output comfortably.
-            max_tokens=4000,
+            # Indices are at most 4 chars each — 2000 tokens covers thousands.
+            max_tokens=2000,
             response_format={"type": "json_object"},
         )
 
@@ -216,6 +218,21 @@ def suggest_activities_endpoint(payload: SuggestActivitiesRequest):
             "/ai/suggest-activities",
         )
 
+        # Map indices → UUIDs.
+        raw_indices = result.get("suggested_indices") or result.get("suggested_ids") or []
+        suggested_ids: list[str] = []
+        for v in raw_indices:
+            try:
+                idx = int(v)
+            except (TypeError, ValueError):
+                # Backwards compat: if the model returned a UUID by mistake
+                # and it's in the activity list, accept it.
+                if isinstance(v, str) and any(a["id"] == v for a in truncated_activities):
+                    suggested_ids.append(v)
+                continue
+            if 1 <= idx <= len(truncated_activities):
+                suggested_ids.append(truncated_activities[idx - 1]["id"])
+
         reasoning = result.get("reasoning", "")
         if was_truncated:
             reasoning = (
@@ -224,7 +241,7 @@ def suggest_activities_endpoint(payload: SuggestActivitiesRequest):
             )
 
         return SuggestActivitiesResponse(
-            suggested_ids=result.get("suggested_ids", []),
+            suggested_ids=suggested_ids,
             reasoning=reasoning,
         )
     except HTTPException:
@@ -268,9 +285,12 @@ def identify_delay_scope_endpoint(payload: IdentifyScopeRequest):
         truncated_activities = payload.activities[:MAX_ACTIVITIES]
         was_truncated = len(payload.activities) > MAX_ACTIVITIES
 
+        # 1-indexed list — see /ai/suggest-activities for why we use indices
+        # instead of UUIDs (output JSON shrinks ~10x, which matters here
+        # because an "Entire site" scope can enumerate hundreds of items).
         activity_lines = "\n".join(
-            f"- {a.get('code', '?')}: {a.get('name', '?')} [id={a['id']}]"
-            for a in truncated_activities
+            f"{i + 1}. {a.get('code', '?')}: {a.get('name', '?')}"
+            for i, a in enumerate(truncated_activities)
         )
 
         prompt = (
@@ -287,27 +307,26 @@ def identify_delay_scope_endpoint(payload: IdentifyScopeRequest):
             "- Discipline events (RFI, design change, variation order) → group by discipline "
             "inferred from activity codes/names (e.g. 'Civil', 'Mechanical', 'Electrical').\n"
             "- Material/equipment events → group by the affected trade or system.\n\n"
-            "ALWAYS include a final 'Individual activities' option with an empty activity_ids "
+            "ALWAYS include a final 'Individual activities' option with an empty activity_indices "
             "list so the user can build their own selection from scratch.\n\n"
             "Set 'suggests_specific' to true when the event type implies a narrow scope "
             "(e.g. a specific location for site access), false for project-wide events.\n\n"
-            f"Activity list ({len(truncated_activities)} activities):\n{activity_lines}\n\n"
-            "Respond in JSON:\n"
+            f"Activity list ({len(truncated_activities)} activities, 1-indexed):\n{activity_lines}\n\n"
+            "Respond in JSON using the 1-based index numbers above (NOT names or codes):\n"
             "{\n"
             '  "scopes": [\n'
             '    {"label": "Location: BOI", "description": "Activities at the BOI site",\n'
-            '     "activity_ids": ["id1", "id2"], "activity_count": 45},\n'
+            '     "activity_indices": [1, 4, 7, 12]},\n'
             '    {"label": "Entire site", "description": "All incomplete activities",\n'
-            '     "activity_ids": ["id1", "id2", "id3"], "activity_count": 247},\n'
+            '     "activity_indices": [1, 2, 3, 4, 5, 6, 7]},\n'
             '    {"label": "Individual activities", "description": "Pick activities manually",\n'
-            '     "activity_ids": [], "activity_count": 0}\n'
+            '     "activity_indices": []}\n'
             "  ],\n"
             '  "suggests_specific": true,\n'
             '  "reasoning": "Site access restrictions typically impact a single location; pick the specific site affected."\n'
             "}\n\n"
             "Rules:\n"
-            "- activity_count MUST equal the length of activity_ids.\n"
-            "- Every id in activity_ids must come from the list above.\n"
+            "- Use only the 1-based index numbers from the list above.\n"
             "- Do not return more than 6 scope options.\n"
             "- Order scopes from most specific to least specific, with 'Individual activities' last."
         )
@@ -321,9 +340,9 @@ def identify_delay_scope_endpoint(payload: IdentifyScopeRequest):
             model=GROK_MODEL,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.1,
-            # 8000 leaves headroom for several scopes each enumerating
-            # dozens of 36-char UUIDs.
-            max_tokens=8000,
+            # Indices keep output tiny — 4000 covers thousands of indices
+            # across all scopes plus labels and reasoning.
+            max_tokens=4000,
             response_format={"type": "json_object"},
         )
 
@@ -333,12 +352,24 @@ def identify_delay_scope_endpoint(payload: IdentifyScopeRequest):
             "/ai/identify-delay-scope",
         )
 
-        # Validate ids against the truncated activity set
+        # Map indices → UUIDs. Tolerate the legacy `activity_ids` shape too
+        # in case the model occasionally falls back to UUIDs.
         valid_ids = {a["id"] for a in truncated_activities}
         raw_scopes = result.get("scopes", [])
         cleaned: list[ScopeOption] = []
         for s in raw_scopes:
-            ids = [i for i in s.get("activity_ids", []) if i in valid_ids]
+            ids: list[str] = []
+            for v in s.get("activity_indices", []):
+                try:
+                    idx = int(v)
+                except (TypeError, ValueError):
+                    continue
+                if 1 <= idx <= len(truncated_activities):
+                    ids.append(truncated_activities[idx - 1]["id"])
+            # Legacy fallback: accept activity_ids if present and valid.
+            for v in s.get("activity_ids", []):
+                if isinstance(v, str) and v in valid_ids and v not in ids:
+                    ids.append(v)
             cleaned.append(
                 ScopeOption(
                     label=str(s.get("label", "Scope")).strip() or "Scope",
