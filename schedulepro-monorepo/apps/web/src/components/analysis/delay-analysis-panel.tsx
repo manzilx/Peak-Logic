@@ -4110,81 +4110,92 @@ export function DelayAnalysisPanel({
                 <h3 style={{ marginBottom: "1rem" }}>
                   EOT Breakdown by Responsibility
                 </h3>
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Responsibility</th>
-                      <th>Total Delay (days)</th>
-                      <th>EOT Entitled</th>
-                      <th>SCL Protocol Basis</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td>
-                        <span
-                          style={{ color: "#dc2626", fontWeight: 700 }}
-                        >
-                          Employer
-                        </span>
-                      </td>
-                      <td>{tiaResult.totalEmployerDelay}d</td>
-                      <td style={{ color: "#16a34a", fontWeight: 700 }}>
-                        +{tiaResult.totalEmployerDelay}d
-                      </td>
-                      <td>
-                        Employer-caused delay entitles Contractor to EOT
-                      </td>
-                    </tr>
-                    <tr>
-                      <td>
-                        <span
-                          style={{ color: "#ea580c", fontWeight: 700 }}
-                        >
-                          Contractor
-                        </span>
-                      </td>
-                      <td>{tiaResult.totalContractorDelay}d</td>
-                      <td style={{ fontWeight: 700 }}>0d</td>
-                      <td>
-                        Contractor-caused delay — no EOT entitlement
-                      </td>
-                    </tr>
-                    <tr>
-                      <td>
-                        <span
-                          style={{ color: "#64748b", fontWeight: 700 }}
-                        >
-                          Neutral / Force Majeure
-                        </span>
-                      </td>
-                      <td>{tiaResult.totalNeutralDelay}d</td>
-                      <td style={{ color: "#16a34a", fontWeight: 700 }}>
-                        +{tiaResult.totalNeutralDelay}d
-                      </td>
-                      <td>
-                        Neutral event — EOT per contract force majeure clause
-                      </td>
-                    </tr>
-                  </tbody>
-                  <tfoot>
-                    <tr style={{ fontWeight: 700, fontSize: 15 }}>
-                      <td>NET EOT</td>
-                      <td>
-                        {tiaResult.totalEmployerDelay +
-                          tiaResult.totalContractorDelay +
-                          tiaResult.totalNeutralDelay}
-                        d total delay
-                      </td>
-                      <td style={{ color: "#16a34a" }}>
-                        +{tiaResult.netEot}d
-                      </td>
-                      <td>
-                        Employer + Neutral delays per SCL Protocol
-                      </td>
-                    </tr>
-                  </tfoot>
-                </table>
+                {(() => {
+                  // Sum raw delay durations per responsibility (what the
+                  // user actually logged). EOT Entitled separately reflects
+                  // the float-absorbed CPM number.
+                  const sumDuration = (resp: string) =>
+                    tiaResult.delayImpacts
+                      .filter((d) => d.responsibility?.toLowerCase() === resp)
+                      .reduce((acc, d) => acc + (d.duration_days || 0), 0);
+                  const employerDuration = sumDuration("employer");
+                  const contractorDuration = sumDuration("contractor");
+                  const neutralDuration = sumDuration("neutral");
+                  return (
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Responsibility</th>
+                          <th
+                            title="Sum of the raw event durations logged for this responsibility. Independent of float absorption — the EOT Entitled column applies the SCL Protocol float test."
+                          >
+                            Total Delay (days)
+                          </th>
+                          <th>EOT Entitled</th>
+                          <th>SCL Protocol Basis</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td>
+                            <span style={{ color: "#dc2626", fontWeight: 700 }}>
+                              Employer
+                            </span>
+                          </td>
+                          <td>{employerDuration}d</td>
+                          <td style={{ color: "#16a34a", fontWeight: 700 }}>
+                            +{tiaResult.totalEmployerDelay}d
+                          </td>
+                          <td>
+                            Employer-caused delay entitles Contractor to EOT
+                          </td>
+                        </tr>
+                        <tr>
+                          <td>
+                            <span style={{ color: "#ea580c", fontWeight: 700 }}>
+                              Contractor
+                            </span>
+                          </td>
+                          <td>{contractorDuration}d</td>
+                          <td style={{ fontWeight: 700 }}>0d</td>
+                          <td>
+                            Contractor-caused delay — no EOT entitlement
+                          </td>
+                        </tr>
+                        <tr>
+                          <td>
+                            <span style={{ color: "#64748b", fontWeight: 700 }}>
+                              Neutral / Force Majeure
+                            </span>
+                          </td>
+                          <td>{neutralDuration}d</td>
+                          <td style={{ color: "#16a34a", fontWeight: 700 }}>
+                            +{tiaResult.totalNeutralDelay}d
+                          </td>
+                          <td>
+                            Neutral event — EOT per contract force majeure
+                            clause
+                          </td>
+                        </tr>
+                      </tbody>
+                      <tfoot>
+                        <tr style={{ fontWeight: 700, fontSize: 15 }}>
+                          <td>NET EOT</td>
+                          <td>
+                            {employerDuration + contractorDuration + neutralDuration}
+                            d total delay
+                          </td>
+                          <td style={{ color: "#16a34a" }}>
+                            +{tiaResult.netEot}d
+                          </td>
+                          <td>
+                            Employer + Neutral delays per SCL Protocol
+                          </td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  );
+                })()}
               </div>
 
               {/* Per-Event EOT Table */}
