@@ -402,6 +402,8 @@ export function DelayAnalysisPanel({
   const [formActivityIds, setFormActivityIds] = useState<string[]>([]);
   const [formCustomName, setFormCustomName] = useState("");
   const [isSaving, setIsSaving] = useState(false);
+  // null = creating a new event, string = editing the event with that id.
+  const [editingEventId, setEditingEventId] = useState<string | null>(null);
 
   // AI entitlement suggestion state
   const [aiEntitlement, setAiEntitlement] = useState<{
@@ -1241,14 +1243,36 @@ export function DelayAnalysisPanel({
     [activities, formName, formCategory]
   );
 
-  // ── Create Delay Event ──
+  // Reset the form back to its empty state — shared by cancel, post-save,
+  // and edit-abort paths so they can't drift out of sync.
+  const resetForm = useCallback(() => {
+    setFormName("");
+    setFormCustomName("");
+    setFormDescription("");
+    setFormDelayType("duration_extension");
+    setFormResponsibility("employer");
+    setFormCategory("other");
+    setFormStartDate("");
+    setFormDurationDays(5);
+    setFormActivityIds([]);
+    setAiEntitlement(null);
+    setAiActivityReasoning("");
+    setScopeOptions([]);
+    setSelectedScopeLabel(null);
+    setScopeReasoning("");
+    setScopeError(null);
+    setEditingEventId(null);
+  }, []);
+
+  // ── Create or Update Delay Event ──
+  // Same form is used for both. editingEventId decides which API call.
   const handleCreateEvent = useCallback(async () => {
     const eventName = formName === "Custom Event" ? formCustomName : formName;
     if (!eventName || !formStartDate || formActivityIds.length === 0) return;
     setIsSaving(true);
     setError(null);
     try {
-      const newEvent = await api.createDelayEvent({
+      const payload = {
         projectId,
         name: eventName,
         description: formDescription,
@@ -1258,28 +1282,33 @@ export function DelayAnalysisPanel({
         startDate: formStartDate,
         durationDays: formDurationDays,
         affectedActivityIds: formActivityIds,
-      });
-      setDelayEvents((prev) => [...prev, newEvent]);
-      // Reset form
-      setFormName("");
-      setFormCustomName("");
-      setFormDescription("");
-      setFormDelayType("duration_extension");
-      setFormResponsibility("employer");
-      setFormCategory("other");
-      setFormStartDate("");
-      setFormDurationDays(5);
-      setFormActivityIds([]);
-      setAiEntitlement(null);
+      };
+
+      if (editingEventId) {
+        const updated = await api.updateDelayEvent(editingEventId, payload);
+        setDelayEvents((prev) =>
+          prev.map((e) => (e.id === editingEventId ? updated : e))
+        );
+      } else {
+        const newEvent = await api.createDelayEvent(payload);
+        setDelayEvents((prev) => [...prev, newEvent]);
+      }
+
+      resetForm();
       setShowForm(false);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to create delay event");
+      setError(
+        e instanceof Error
+          ? e.message
+          : `Failed to ${editingEventId ? "update" : "create"} delay event`
+      );
     } finally {
       setIsSaving(false);
     }
   }, [
     api,
     projectId,
+    editingEventId,
     formName,
     formCustomName,
     formDescription,
@@ -1289,21 +1318,70 @@ export function DelayAnalysisPanel({
     formStartDate,
     formDurationDays,
     formActivityIds,
+    resetForm,
   ]);
+
+  // ── Edit Delay Event ──
+  // Pre-populates the form with the event's values and opens it in edit mode.
+  const handleEditEvent = useCallback(
+    (ev: DelayEvent) => {
+      resetForm();
+      setEditingEventId(ev.id);
+      // If the event's name matches a known template slot use it directly,
+      // otherwise fall back to the "Custom Event" slot so users can still
+      // edit user-defined events.
+      const matchesTemplate = DELAY_EVENT_TEMPLATES.some(
+        (t) => t.name === ev.name
+      );
+      if (matchesTemplate) {
+        setFormName(ev.name);
+        setFormCustomName("");
+      } else {
+        setFormName("Custom Event");
+        setFormCustomName(ev.name);
+      }
+      setFormDescription(ev.description ?? "");
+      setFormDelayType(ev.delayType);
+      setFormResponsibility(ev.responsibility);
+      setFormCategory(ev.category);
+      setFormStartDate(ev.startDate);
+      setFormDurationDays(ev.durationDays);
+      setFormActivityIds(ev.affectedActivityIds ?? []);
+      setShowForm(true);
+    },
+    [resetForm]
+  );
 
   // ── Delete Delay Event ──
   const handleDeleteEvent = useCallback(
-    async (id: string) => {
+    async (ev: DelayEvent) => {
+      // Deletion is irreversible for users (no soft delete on the backend),
+      // so confirm before hitting the API.
+      if (
+        typeof window !== "undefined" &&
+        !window.confirm(
+          `Delete "${ev.name}"? This removes it from the TIA calculation and cannot be undone.`
+        )
+      ) {
+        return;
+      }
       try {
-        await api.deleteDelayEvent(id);
-        setDelayEvents((prev) => prev.filter((e) => e.id !== id));
+        await api.deleteDelayEvent(ev.id);
+        setDelayEvents((prev) => prev.filter((e) => e.id !== ev.id));
+        // If the user was editing the event they just deleted, close the form.
+        if (editingEventId === ev.id) {
+          resetForm();
+          setShowForm(false);
+        }
+        // Drop it from the Gantt-preview selection too.
+        setGanttEventIds((prev) => prev.filter((id) => id !== ev.id));
       } catch (e) {
         setError(
           e instanceof Error ? e.message : "Failed to delete delay event"
         );
       }
     },
-    [api]
+    [api, editingEventId, resetForm]
   );
 
   // ── Run TIA ──
@@ -1746,7 +1824,19 @@ export function DelayAnalysisPanel({
                   ? "Running TIA..."
                   : "Run Time Impact Analysis"}
               </Button>
-              <Button onClick={() => setShowForm(!showForm)}>
+              <Button
+                onClick={() => {
+                  // Always start from a clean slate so an in-flight edit
+                  // can't leak field values into the "+ Add" form.
+                  if (showForm) {
+                    resetForm();
+                    setShowForm(false);
+                  } else {
+                    resetForm();
+                    setShowForm(true);
+                  }
+                }}
+              >
                 {showForm ? "Cancel" : "+ Add Delay Event"}
               </Button>
             </div>
@@ -1761,7 +1851,9 @@ export function DelayAnalysisPanel({
                 border: "2px solid #3b82f6",
               }}
             >
-              <h4 style={{ marginBottom: "1rem" }}>New Delay Event</h4>
+              <h4 style={{ marginBottom: "1rem" }}>
+                {editingEventId ? "Edit Delay Event" : "New Delay Event"}
+              </h4>
 
               {/* Row 1: Event Name dropdown + Scope chips (beside) */}
               <div
@@ -2362,9 +2454,20 @@ export function DelayAnalysisPanel({
                     formActivityIds.length === 0
                   }
                 >
-                  {isSaving ? "Saving..." : "Create Delay Event"}
+                  {isSaving
+                    ? "Saving..."
+                    : editingEventId
+                      ? "Save Changes"
+                      : "Create Delay Event"}
                 </Button>
-                <Button onClick={() => setShowForm(false)}>Cancel</Button>
+                <Button
+                  onClick={() => {
+                    resetForm();
+                    setShowForm(false);
+                  }}
+                >
+                  Cancel
+                </Button>
               </div>
             </div>
           )}
@@ -2432,18 +2535,38 @@ export function DelayAnalysisPanel({
                         {ev.responsibility}
                       </span>
                       <button
-                        onClick={() => void handleDeleteEvent(ev.id)}
+                        type="button"
+                        onClick={() => handleEditEvent(ev)}
                         style={{
-                          border: "none",
-                          background: "none",
-                          color: "#94a3b8",
+                          border: "1px solid #cbd5e1",
+                          background: "#ffffff",
+                          color: "#0f172a",
                           cursor: "pointer",
-                          fontSize: 18,
-                          padding: 4,
+                          fontSize: 12,
+                          fontWeight: 600,
+                          padding: "4px 10px",
+                          borderRadius: 6,
                         }}
-                        title="Delete"
+                        title="Edit delay event"
                       >
-                        &times;
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteEvent(ev)}
+                        style={{
+                          border: "1px solid #fecaca",
+                          background: "#ffffff",
+                          color: "#b91c1c",
+                          cursor: "pointer",
+                          fontSize: 12,
+                          fontWeight: 600,
+                          padding: "4px 10px",
+                          borderRadius: 6,
+                        }}
+                        title="Delete delay event"
+                      >
+                        Delete
                       </button>
                     </div>
                   </div>
