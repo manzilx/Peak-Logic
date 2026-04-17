@@ -51,6 +51,20 @@ class ActivityDates(BaseModel):
     early_finish: str | None = None
 
 
+class ActivityShift(BaseModel):
+    """Signed working-day shift of a single activity from baseline → scenario.
+
+    Computed server-side using the activity's OWN calendar (mirrors the
+    backend CPM engine), so per-row "+Nd" labels on the Gantt match the
+    headline Net EOT / Total Slip even when activities use different
+    calendars from the project default (e.g. a Mon–Fri engineering
+    calendar vs. a Mon–Sat construction calendar).
+    """
+
+    id: str
+    shift_days: int  # positive = pushed later, negative = pulled earlier
+
+
 class RunTiaResponse(BaseModel):
     project_id: str
     status: str
@@ -71,3 +85,4 @@ class RunTiaResponse(BaseModel):
     impacted_critical_ids: list[str] = []
     baseline_activity_dates: list[ActivityDates] = []
     impacted_activity_dates: list[ActivityDates] = []
+    activity_shifts: list[ActivityShift] = []

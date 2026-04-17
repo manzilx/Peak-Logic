@@ -96,6 +96,11 @@ interface BackendActivityDates {
   early_finish: string | null;
 }
 
+interface BackendActivityShift {
+  id: string;
+  shift_days: number;
+}
+
 interface TiaResult {
   status: string;
   baselineFinish: string | null;
@@ -113,6 +118,8 @@ interface TiaResult {
   impactedCriticalIds?: string[];
   baselineActivityDates?: BackendActivityDates[];
   impactedActivityDates?: BackendActivityDates[];
+  // Per-activity shift in that activity's OWN calendar (authoritative).
+  activityShifts?: BackendActivityShift[];
 }
 
 interface AiEnhancement {
@@ -607,6 +614,16 @@ export function DelayAnalysisPanel({
           tiaResult!.impactedActivityDates!.map((d) => [d.id, d])
         )
       : null;
+    // Backend's per-activity shifts in the activity's OWN calendar.
+    // Overrides the frontend's workingDaysBetween() which only knows about
+    // the project-level calendar — guarantees the per-row "+Nd" number
+    // uses the same calendar the CPM engine used, matching Net EOT.
+    const backendShifts =
+      tiaResult && (tiaResult.activityShifts?.length ?? 0) > 0
+        ? new Map(
+            tiaResult!.activityShifts!.map((s) => [s.id, s.shift_days])
+          )
+        : null;
 
     // Compile the calendar once so per-row shiftDays is measured in WORKING
     // days (to match the summary slip and the backend TIA report, which are
@@ -755,9 +772,16 @@ export function DelayAnalysisPanel({
       let shiftDays = 0;
       let durationDelta = 0;
       if (baseline && scenario) {
-        // Working-day delta between baseline and scenario start. Positive
-        // when the activity was pushed later; negative when pulled earlier.
-        if (scenario.startMs >= baseline.startMs) {
+        // Prefer backend's per-activity shift (signed working days in that
+        // activity's OWN calendar). Falls back to a local project-calendar
+        // computation when the backend didn't supply it (pre-TIA preview
+        // or older engine). Without this the fallback can read e.g. 240d
+        // because the project default is Mon–Fri while the backend CPM
+        // ran the activity under Mon–Sat — same push, different day count.
+        const backendShift = backendShifts?.get(id);
+        if (typeof backendShift === "number") {
+          shiftDays = backendShift;
+        } else if (scenario.startMs >= baseline.startMs) {
           shiftDays = workingDaysBetween(
             new Date(baseline.startMs),
             new Date(scenario.startMs),
@@ -1452,6 +1476,7 @@ export function DelayAnalysisPanel({
         impactedCriticalIds: result.impacted_critical_ids ?? [],
         baselineActivityDates: result.baseline_activity_dates ?? [],
         impactedActivityDates: result.impacted_activity_dates ?? [],
+        activityShifts: result.activity_shifts ?? [],
       });
       setActiveTab("results");
     } catch (e) {

@@ -39,6 +39,7 @@ from app.adapters.postgres_models import (
 )
 from app.schemas.tia import (
     ActivityDates,
+    ActivityShift,
     DelayImpactResponse,
     RunTiaRequest,
     RunTiaResponse,
@@ -773,6 +774,36 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 )
             return out
 
+        def _activity_shifts() -> list[ActivityShift]:
+            """Signed working-day shift per activity, in THAT activity's own
+            calendar. Positive = pushed later; negative = pulled earlier.
+            Mirrors the CPM engine's per-activity calendar arithmetic so the
+            Gantt's per-row '+Nd' labels add up to the headline Net EOT
+            even when calendars differ across activities.
+            """
+            if baseline_cpm is None or prev_cpm is None:
+                return []
+            # calendarId per activity
+            cal_of = {
+                a["id"]: a.get("calendarId") for a in data["activities"]
+            }
+            out: list[ActivityShift] = []
+            for aid in real_ids:
+                b = baseline_cpm.early_start.get(aid)
+                s = prev_cpm.early_start.get(aid)
+                if not b or not s:
+                    continue
+                cid = cal_of.get(aid)
+                if s > b:
+                    shift = cal_cache.days_between(b, s, cid)
+                elif s < b:
+                    shift = -cal_cache.days_between(s, b, cid)
+                else:
+                    shift = 0
+                if shift != 0:
+                    out.append(ActivityShift(id=aid, shift_days=shift))
+            return out
+
         return RunTiaResponse(
             project_id=payload.project_id,
             status="completed",
@@ -788,6 +819,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             impacted_critical_ids=_critical_ids(prev_cpm),
             baseline_activity_dates=_activity_dates(baseline_cpm),
             impacted_activity_dates=_activity_dates(prev_cpm),
+            activity_shifts=_activity_shifts(),
         )
 
     except ValueError as e:
