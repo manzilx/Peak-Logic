@@ -124,11 +124,28 @@ def _working_days_between(
 # ── In-Memory Calendar Cache ──────────────────────────────────────
 
 class InMemoryCalCache:
-    """Calendar cache built from plain dicts, not DB objects."""
+    """Calendar cache built from plain dicts, not DB objects.
+
+    The fallback used when an activity has ``calendarId = None`` (or a
+    calendarId that isn't in the loaded cache) is the PROJECT'S default
+    calendar — the one flagged ``isDefault = True`` in the DB, or failing
+    that the first calendar in the list. Only when the project has no
+    calendars at all do we fall back to a hard-coded Mon–Sat (the P6
+    default). This keeps per-activity math in sync with the calendar the
+    user sees in Project Settings → Work Calendar.
+    """
 
     def __init__(self, calendars: List[dict]):
         self._cache: Dict[str, Tuple[Set[int], Set[date], Set[date]]] = {}
-        self._default = (_get_work_day_set(63), set(), set())  # Mon-Sat
+        # Hard-coded final fallback: Mon–Sat, no holidays. Overwritten below
+        # if the project has at least one calendar.
+        self._default: Tuple[Set[int], Set[date], Set[date]] = (
+            _get_work_day_set(63),
+            set(),
+            set(),
+        )
+        first_loaded: Optional[Tuple[Set[int], Set[date], Set[date]]] = None
+        project_default: Optional[Tuple[Set[int], Set[date], Set[date]]] = None
         for cal in calendars:
             wd = _get_work_day_set(cal.get("workDays", 63))
             hols: Set[date] = set()
@@ -136,7 +153,16 @@ class InMemoryCalCache:
             for exc in cal.get("exceptions", []):
                 exc_date = exc["date"] if isinstance(exc["date"], date) else date.fromisoformat(str(exc["date"]))
                 (extra if exc.get("isWorking", False) else hols).add(exc_date)
-            self._cache[cal["id"]] = (wd, hols, extra)
+            entry = (wd, hols, extra)
+            self._cache[cal["id"]] = entry
+            if first_loaded is None:
+                first_loaded = entry
+            if cal.get("isDefault"):
+                project_default = entry
+        if project_default is not None:
+            self._default = project_default
+        elif first_loaded is not None:
+            self._default = first_loaded
 
     def get(self, cal_id: Optional[str]) -> Tuple[Set[int], Set[date], Set[date]]:
         if cal_id and cal_id in self._cache:

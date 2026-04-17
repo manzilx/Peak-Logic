@@ -119,6 +119,7 @@ def _load_project_data(session: Session, project_id: str) -> dict:
         calendars.append({
             "id": c.id,
             "workDays": c.workDays or 63,
+            "isDefault": bool(getattr(c, "isDefault", False)),
             "exceptions": exceptions,
         })
 
