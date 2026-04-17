@@ -612,31 +612,33 @@ export function DelayAnalysisPanel({
       isDirectlyAffected: boolean;
     };
 
-    // Detect any activity whose dates or duration changed between baseline
-    // and scenario (captures absorbed-by-float delays too).
-    const shiftedIds = new Set<string>();
-    scenarioActivities.forEach((scen) => {
-      const base = baselineById.get(scen.id);
-      if (!base) return;
-      if (
-        base.plannedStart !== scen.plannedStart ||
-        base.duration !== scen.duration
-      ) {
-        shiftedIds.add(scen.id);
-      }
-    });
-
-    // Union of every activity that should appear on the chart
+    // ── Chart filter (Critical Path Impact scope) ──
+    // Only render activities that are on the critical path in the baseline
+    // OR became critical in the scenario (newly-critical). Completed
+    // activities are excluded — their dates are historic facts and they
+    // can't be "on" the forward-looking critical path any more. This keeps
+    // the chart focused on the activities that actually drive the project
+    // finish after the delay cascade.
     const unionIds = new Set<string>();
     originalCriticalIds.forEach((id) => unionIds.add(id));
     criticalIds.forEach((id) => unionIds.add(id));
-    directlyAffected.forEach((id) => unionIds.add(id));
-    shiftedIds.forEach((id) => unionIds.add(id));
+
+    const isCompleted = (act: SimActivity | undefined): boolean => {
+      if (!act) return false;
+      if ((act.status ?? "").toUpperCase() === "COMPLETE") return true;
+      // Fallback: Prisma-style enums or legacy values
+      if (act.actualStart && act.actualFinish) return true;
+      return false;
+    };
 
     const rows: Row[] = [];
     unionIds.forEach((id) => {
       const baseAct = baselineById.get(id);
       const scenAct = scenarioById.get(id);
+
+      // Drop completed activities — their bars would sit in the historic
+      // past and clutter the chart without adding critical-path insight.
+      if (isCompleted(baseAct) || isCompleted(scenAct)) return;
 
       // Always render a baseline bar for every activity in the union, even if
       // it's not on the baseline critical path. We want the user to see the
@@ -3299,14 +3301,14 @@ export function DelayAnalysisPanel({
                       className="muted"
                       style={{ fontSize: 12, margin: 0 }}
                     >
-                      Rows include every critical-path activity plus any
-                      activity directly affected by the delay or shifted by
-                      the scenario. The{" "}
+                      Rows are scoped to the critical path: activities that
+                      were critical in the baseline plus any that became
+                      critical after the delays landed (newly-critical).
+                      Completed activities are excluded. The{" "}
                       <strong style={{ color: "#475569" }}>grey bar</strong>{" "}
                       is the baseline position; the{" "}
                       <strong style={{ color: "#dc2626" }}>red bar</strong>{" "}
-                      is the position after the delay cascades.
-                      Non-critical rows use lighter shades. Hover any bar
+                      is the position after the delay cascades. Hover any bar
                       for details.
                     </p>
                     <p
