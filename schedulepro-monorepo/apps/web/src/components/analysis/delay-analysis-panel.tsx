@@ -651,6 +651,11 @@ export function DelayAnalysisPanel({
       shiftDays: number;
       durationDelta: number;
       onCriticalPath: boolean;
+      // Both flags preserved on the Row so the renderer can distinguish
+      // "was critical AND still critical" (the persistent critical path)
+      // from "newly critical" (new) or "no longer critical" (was).
+      wasCritical: boolean;
+      isCritical: boolean;
       isDirectlyAffected: boolean;
     };
 
@@ -793,6 +798,8 @@ export function DelayAnalysisPanel({
         shiftDays,
         durationDelta,
         onCriticalPath,
+        wasCritical,
+        isCritical,
         isDirectlyAffected: directlyAffected.has(id),
       });
     });
@@ -3746,6 +3753,25 @@ export function DelayAnalysisPanel({
                                 DELAYED
                               </span>
                             )}
+                            {/* Critical in baseline AND still critical in the
+                                scenario — the persistent critical path. */}
+                            {row.wasCritical && row.isCritical && (
+                              <span
+                                style={{
+                                  fontSize: 9,
+                                  background: "#991b1b",
+                                  color: "#fff",
+                                  padding: "1px 5px",
+                                  borderRadius: 3,
+                                  fontWeight: 700,
+                                  letterSpacing: "0.03em",
+                                  flexShrink: 0,
+                                }}
+                                title="On the critical path both before and after the delays — a persistent driver of the project finish."
+                              >
+                                CRITICAL
+                              </span>
+                            )}
                             {row.status === "newly-critical" && (
                               <span
                                 style={{
@@ -3758,6 +3784,7 @@ export function DelayAnalysisPanel({
                                   letterSpacing: "0.03em",
                                   flexShrink: 0,
                                 }}
+                                title="Became critical because of the delay cascade — was not on the baseline critical path."
                               >
                                 NEW
                               </span>
@@ -3774,6 +3801,7 @@ export function DelayAnalysisPanel({
                                   letterSpacing: "0.03em",
                                   flexShrink: 0,
                                 }}
+                                title="Was critical in the baseline but has slack now — a parallel path that picked up float because the project finish extended."
                               >
                                 WAS
                               </span>
@@ -4134,6 +4162,27 @@ export function DelayAnalysisPanel({
                       <span
                         style={{
                           fontSize: 9,
+                          background: "#991b1b",
+                          color: "#fff",
+                          padding: "1px 5px",
+                          borderRadius: 3,
+                          fontWeight: 700,
+                        }}
+                      >
+                        CRITICAL
+                      </span>
+                      <span>On critical path before + after</span>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: 9,
                           background: "#b91c1c",
                           color: "#fff",
                           padding: "1px 5px",
@@ -4143,7 +4192,7 @@ export function DelayAnalysisPanel({
                       >
                         NEW
                       </span>
-                      <span>Newly critical</span>
+                      <span>Newly critical after delays</span>
                     </div>
                     <div
                       style={{
