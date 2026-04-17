@@ -90,6 +90,12 @@ interface WaterfallStep {
   responsibility: string;
 }
 
+interface BackendActivityDates {
+  id: string;
+  early_start: string | null;
+  early_finish: string | null;
+}
+
 interface TiaResult {
   status: string;
   baselineFinish: string | null;
@@ -101,6 +107,12 @@ interface TiaResult {
   delayImpacts: DelayImpact[];
   waterfallSteps: WaterfallStep[];
   errors: string[];
+  // Authoritative critical-path sets and per-activity dates from the
+  // backend CPM. Optional — absent if an older engine is deployed.
+  baselineCriticalIds?: string[];
+  impactedCriticalIds?: string[];
+  baselineActivityDates?: BackendActivityDates[];
+  impactedActivityDates?: BackendActivityDates[];
 }
 
 interface AiEnhancement {
@@ -562,9 +574,39 @@ export function DelayAnalysisPanel({
 
     const {
       activities: scenarioActivities,
-      criticalIds,
-      originalCriticalIds,
+      criticalIds: simCriticalIds,
+      originalCriticalIds: simOriginalCriticalIds,
     } = ganttSimResult;
+
+    // Prefer the backend's authoritative critical-path sets (and per-activity
+    // dates) when TIA has been run — this is the same CPM result that drives
+    // the Net EOT / Total Slip / Scenario Finish numbers. Falling back to
+    // the simulator's sets keeps the live preview working before TIA runs.
+    const backendHasCritSets =
+      tiaResult &&
+      tiaResult.baselineCriticalIds &&
+      tiaResult.impactedCriticalIds;
+    const originalCriticalIds = backendHasCritSets
+      ? new Set(tiaResult.baselineCriticalIds!)
+      : simOriginalCriticalIds;
+    const criticalIds = backendHasCritSets
+      ? new Set(tiaResult.impactedCriticalIds!)
+      : simCriticalIds;
+
+    const backendHasActDates =
+      tiaResult &&
+      (tiaResult.baselineActivityDates?.length ?? 0) > 0 &&
+      (tiaResult.impactedActivityDates?.length ?? 0) > 0;
+    const backendBaselineDates = backendHasActDates
+      ? new Map(
+          tiaResult!.baselineActivityDates!.map((d) => [d.id, d])
+        )
+      : null;
+    const backendImpactedDates = backendHasActDates
+      ? new Map(
+          tiaResult!.impactedActivityDates!.map((d) => [d.id, d])
+        )
+      : null;
 
     // Compile the calendar once so per-row shiftDays is measured in WORKING
     // days (to match the summary slip and the backend TIA report, which are
@@ -649,32 +691,51 @@ export function DelayAnalysisPanel({
       // project calendar. Using that instead of `start + duration*86400000`
       // keeps the bars (and the summary Baseline/Scenario Finish dates)
       // consistent with the working-day slip shown on every other metric.
+      // Pick the best date source for the baseline bar. Backend CPM dates
+      // are preferred (they match the headline numbers exactly); the
+      // simulator output is the fallback for pre-TIA preview.
       let baseline: RowBar | null = null;
-      if (baseAct) {
-        const startMs = toMs(baseAct.plannedStart);
-        if (startMs != null) {
-          const finishMs =
-            toMs(baseAct.earlyFinish) ??
-            startMs + Math.max(baseAct.duration, 0) * 86400000;
+      {
+        const bd = backendBaselineDates?.get(id);
+        const bdStart = bd ? toMs(bd.early_start) : null;
+        const bdFinish = bd ? toMs(bd.early_finish) : null;
+        const simStart = baseAct ? toMs(baseAct.plannedStart) : null;
+        const simFinish = baseAct ? toMs(baseAct.earlyFinish) : null;
+        const startMs = bdStart ?? simStart;
+        const finishMs =
+          bdFinish ??
+          simFinish ??
+          (startMs != null && baseAct
+            ? startMs + Math.max(baseAct.duration, 0) * 86400000
+            : null);
+        if (startMs != null && finishMs != null) {
           baseline = {
             startMs,
             finishMs,
-            durationDays: baseAct.duration,
+            durationDays: baseAct?.duration ?? 0,
           };
         }
       }
 
       let scenario: RowBar | null = null;
-      if (scenAct) {
-        const startMs = toMs(scenAct.plannedStart);
-        if (startMs != null) {
-          const finishMs =
-            toMs(scenAct.earlyFinish) ??
-            startMs + Math.max(scenAct.duration, 0) * 86400000;
+      {
+        const sd = backendImpactedDates?.get(id);
+        const sdStart = sd ? toMs(sd.early_start) : null;
+        const sdFinish = sd ? toMs(sd.early_finish) : null;
+        const simStart = scenAct ? toMs(scenAct.plannedStart) : null;
+        const simFinish = scenAct ? toMs(scenAct.earlyFinish) : null;
+        const startMs = sdStart ?? simStart;
+        const finishMs =
+          sdFinish ??
+          simFinish ??
+          (startMs != null && scenAct
+            ? startMs + Math.max(scenAct.duration, 0) * 86400000
+            : null);
+        if (startMs != null && finishMs != null) {
           scenario = {
             startMs,
             finishMs,
-            durationDays: scenAct.duration,
+            durationDays: scenAct?.duration ?? 0,
           };
         }
       }
@@ -813,7 +874,7 @@ export function DelayAnalysisPanel({
       criticalIdsAdded,
       criticalIdsRemoved,
     };
-  }, [ganttSimResult, baselineSimActivities, baselineCpm, ganttEventIds, delayEvents, workCalendar]);
+  }, [ganttSimResult, baselineSimActivities, baselineCpm, ganttEventIds, delayEvents, workCalendar, tiaResult]);
 
   // Load available baselines for this project so the user can pick which
   // snapshot TIA runs against. Default stays "Current Schedule" per SCL §14.4.
@@ -1380,6 +1441,10 @@ export function DelayAnalysisPanel({
         delayImpacts: result.delay_impacts ?? [],
         waterfallSteps: result.waterfall_steps ?? [],
         errors: [],
+        baselineCriticalIds: result.baseline_critical_ids ?? [],
+        impactedCriticalIds: result.impacted_critical_ids ?? [],
+        baselineActivityDates: result.baseline_activity_dates ?? [],
+        impactedActivityDates: result.impacted_activity_dates ?? [],
       });
       setActiveTab("results");
     } catch (e) {
@@ -3483,24 +3548,9 @@ export function DelayAnalysisPanel({
                           return v > 0 ? `+${v}d` : "0d";
                         })()}
                       </div>
-                      {tiaResult &&
-                        tiaResult.netEot !== ganttData.netEotSlip && (
-                          <div
-                            style={{
-                              marginTop: 4,
-                              fontSize: 10,
-                              color: "#92400e",
-                              fontStyle: "italic",
-                            }}
-                            title={`Backend TIA: ${tiaResult.netEot}d · Preview: ${ganttData.netEotSlip}d. Residual gap is usually float/constraint modelling differences between the backend CPM and the client-side simulator, or the backend running against a baseline while the preview runs against current DB dates.`}
-                          >
-                            preview diff:{" "}
-                            {ganttData.netEotSlip - tiaResult.netEot >= 0
-                              ? "+"
-                              : ""}
-                            {ganttData.netEotSlip - tiaResult.netEot}d
-                          </div>
-                        )}
+                      {/* Preview-vs-backend diff footnote removed: bars now
+                          render from the backend's own CPM dates, so the
+                          simulator number is no longer displayed. */}
                     </div>
                     {(() => {
                       // How many of the backend's delay_impacts hit the

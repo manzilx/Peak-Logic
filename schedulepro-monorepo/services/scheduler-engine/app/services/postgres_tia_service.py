@@ -38,6 +38,7 @@ from app.adapters.postgres_models import (
     Project,
 )
 from app.schemas.tia import (
+    ActivityDates,
     DelayImpactResponse,
     RunTiaRequest,
     RunTiaResponse,
@@ -743,6 +744,35 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
         # Net EOT = employer delays + neutral delays
         net_eot = total_employer + total_neutral
 
+        # Real activity IDs (drop the synthetic __DELAY_* predecessors that
+        # _apply_delay_to_activities inserts — they're not real rows).
+        real_ids = {a["id"] for a in data["activities"]}
+
+        def _critical_ids(cpm) -> list[str]:
+            if cpm is None:
+                return []
+            return [
+                aid
+                for aid, crit in cpm.is_critical.items()
+                if crit and aid in real_ids
+            ]
+
+        def _activity_dates(cpm) -> list[ActivityDates]:
+            if cpm is None:
+                return []
+            out: list[ActivityDates] = []
+            for aid in real_ids:
+                es = cpm.early_start.get(aid)
+                ef = cpm.early_finish.get(aid)
+                out.append(
+                    ActivityDates(
+                        id=aid,
+                        early_start=es.isoformat() if es else None,
+                        early_finish=ef.isoformat() if ef else None,
+                    )
+                )
+            return out
+
         return RunTiaResponse(
             project_id=payload.project_id,
             status="completed",
@@ -754,6 +784,10 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             net_eot=net_eot,
             delay_impacts=delay_impacts,
             waterfall_steps=waterfall_steps,
+            baseline_critical_ids=_critical_ids(baseline_cpm),
+            impacted_critical_ids=_critical_ids(prev_cpm),
+            baseline_activity_dates=_activity_dates(baseline_cpm),
+            impacted_activity_dates=_activity_dates(prev_cpm),
         )
 
     except ValueError as e:

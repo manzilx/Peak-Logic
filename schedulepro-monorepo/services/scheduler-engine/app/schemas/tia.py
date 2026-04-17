@@ -38,6 +38,19 @@ class WaterfallStep(BaseModel):
     responsibility: str
 
 
+class ActivityDates(BaseModel):
+    """Per-activity ES/EF pair from a CPM pass.
+
+    Used to render the Critical Path Impact Gantt from the backend's own CPM
+    result rather than a client-side simulator — so the visual bars can't
+    drift from the headline numbers.
+    """
+
+    id: str
+    early_start: str | None = None
+    early_finish: str | None = None
+
+
 class RunTiaResponse(BaseModel):
     project_id: str
     status: str
@@ -50,3 +63,11 @@ class RunTiaResponse(BaseModel):
     delay_impacts: list[DelayImpactResponse] = []
     waterfall_steps: list[WaterfallStep] = []
     errors: list[str] = []
+    # Critical-path activity ID sets + per-activity dates for the Gantt.
+    # Optional so older callers that don't need them aren't forced to handle
+    # the extra payload; frontends that DO use them fall back to the
+    # client-side simulator when absent.
+    baseline_critical_ids: list[str] = []
+    impacted_critical_ids: list[str] = []
+    baseline_activity_dates: list[ActivityDates] = []
+    impacted_activity_dates: list[ActivityDates] = []
