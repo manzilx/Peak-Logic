@@ -1353,6 +1353,13 @@ export function DelayAnalysisPanel({
         setDelayEvents((prev) => [...prev, newEvent]);
       }
 
+      // Stale TIA results no longer match the current event set — drop them
+      // so the user explicitly re-runs against the new state. Without this,
+      // the per-event tables / EOT Summary keep showing rows for events that
+      // were just edited or for an outdated event mix.
+      setTiaResult(null);
+      setAiEnhancement(null);
+
       resetForm();
       setShowForm(false);
     } catch (e) {
@@ -1434,6 +1441,11 @@ export function DelayAnalysisPanel({
         }
         // Drop it from the Gantt-preview selection too.
         setGanttEventIds((prev) => prev.filter((id) => id !== ev.id));
+        // Invalidate any prior TIA result — it still references the deleted
+        // event in delayImpacts / waterfallSteps. Leaving it on screen made
+        // users think TIA had broken; force them to re-run cleanly.
+        setTiaResult(null);
+        setAiEnhancement(null);
       } catch (e) {
         setError(
           e instanceof Error ? e.message : "Failed to delete delay event"
