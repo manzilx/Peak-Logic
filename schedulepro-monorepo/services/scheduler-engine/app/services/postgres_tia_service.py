@@ -276,17 +276,15 @@ def _apply_delay_to_activities(
     if delay_type == "DURATION_EXTENSION" and len(affected_ids) > 1:
         delay_type = "SUSPENSION"
 
-    # Same logic for LATE_START: a Site Access Restriction or permit delay
-    # affecting many activities is one physical event blocking work over a
-    # window, not N independent late-starts. Without this conversion, an
-    # activity already planned to begin AFTER the delay window still gets
-    # pushed by delay_days (because the per-activity branch adds delay_days
-    # to each activity's own current_start, ignoring delay_start). The
-    # SUSPENSION model correctly blocks affected activities until
-    # delay_start + delay_days and leaves activities outside the window
-    # untouched.
-    if delay_type == "LATE_START" and len(affected_ids) > 1:
-        delay_type = "SUSPENSION"
+    # NOTE: We deliberately do NOT collapse multi-activity LATE_START into
+    # SUSPENSION. The SUSPENSION model only pushes activities whose work
+    # overlaps the synthetic blocker window — activities planned to start
+    # AFTER `delay_start + delay_days` are unchanged. For an EOT claim
+    # like "Client Suspension of Work" the user's mental model is "every
+    # affected activity slips by delay_days", which is exactly what
+    # per-activity LATE_START does (each activity's plannedStart pushed
+    # by delay_days from its OWN current_start). Forcing SUSPENSION
+    # here previously regressed real claim outputs from ~150d EOT to 0d.
 
     if delay_type == "DURATION_EXTENSION":
         # Exactly one activity affected — it genuinely takes longer
