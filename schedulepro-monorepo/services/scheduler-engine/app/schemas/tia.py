@@ -15,7 +15,9 @@ class DelayImpactResponse(BaseModel):
     responsibility: str
     category: str
     delay_type: str
-    start_date: str
+    # Allow None: a delay event with a null start_date in the DB would
+    # otherwise trip Pydantic and fail the whole TIA response.
+    start_date: str | None = None
     duration_days: int
     affected_activity_codes: list[str]
     project_finish_before: str | None = None
