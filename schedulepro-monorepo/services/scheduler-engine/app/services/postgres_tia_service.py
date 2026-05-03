@@ -42,6 +42,7 @@ from app.adapters.postgres_models import (
 )
 from app.schemas.tia import (
     ActivityDates,
+    ActivityImpact,
     ActivityShift,
     DelayImpactResponse,
     RunTiaRequest,
@@ -727,6 +728,83 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 affected_count=len(affected_ids),
             )
 
+            # ── Per-activity impact transparency ──
+            # For each affected activity, show pre/post early-start, working
+            # days moved, and whether/why it was pinned. Lets the user see
+            # exactly why a delay produced the EOT it did, instead of
+            # guessing from a "0 of N rescheduled" headline.
+            act_impacts: list[ActivityImpact] = []
+            for aid in event["affectedActivityIds"]:
+                # Locate the activity's static data (status, etc.) — use the
+                # ORIGINAL data["activities"] list since current_activities
+                # has synthetic delay rows appended.
+                act_static = next(
+                    (a for a in data["activities"] if a["id"] == aid), None
+                )
+                if act_static is None:
+                    continue
+                pre_es = pre_cpm.early_start.get(aid)
+                post_es = post_cpm.early_start.get(aid)
+                pre_tf = pre_cpm.total_float.get(aid, 0)
+                post_tf = post_cpm.total_float.get(aid, 0)
+                # Working-day shift in this activity's own calendar.
+                shift = 0
+                if pre_es and post_es and post_es != pre_es:
+                    cid = act_static.get("calendarId")
+                    try:
+                        if post_es > pre_es:
+                            shift = cal_cache.days_between(pre_es, post_es, cid)
+                        else:
+                            shift = -cal_cache.days_between(post_es, pre_es, cid)
+                    except Exception:
+                        shift = 0
+                # Pinned reason — explain WHY a row didn't move.
+                pinned = False
+                pinned_reason = None
+                status = (act_static.get("status") or "").upper()
+                if act_static.get("actualFinish"):
+                    pinned = True
+                    pinned_reason = (
+                        f"Already complete (actualFinish "
+                        f"{act_static['actualFinish']}). "
+                        f"Cannot be re-scheduled by a future delay."
+                    )
+                elif act_static.get("actualStart") and not act_static.get("actualFinish"):
+                    if data.get("data_date") is None:
+                        pinned = True
+                        pinned_reason = (
+                            f"In-progress (started {act_static['actualStart']}) "
+                            f"but project has no data date set — legacy CPM "
+                            f"pins it to actualStart. Set Project.dataDate to "
+                            f"reschedule remaining work."
+                        )
+                    # else: in-progress with data_date is re-schedulable for
+                    # remaining work — not pinned.
+                elif shift == 0 and pre_es and post_es == pre_es:
+                    # NotStart but not moved — likely outside the delay window.
+                    pinned_reason = (
+                        f"Planned ES {pre_es} is outside the delay's "
+                        f"binding window — the synthetic predecessor "
+                        f"finishes before this activity was due to start, "
+                        f"so the delay doesn't push it."
+                    )
+                act_impacts.append(ActivityImpact(
+                    id=aid,
+                    code=act_static.get("code") or aid,
+                    name=act_static.get("name") or "",
+                    status=status or "NOT_STARTED",
+                    pre_early_start=pre_es.isoformat() if pre_es else None,
+                    post_early_start=post_es.isoformat() if post_es else None,
+                    moved_days=shift,
+                    pinned=pinned,
+                    pinned_reason=pinned_reason,
+                    pre_total_float=pre_tf,
+                    post_total_float=post_tf,
+                    float_consumed=max(0, pre_tf - post_tf),
+                    pre_critical=pre_cpm.is_critical.get(aid, False),
+                    post_critical=post_cpm.is_critical.get(aid, False),
+                ))
+
             delay_impacts.append(DelayImpactResponse(
                 delay_event_id=0,  # Schema expects int; use index
                 delay_event_name=event["name"],
@@ -748,6 +826,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 concurrent_with=concurrent,
                 concurrency_note=concurrency_note,
                 narrative=narrative,
+                activity_impacts=act_impacts,
             ))
 
             waterfall_steps.append(WaterfallStep(

@@ -9,6 +9,34 @@ class RunTiaRequest(BaseModel):
     delay_event_ids: list[str] | None = None
 
 
+class ActivityImpact(BaseModel):
+    """Per-activity transparency for a single delay event.
+
+    Surfaces the actual pre/post early-start dates the CPM computed for
+    each affected activity so the user can SEE why an activity did or
+    didn't move — instead of having to take the headline "0 of N
+    rescheduled" narrative on faith. Critical for trust when a delay
+    appears to have no impact: the user can immediately tell whether
+    each affected activity was pinned (completed / in-progress) or
+    simply outside the delay window.
+    """
+
+    id: str
+    code: str
+    name: str
+    status: str  # COMPLETE | IN_PROGRESS | NOT_STARTED
+    pre_early_start: str | None = None
+    post_early_start: str | None = None
+    moved_days: int = 0  # working days, in this activity's calendar
+    pinned: bool = False  # true if the activity's ES couldn't move
+    pinned_reason: str | None = None  # human-readable why
+    pre_total_float: int = 0
+    post_total_float: int = 0
+    float_consumed: int = 0
+    pre_critical: bool = False
+    post_critical: bool = False
+
+
 class DelayImpactResponse(BaseModel):
     delay_event_id: int
     delay_event_name: str
@@ -32,6 +60,10 @@ class DelayImpactResponse(BaseModel):
     concurrent_with: list[str]
     concurrency_note: str
     narrative: str
+    # Per-activity transparency (added so users can see WHY a delay
+    # produced 0d EOT instead of having to guess from the narrative).
+    # Optional + defaults to empty list so older frontends don't break.
+    activity_impacts: list[ActivityImpact] = []
 
 
 class WaterfallStep(BaseModel):
