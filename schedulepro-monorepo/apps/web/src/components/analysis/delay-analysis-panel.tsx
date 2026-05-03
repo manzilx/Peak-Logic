@@ -108,6 +108,23 @@ interface DelayEvent {
   affectedActivityIds?: string[];
 }
 
+interface BackendActivityImpact {
+  id: string;
+  code: string;
+  name: string;
+  status: string; // COMPLETE | IN_PROGRESS | NOT_STARTED
+  pre_early_start: string | null;
+  post_early_start: string | null;
+  moved_days: number;
+  pinned: boolean;
+  pinned_reason: string | null;
+  pre_total_float: number;
+  post_total_float: number;
+  float_consumed: number;
+  pre_critical: boolean;
+  post_critical: boolean;
+}
+
 interface DelayImpact {
   delay_event_name: string;
   responsibility: string;
@@ -128,6 +145,9 @@ interface DelayImpact {
   concurrent_with: string[];
   concurrency_note: string;
   narrative: string;
+  // Per-activity transparency: pre/post ES, moved days, pinned reason
+  // for every affected activity. Optional — older engines won't return it.
+  activity_impacts?: BackendActivityImpact[];
 }
 
 interface WaterfallStep {
@@ -498,6 +518,12 @@ export function DelayAnalysisPanel({
   // reaches the project finish. This filter forces selections that will
   // actually move the project finish.
   const [showCriticalOnly, setShowCriticalOnly] = useState(false);
+  // Which per-event card has its activity-level breakdown expanded.
+  // Indexed by event idx within tiaResult.delayImpacts. Default collapsed
+  // (most users don't need it; those who do can expand on demand).
+  const [expandedActImpactIdx, setExpandedActImpactIdx] = useState<Set<number>>(
+    new Set()
+  );
   // Float threshold for the "Critical only" filter — anything with float
   // ≤ this many working days is treated as critical-or-near-critical.
   // 5 working days is the typical EPC convention for "near-critical".
@@ -3504,6 +3530,187 @@ export function DelayAnalysisPanel({
                   >
                     {di.narrative}
                   </div>
+
+                  {/* ── Per-activity breakdown ──
+                      Shows pre/post ES + working-day shift + pinned
+                      reason for every affected activity. Lets the user
+                      see exactly why a delay produced its EOT result —
+                      no more guessing what "0 of N rescheduled" means. */}
+                  {di.activity_impacts && di.activity_impacts.length > 0 && (
+                    <div style={{ marginTop: 8 }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExpandedActImpactIdx((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(idx)) next.delete(idx);
+                            else next.add(idx);
+                            return next;
+                          });
+                        }}
+                        style={{
+                          background: "transparent",
+                          border: "none",
+                          color: "#3b82f6",
+                          cursor: "pointer",
+                          fontSize: 12,
+                          padding: 0,
+                          fontWeight: 600,
+                        }}
+                      >
+                        {expandedActImpactIdx.has(idx) ? "▼" : "▶"}{" "}
+                        Per-activity breakdown ({di.activity_impacts.length})
+                      </button>
+                      {expandedActImpactIdx.has(idx) && (
+                        <div
+                          style={{
+                            marginTop: 6,
+                            border: "1px solid #e2e8f0",
+                            borderRadius: 6,
+                            overflow: "hidden",
+                            fontSize: 11,
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: "grid",
+                              gridTemplateColumns:
+                                "1.4fr 0.7fr 1fr 1fr 0.6fr 0.6fr 0.6fr 1.5fr",
+                              gap: 0,
+                              background: "#f1f5f9",
+                              fontWeight: 700,
+                              padding: "6px 8px",
+                              color: "#475569",
+                            }}
+                          >
+                            <div>Activity</div>
+                            <div>Status</div>
+                            <div>Pre ES</div>
+                            <div>Post ES</div>
+                            <div style={{ textAlign: "right" }}>Moved</div>
+                            <div style={{ textAlign: "right" }}>TF→</div>
+                            <div style={{ textAlign: "right" }}>Used</div>
+                            <div>Why pinned (if not moved)</div>
+                          </div>
+                          {di.activity_impacts.map((ai) => {
+                            const moved = ai.moved_days !== 0;
+                            return (
+                              <div
+                                key={ai.id}
+                                style={{
+                                  display: "grid",
+                                  gridTemplateColumns:
+                                    "1.4fr 0.7fr 1fr 1fr 0.6fr 0.6fr 0.6fr 1.5fr",
+                                  gap: 0,
+                                  padding: "5px 8px",
+                                  borderTop: "1px solid #f1f5f9",
+                                  background: moved
+                                    ? "#fffbeb"
+                                    : "transparent",
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                  title={ai.name}
+                                >
+                                  <code style={{ fontWeight: 600 }}>
+                                    {ai.code}
+                                  </code>{" "}
+                                  <span style={{ color: "#64748b" }}>
+                                    {ai.name}
+                                  </span>
+                                </div>
+                                <div
+                                  style={{
+                                    color:
+                                      ai.status === "COMPLETE"
+                                        ? "#16a34a"
+                                        : ai.status === "IN_PROGRESS"
+                                          ? "#3b82f6"
+                                          : "#475569",
+                                    fontWeight: 600,
+                                    fontSize: 10,
+                                  }}
+                                >
+                                  {ai.status}
+                                </div>
+                                <div style={{ fontVariantNumeric: "tabular-nums" }}>
+                                  {ai.pre_early_start ?? "—"}
+                                </div>
+                                <div
+                                  style={{
+                                    fontVariantNumeric: "tabular-nums",
+                                    color: moved ? "#dc2626" : "inherit",
+                                    fontWeight: moved ? 600 : 400,
+                                  }}
+                                >
+                                  {ai.post_early_start ?? "—"}
+                                </div>
+                                <div
+                                  style={{
+                                    textAlign: "right",
+                                    fontVariantNumeric: "tabular-nums",
+                                    color: moved ? "#dc2626" : "#94a3b8",
+                                    fontWeight: moved ? 700 : 400,
+                                  }}
+                                >
+                                  {moved
+                                    ? `+${ai.moved_days}d`
+                                    : "—"}
+                                </div>
+                                <div
+                                  style={{
+                                    textAlign: "right",
+                                    fontVariantNumeric: "tabular-nums",
+                                    color:
+                                      ai.post_total_float < 0
+                                        ? "#dc2626"
+                                        : "#64748b",
+                                  }}
+                                >
+                                  {ai.pre_total_float}→{ai.post_total_float}
+                                </div>
+                                <div
+                                  style={{
+                                    textAlign: "right",
+                                    fontVariantNumeric: "tabular-nums",
+                                    color: ai.float_consumed > 0 ? "#b45309" : "#94a3b8",
+                                  }}
+                                >
+                                  {ai.float_consumed > 0
+                                    ? `${ai.float_consumed}d`
+                                    : "—"}
+                                </div>
+                                <div
+                                  style={{
+                                    color: "#64748b",
+                                    fontStyle: ai.pinned_reason
+                                      ? "italic"
+                                      : "normal",
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                  }}
+                                  title={ai.pinned_reason ?? ""}
+                                >
+                                  {moved
+                                    ? ""
+                                    : ai.pinned_reason
+                                      ? ai.pinned_reason.length > 60
+                                        ? ai.pinned_reason.slice(0, 60) + "…"
+                                        : ai.pinned_reason
+                                      : "—"}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))}
             </>
