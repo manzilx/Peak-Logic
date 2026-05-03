@@ -132,9 +132,13 @@ export type ScheduleQualityResult = {
   status: string;
   errors?: string[];
   activity_count: number;
+  completed_count?: number;
+  remaining_count?: number;
   project_finish: string | null;
   critical_count: number;
   critical_pct: number;
+  remaining_critical_count?: number;
+  remaining_critical_pct?: number;
   open_end_count: number;
   open_ends: OpenEndActivity[];
   float_buckets: FloatBucket[];

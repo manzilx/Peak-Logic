@@ -102,9 +102,31 @@ def run_schedule_quality(payload: ScheduleQualityRequest) -> ScheduleQualityResp
 
         activity_count = len(data["activities"])
 
+        # Split activities into "remaining" (not yet finished) and "completed".
+        # The CPM now pins completed work to actualFinish so its float is 0
+        # by definition — counting it as "critical" inflates the headline
+        # number and isn't useful for diagnosing forward-looking risk. Track
+        # remaining-work stats separately for an honest read.
+        completed_ids: set = set()
+        for a in data["activities"]:
+            if a.get("actualStart") and a.get("actualFinish"):
+                completed_ids.add(a["id"])
+            elif (a.get("status") or "").upper() == "COMPLETE":
+                completed_ids.add(a["id"])
+        completed_count = len(completed_ids)
+        remaining_count = activity_count - completed_count
+
         # ── Critical path coverage ──
         critical_count = sum(1 for v in cpm.is_critical.values() if v)
         critical_pct = (critical_count / activity_count) if activity_count else 0.0
+        # Forward-looking: criticality of work that isn't yet done.
+        remaining_critical_count = sum(
+            1 for aid, crit in cpm.is_critical.items()
+            if crit and aid not in completed_ids
+        )
+        remaining_critical_pct = (
+            (remaining_critical_count / remaining_count) if remaining_count else 0.0
+        )
 
         # ── Open ends: activities with no outgoing dependency ──
         has_successor = {d["predecessorId"] for d in data["dependencies"]}
@@ -140,12 +162,26 @@ def run_schedule_quality(payload: ScheduleQualityRequest) -> ScheduleQualityResp
         open_ends_capped = open_ends[:OPEN_END_RESPONSE_CAP]
 
         # ── Float distribution ──
-        floats = [cpm.total_float.get(a["id"], 0) for a in data["activities"]]
-        float_buckets = _build_float_buckets(floats)
-        max_float = max(floats) if floats else 0
-        avg_float = sum(floats) / len(floats) if floats else 0.0
-        median_float = statistics.median(floats) if floats else 0.0
-        suspicious_high_float = sum(1 for tf in floats if tf > HIGH_FLOAT_THRESHOLD_DAYS)
+        # Restrict to remaining (not-yet-finished) activities. Completed work
+        # is pinned to its actuals (float == 0 by definition) and dragging
+        # 200+ such rows into a histogram drowns the signal.
+        remaining_floats = [
+            cpm.total_float.get(a["id"], 0)
+            for a in data["activities"]
+            if a["id"] not in completed_ids
+        ]
+        float_buckets = _build_float_buckets(remaining_floats)
+        max_float = max(remaining_floats) if remaining_floats else 0
+        avg_float = (
+            sum(remaining_floats) / len(remaining_floats)
+            if remaining_floats else 0.0
+        )
+        median_float = (
+            statistics.median(remaining_floats) if remaining_floats else 0.0
+        )
+        suspicious_high_float = sum(
+            1 for tf in remaining_floats if tf > HIGH_FLOAT_THRESHOLD_DAYS
+        )
 
         # ── Warnings ──
         warnings: List[str] = []
@@ -158,21 +194,30 @@ def run_schedule_quality(payload: ScheduleQualityRequest) -> ScheduleQualityResp
                 f"Add successor links so each activity converges on the "
                 f"final milestone."
             )
-        if critical_pct < 0.05 and activity_count > 50:
+        # Coverage warning is based on remaining-work criticality — the only
+        # number that meaningfully describes forward-looking constraint.
+        if (
+            remaining_count > 50
+            and remaining_critical_pct < 0.05
+        ):
             warnings.append(
-                f"Only {critical_count} of {activity_count} activities "
-                f"({critical_pct * 100:.1f}%) are on the critical path. "
-                f"A healthy EPC network usually shows 5–25% critical. "
-                f"Low coverage means the network is barely constraining "
-                f"the finish — TIA results will under-state real impact."
+                f"Only {remaining_critical_count} of {remaining_count} "
+                f"remaining activities ({remaining_critical_pct * 100:.1f}%) "
+                f"are on the critical path. A healthy EPC network usually "
+                f"shows 5–25% critical. Low coverage means the network is "
+                f"barely constraining the finish — TIA results will "
+                f"under-state real impact."
             )
-        if suspicious_high_float > activity_count * 0.25 and activity_count > 50:
+        if (
+            suspicious_high_float > remaining_count * 0.25
+            and remaining_count > 50
+        ):
             warnings.append(
-                f"{suspicious_high_float} activities "
-                f"({suspicious_high_float / activity_count * 100:.0f}% of the "
-                f"schedule) have more than {HIGH_FLOAT_THRESHOLD_DAYS}d of "
-                f"total float. This is almost always a sign of missing "
-                f"successor links rather than genuine slack."
+                f"{suspicious_high_float} of {remaining_count} remaining "
+                f"activities ({suspicious_high_float / remaining_count * 100:.0f}%) "
+                f"have more than {HIGH_FLOAT_THRESHOLD_DAYS}d of total float. "
+                f"This is almost always a sign of missing successor links "
+                f"rather than genuine slack."
             )
         if max_float > 500:
             warnings.append(
@@ -186,9 +231,13 @@ def run_schedule_quality(payload: ScheduleQualityRequest) -> ScheduleQualityResp
             project_id=payload.project_id,
             status="completed",
             activity_count=activity_count,
+            completed_count=completed_count,
+            remaining_count=remaining_count,
             project_finish=cpm.project_finish.isoformat() if cpm.project_finish else None,
             critical_count=critical_count,
             critical_pct=round(critical_pct, 4),
+            remaining_critical_count=remaining_critical_count,
+            remaining_critical_pct=round(remaining_critical_pct, 4),
             open_end_count=open_end_count,
             open_ends=open_ends_capped,
             float_buckets=float_buckets,
