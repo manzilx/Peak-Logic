@@ -424,6 +424,25 @@ def run_inmemory_cpm(
         cid = act.get("calendarId")
         dur = act.get("duration", 0) or 0
 
+        # ── Pin completed activities ──
+        # An activity that has both actualStart and actualFinish is DONE. Its
+        # late dates equal its actual dates — float is zero by definition.
+        # Without this pin the backward pass derives LF from project_end (or
+        # the activity's successors), which for completed work is years in
+        # the future while ES is in the past, producing fictitious float of
+        # hundreds of days. That collapsed the diagnostic's critical-path
+        # count to ~2 even when Primavera's own float showed 200+ critical.
+        actual_start = act.get("actualStart")
+        actual_finish = act.get("actualFinish")
+        if actual_start and actual_finish:
+            if isinstance(actual_finish, str):
+                actual_finish = date.fromisoformat(actual_finish)
+            if isinstance(actual_start, str):
+                actual_start = date.fromisoformat(actual_start)
+            lf[act_id] = actual_finish
+            ls[act_id] = actual_start
+            continue
+
         finish_bw: List[date] = []
         start_bw: List[date] = []
 
