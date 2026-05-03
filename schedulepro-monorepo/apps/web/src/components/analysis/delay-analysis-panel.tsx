@@ -9,6 +9,8 @@ import {
   identifyDelayScopeAction,
   suggestActivitiesAction,
   enhanceTiaAction,
+  runScheduleQualityAction,
+  type ScheduleQualityResult,
 } from "../../app/(workspace)/projects/[projectId]/delay-analysis/actions";
 import {
   simulateWhatIf,
@@ -402,6 +404,14 @@ export function DelayAnalysisPanel({
   const [aiEnhancement, setAiEnhancement] = useState<AiEnhancement | null>(null);
   const [isEnhancing, setIsEnhancing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // ── Schedule Quality Diagnostic ──
+  // Surfaces structural defects (open ends, sparse critical path) that
+  // otherwise make TIA produce a misleading "0d EOT" — every delay gets
+  // absorbed by float that doesn't really exist.
+  const [qualityResult, setQualityResult] = useState<ScheduleQualityResult | null>(null);
+  const [isCheckingQuality, setIsCheckingQuality] = useState(false);
+  const [showQualityPanel, setShowQualityPanel] = useState(false);
 
   // ── Base Schedule Selector (SCL Protocol methodology) ──
   // "__CURRENT__" = contemporaneous TIA (SCL §14.4, recommended).
@@ -1498,6 +1508,29 @@ export function DelayAnalysisPanel({
     }
   }, [projectId, delayEvents, selectedBaselineId]);
 
+  // ── Schedule Quality Check ──
+  const runQualityCheck = useCallback(async () => {
+    setIsCheckingQuality(true);
+    setError(null);
+    try {
+      const result = await runScheduleQualityAction({ projectId });
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      if (result.data.status === "failed") {
+        setError(result.data.errors?.join(", ") ?? "Schedule quality check failed");
+        return;
+      }
+      setQualityResult(result.data);
+      setShowQualityPanel(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Schedule quality check failed");
+    } finally {
+      setIsCheckingQuality(false);
+    }
+  }, [projectId]);
+
   // ── AI Enhance TIA Results ──
   const enhanceTia = useCallback(async () => {
     if (!tiaResult) return;
@@ -1960,6 +1993,19 @@ export function DelayAnalysisPanel({
                 i
               </button>
               <Button
+                onClick={runQualityCheck}
+                disabled={isCheckingQuality}
+                title="Check the underlying schedule for open ends and float issues. A schedule with huge open-ended float will absorb every TIA delay and report 0d EOT — even when the delays are real."
+                style={{
+                  background: "#ffffff",
+                  color: "#0f172a",
+                }}
+              >
+                {isCheckingQuality
+                  ? "Checking..."
+                  : "Check Schedule Quality"}
+              </Button>
+              <Button
                 onClick={runTia}
                 disabled={delayEvents.length === 0 || isRunningTia}
               >
@@ -1984,6 +2030,212 @@ export function DelayAnalysisPanel({
               </Button>
             </div>
           </div>
+
+          {/* ── Schedule Quality Panel ── */}
+          {showQualityPanel && qualityResult && (
+            <div
+              className="card"
+              style={{
+                marginBottom: "1rem",
+                padding: "16px 20px",
+                background: qualityResult.warnings.length > 0 ? "#fff7ed" : "#f0fdf4",
+                border: `1px solid ${qualityResult.warnings.length > 0 ? "#fdba74" : "#86efac"}`,
+                fontSize: 13,
+                lineHeight: 1.55,
+                color: "#1e293b",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "flex-start",
+                  gap: 12,
+                  marginBottom: 12,
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: 15 }}>
+                    Schedule Quality —{" "}
+                    {qualityResult.warnings.length === 0
+                      ? "Healthy"
+                      : `${qualityResult.warnings.length} issue${
+                          qualityResult.warnings.length > 1 ? "s" : ""
+                        } detected`}
+                  </div>
+                  <div style={{ fontSize: 12, color: "#475569", marginTop: 2 }}>
+                    {qualityResult.activity_count} activities · finish{" "}
+                    {qualityResult.project_finish ?? "—"} · critical path{" "}
+                    {qualityResult.critical_count} ({(qualityResult.critical_pct * 100).toFixed(1)}
+                    %)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowQualityPanel(false)}
+                  style={{
+                    background: "transparent",
+                    border: "none",
+                    cursor: "pointer",
+                    color: "#64748b",
+                    fontSize: 18,
+                    lineHeight: 1,
+                    padding: 0,
+                  }}
+                  aria-label="Close schedule quality panel"
+                >
+                  ×
+                </button>
+              </div>
+
+              {qualityResult.warnings.length > 0 && (
+                <ul
+                  style={{
+                    margin: "0 0 12px 0",
+                    paddingLeft: 18,
+                  }}
+                >
+                  {qualityResult.warnings.map((w, i) => (
+                    <li key={i} style={{ marginBottom: 6 }}>
+                      {w}
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "1fr 1fr",
+                  gap: 16,
+                }}
+              >
+                <div>
+                  <div
+                    style={{
+                      fontWeight: 600,
+                      fontSize: 12,
+                      textTransform: "uppercase",
+                      letterSpacing: 0.5,
+                      color: "#475569",
+                      marginBottom: 6,
+                    }}
+                  >
+                    Float distribution
+                  </div>
+                  <div style={{ fontSize: 12 }}>
+                    {qualityResult.float_buckets.map((b) => (
+                      <div
+                        key={b.label}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          padding: "2px 0",
+                        }}
+                      >
+                        <span>{b.label}</span>
+                        <span
+                          style={{
+                            fontVariantNumeric: "tabular-nums",
+                            fontWeight: b.count > 0 ? 600 : 400,
+                            color: b.count > 0 ? "#0f172a" : "#94a3b8",
+                          }}
+                        >
+                          {b.count}
+                        </span>
+                      </div>
+                    ))}
+                    <div
+                      style={{
+                        marginTop: 6,
+                        paddingTop: 6,
+                        borderTop: "1px solid #e2e8f0",
+                        fontSize: 11,
+                        color: "#475569",
+                      }}
+                    >
+                      avg {qualityResult.avg_float_days}d · median{" "}
+                      {qualityResult.median_float_days}d · max{" "}
+                      {qualityResult.max_float_days}d
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <div
+                    style={{
+                      fontWeight: 600,
+                      fontSize: 12,
+                      textTransform: "uppercase",
+                      letterSpacing: 0.5,
+                      color: "#475569",
+                      marginBottom: 6,
+                    }}
+                  >
+                    Open ends ({qualityResult.open_end_count})
+                  </div>
+                  {qualityResult.open_ends.length === 0 ? (
+                    <div style={{ fontSize: 12, color: "#475569" }}>
+                      None — every activity links to the project finish.
+                    </div>
+                  ) : (
+                    <div
+                      style={{
+                        fontSize: 12,
+                        maxHeight: 180,
+                        overflowY: "auto",
+                      }}
+                    >
+                      {qualityResult.open_ends.slice(0, 10).map((o) => (
+                        <div
+                          key={o.id}
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            padding: "2px 0",
+                            gap: 8,
+                          }}
+                        >
+                          <span
+                            style={{
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                            title={o.name}
+                          >
+                            <span style={{ fontFamily: "monospace" }}>{o.code}</span>{" "}
+                            {o.name}
+                          </span>
+                          <span
+                            style={{
+                              fontVariantNumeric: "tabular-nums",
+                              color: "#b45309",
+                              fontWeight: 600,
+                              flexShrink: 0,
+                            }}
+                          >
+                            {o.total_float_days}d float
+                          </span>
+                        </div>
+                      ))}
+                      {qualityResult.open_ends.length > 10 && (
+                        <div
+                          style={{
+                            marginTop: 4,
+                            fontSize: 11,
+                            color: "#475569",
+                          }}
+                        >
+                          +{qualityResult.open_ends.length - 10} more open ends
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* ── Methodology popover ── */}
           {showMethodologyInfo && (

@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes.ai import router as ai_router
 from app.api.routes.cpm import router as cpm_router
+from app.api.routes.diagnostics import router as diagnostics_router
 from app.api.routes.generate_schedule import router as generate_schedule_router
 from app.api.routes.health import router as health_router
 from app.api.routes.monte_carlo import router as monte_carlo_router
@@ -36,3 +37,4 @@ app.include_router(resource_leveling_router, prefix="/resource-leveling", tags=[
 app.include_router(optimizer_router, prefix="/optimizer", tags=["optimizer"])
 app.include_router(ai_router, prefix="/ai", tags=["ai"])
 app.include_router(generate_schedule_router, prefix="/ai", tags=["ai"])
+app.include_router(diagnostics_router, prefix="/diagnostics", tags=["diagnostics"])
