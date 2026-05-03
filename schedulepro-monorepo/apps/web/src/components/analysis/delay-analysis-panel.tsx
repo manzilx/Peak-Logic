@@ -2092,10 +2092,31 @@ export function DelayAnalysisPanel({
                         } detected`}
                   </div>
                   <div style={{ fontSize: 12, color: "#475569", marginTop: 2 }}>
-                    {qualityResult.activity_count} activities · finish{" "}
-                    {qualityResult.project_finish ?? "—"} · critical path{" "}
-                    {qualityResult.critical_count} ({(qualityResult.critical_pct * 100).toFixed(1)}
-                    %)
+                    {qualityResult.activity_count} activities
+                    {qualityResult.completed_count !== undefined &&
+                      qualityResult.remaining_count !== undefined && (
+                        <>
+                          {" "}({qualityResult.completed_count} done,{" "}
+                          {qualityResult.remaining_count} remaining)
+                        </>
+                      )}
+                    {" "}· finish {qualityResult.project_finish ?? "—"} ·
+                    critical path{" "}
+                    {qualityResult.remaining_critical_count !== undefined &&
+                    qualityResult.remaining_critical_pct !== undefined ? (
+                      <>
+                        {qualityResult.remaining_critical_count} of{" "}
+                        {qualityResult.remaining_count ?? qualityResult.activity_count}{" "}
+                        remaining (
+                        {(qualityResult.remaining_critical_pct * 100).toFixed(1)}
+                        %)
+                      </>
+                    ) : (
+                      <>
+                        {qualityResult.critical_count} (
+                        {(qualityResult.critical_pct * 100).toFixed(1)}%)
+                      </>
+                    )}
                   </div>
                 </div>
                 <button
