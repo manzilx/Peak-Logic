@@ -492,6 +492,16 @@ export function DelayAnalysisPanel({
   // where the activity's status now says complete but the analysis cares
   // about the as-planned state).
   const [showAllActivitiesInPicker, setShowAllActivitiesInPicker] = useState(false);
+  // Restrict to critical / near-critical activities (totalFloat ≤ N working
+  // days). Picking only float-loose activities makes TIA report 0 EOT even
+  // when the math is correct — the float absorbs the delay before it
+  // reaches the project finish. This filter forces selections that will
+  // actually move the project finish.
+  const [showCriticalOnly, setShowCriticalOnly] = useState(false);
+  // Float threshold for the "Critical only" filter — anything with float
+  // ≤ this many working days is treated as critical-or-near-critical.
+  // 5 working days is the typical EPC convention for "near-critical".
+  const NEAR_CRITICAL_FLOAT_DAYS = 5;
   const [formCustomName, setFormCustomName] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   // null = creating a new event, string = editing the event with that id.
@@ -2815,15 +2825,45 @@ export function DelayAnalysisPanel({
                       />
                       Show all (incl. completed)
                     </label>
+                    <label
+                      style={{
+                        fontSize: 11,
+                        color: "#dc2626",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 4,
+                        cursor: "pointer",
+                        fontWeight: showCriticalOnly ? 700 : 400,
+                      }}
+                      title={`Restrict to critical / near-critical activities (totalFloat ≤ ${NEAR_CRITICAL_FLOAT_DAYS}d). A delay that hits only loose-float activities won't move the project finish — picking critical activities is what produces a real Net EOT.`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={showCriticalOnly}
+                        onChange={(e) =>
+                          setShowCriticalOnly(e.target.checked)
+                        }
+                      />
+                      Critical only (≤{NEAR_CRITICAL_FLOAT_DAYS}d float)
+                    </label>
                     <button
                       type="button"
                       onClick={() =>
                         setFormActivityIds(
                           activities
-                            .filter((a) =>
-                              isActivityImpactableBy(a, formStartDate, formDurationDays) ||
-                              showAllActivitiesInPicker
-                            )
+                            .filter((a) => {
+                              if (
+                                !showAllActivitiesInPicker &&
+                                !isActivityImpactableBy(a, formStartDate, formDurationDays)
+                              )
+                                return false;
+                              if (
+                                showCriticalOnly &&
+                                (a.totalFloat ?? 999999) > NEAR_CRITICAL_FLOAT_DAYS
+                              )
+                                return false;
+                              return true;
+                            })
                             .map((a) => a.id)
                         )
                       }
@@ -2903,25 +2943,32 @@ export function DelayAnalysisPanel({
                   </div>
                 )}
                 {(() => {
+                  const passesWindow = (a: Activity) =>
+                    showAllActivitiesInPicker ||
+                    isActivityImpactableBy(a, formStartDate, formDurationDays);
+                  const passesCritical = (a: Activity) =>
+                    !showCriticalOnly ||
+                    (a.totalFloat ?? 999999) <= NEAR_CRITICAL_FLOAT_DAYS;
                   const visible = activities.filter(
-                    (a) =>
-                      showAllActivitiesInPicker ||
-                      isActivityImpactableBy(a, formStartDate, formDurationDays)
+                    (a) => passesWindow(a) && passesCritical(a)
                   ).length;
                   const hidden = activities.length - visible;
-                  if (hidden === 0) return null;
-                  // Approx delay end for the human-readable message.
+                  if (hidden === 0 && !showCriticalOnly) return null;
                   const windowMsg = (() => {
-                    if (!formStartDate) return "(already complete)";
+                    if (!formStartDate) return "already complete";
                     if (formDurationDays && formDurationDays > 0) {
                       const endIso = addWorkingDays(
                         formStartDate,
                         formDurationDays
                       );
-                      return `(complete, finished before ${formStartDate.slice(0, 10)}, or planned to start after ${endIso.slice(0, 10)})`;
+                      return `complete, finished before ${formStartDate.slice(0, 10)}, or planned to start after ${endIso.slice(0, 10)}`;
                     }
-                    return `(complete or planned to finish before ${formStartDate.slice(0, 10)})`;
+                    return `complete or planned to finish before ${formStartDate.slice(0, 10)}`;
                   })();
+                  const reasons: string[] = [];
+                  if (!showAllActivitiesInPicker) reasons.push(windowMsg);
+                  if (showCriticalOnly)
+                    reasons.push(`float > ${NEAR_CRITICAL_FLOAT_DAYS}d`);
                   return (
                     <div
                       style={{
@@ -2932,8 +2979,12 @@ export function DelayAnalysisPanel({
                       }}
                     >
                       Showing {visible} of {activities.length} activities
-                      {" — "}
-                      {hidden} hidden {windowMsg}
+                      {hidden > 0 && (
+                        <>
+                          {" — "}
+                          {hidden} hidden ({reasons.join(" · ")})
+                        </>
+                      )}
                     </div>
                   );
                 })()}
@@ -2948,10 +2999,19 @@ export function DelayAnalysisPanel({
                   }}
                 >
                   {activities
-                    .filter((a) =>
-                      showAllActivitiesInPicker ||
-                      isActivityImpactableBy(a, formStartDate, formDurationDays)
-                    )
+                    .filter((a) => {
+                      if (
+                        !showAllActivitiesInPicker &&
+                        !isActivityImpactableBy(a, formStartDate, formDurationDays)
+                      )
+                        return false;
+                      if (
+                        showCriticalOnly &&
+                        (a.totalFloat ?? 999999) > NEAR_CRITICAL_FLOAT_DAYS
+                      )
+                        return false;
+                      return true;
+                    })
                     .map((a) => (
                       <label
                         key={a.id}
