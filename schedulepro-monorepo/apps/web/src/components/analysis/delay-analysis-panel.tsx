@@ -44,25 +44,46 @@ interface Activity {
 }
 
 // Can the given activity physically be impacted by a delay starting on
-// `delayStart`? Returns false for activities the delay cannot reach:
+// `delayStart` and running for `delayDays` working days? An activity is
+// impactable iff its work window [start, finish] overlaps the delay window
+// [delayStart, delayStart + delayDays]. Returns false for:
 //   - status COMPLETE, or actualFinish is set (already finished)
-//   - planned/early finish is strictly before the delay start (the work was
-//     supposed to be done before the delay even began)
+//   - planned/early finish is strictly before the delay start (the work
+//     was supposed to be done before the delay even began)
+//   - planned/early start is strictly after the delay window ends
+//     (work scheduled to begin after the suspension is over — the
+//     synthetic predecessor doesn't bind, TIA reports 0 rescheduled)
 //
-// Used by the activity picker to hide selections that would always produce
-// "0 of N rescheduled" in TIA. If `delayStart` is empty (no date entered
-// yet), only the completed-status check applies.
+// If `delayStart` is empty, only the completed check applies. If
+// `delayDays` is 0 / unknown, only the "finish before start" check applies.
 function isActivityImpactableBy(
   a: Activity,
-  delayStart: string | null | undefined
+  delayStart: string | null | undefined,
+  delayDays?: number | null
 ): boolean {
   if ((a.status ?? "").toUpperCase() === "COMPLETE") return false;
   if (a.actualFinish) return false;
   if (!delayStart) return true;
-  // Compare on YYYY-MM-DD prefix to avoid TZ surprises.
   const ds = delayStart.slice(0, 10);
   const finish = (a.earlyFinish ?? a.plannedStart ?? "").slice(0, 10);
   if (finish && finish < ds) return false;
+  if (delayDays && delayDays > 0) {
+    // Approximate delay end on a calendar basis (working-day calendars
+    // would tighten this; calendar days is a safe upper bound — we keep
+    // an activity in the picker if it MIGHT overlap).
+    const startStr = (a.earlyStart ?? a.plannedStart ?? "").slice(0, 10);
+    if (startStr) {
+      // delayDays in working days ≈ delayDays * 1.4 calendar days for
+      // Mon-Fri; use 1.5x as a conservative ceiling.
+      const dsDate = new Date(ds + "T00:00:00Z");
+      const delayEndCalDays = Math.ceil(delayDays * 1.5);
+      const delayEnd = new Date(
+        dsDate.getTime() + delayEndCalDays * 86400000
+      );
+      const delayEndStr = delayEnd.toISOString().slice(0, 10);
+      if (startStr > delayEndStr) return false;
+    }
+  }
   return true;
 }
 
@@ -2800,7 +2821,7 @@ export function DelayAnalysisPanel({
                         setFormActivityIds(
                           activities
                             .filter((a) =>
-                              isActivityImpactableBy(a, formStartDate) ||
+                              isActivityImpactableBy(a, formStartDate, formDurationDays) ||
                               showAllActivitiesInPicker
                             )
                             .map((a) => a.id)
@@ -2882,16 +2903,25 @@ export function DelayAnalysisPanel({
                   </div>
                 )}
                 {(() => {
-                  const totalNonComplete = activities.filter(
-                    (a) => (a.status ?? "").toUpperCase() !== "COMPLETE"
-                  ).length;
                   const visible = activities.filter(
                     (a) =>
                       showAllActivitiesInPicker ||
-                      isActivityImpactableBy(a, formStartDate)
+                      isActivityImpactableBy(a, formStartDate, formDurationDays)
                   ).length;
                   const hidden = activities.length - visible;
                   if (hidden === 0) return null;
+                  // Approx delay end for the human-readable message.
+                  const windowMsg = (() => {
+                    if (!formStartDate) return "(already complete)";
+                    if (formDurationDays && formDurationDays > 0) {
+                      const endIso = addWorkingDays(
+                        formStartDate,
+                        formDurationDays
+                      );
+                      return `(complete, finished before ${formStartDate.slice(0, 10)}, or planned to start after ${endIso.slice(0, 10)})`;
+                    }
+                    return `(complete or planned to finish before ${formStartDate.slice(0, 10)})`;
+                  })();
                   return (
                     <div
                       style={{
@@ -2902,15 +2932,8 @@ export function DelayAnalysisPanel({
                       }}
                     >
                       Showing {visible} of {activities.length} activities
-                      {hidden > 0 && (
-                        <span>
-                          {" — "}
-                          {hidden} hidden{" "}
-                          {formStartDate
-                            ? `(complete or planned to finish before ${formStartDate.slice(0, 10)})`
-                            : "(already complete)"}
-                        </span>
-                      )}
+                      {" — "}
+                      {hidden} hidden {windowMsg}
                     </div>
                   );
                 })()}
@@ -2927,7 +2950,7 @@ export function DelayAnalysisPanel({
                   {activities
                     .filter((a) =>
                       showAllActivitiesInPicker ||
-                      isActivityImpactableBy(a, formStartDate)
+                      isActivityImpactableBy(a, formStartDate, formDurationDays)
                     )
                     .map((a) => (
                       <label
