@@ -106,6 +106,51 @@ export async function enhanceTiaAction(input: {
   });
 }
 
+// ── Schedule Quality Diagnostic ─────────────────────────────────
+// Surfaces structural defects in the underlying P6/MS Project import that
+// otherwise make TIA produce a misleading "0d EOT" — chiefly open ends
+// (activities with no successor link to the finish), which inflate
+// total float by years and silently absorb every delay we apply.
+
+export type FloatBucket = {
+  label: string;
+  min_days?: number | null;
+  max_days?: number | null;
+  count: number;
+};
+
+export type OpenEndActivity = {
+  id: string;
+  code: string;
+  name: string;
+  early_finish: string | null;
+  total_float_days: number;
+};
+
+export type ScheduleQualityResult = {
+  project_id: string;
+  status: string;
+  errors?: string[];
+  activity_count: number;
+  project_finish: string | null;
+  critical_count: number;
+  critical_pct: number;
+  open_end_count: number;
+  open_ends: OpenEndActivity[];
+  float_buckets: FloatBucket[];
+  avg_float_days: number;
+  median_float_days: number;
+  max_float_days: number;
+  suspicious_high_float_count: number;
+  warnings: string[];
+};
+
+export async function runScheduleQualityAction(input: { projectId: string }) {
+  return callEngine<ScheduleQualityResult>("/diagnostics/schedule", {
+    project_id: input.projectId,
+  });
+}
+
 export async function aiChatAction(input: {
   messages: Array<{ role: string; content: string }>;
   context: string;
