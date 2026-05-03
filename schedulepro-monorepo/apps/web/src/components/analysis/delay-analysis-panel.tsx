@@ -43,6 +43,29 @@ interface Activity {
   percentComplete?: number;
 }
 
+// Can the given activity physically be impacted by a delay starting on
+// `delayStart`? Returns false for activities the delay cannot reach:
+//   - status COMPLETE, or actualFinish is set (already finished)
+//   - planned/early finish is strictly before the delay start (the work was
+//     supposed to be done before the delay even began)
+//
+// Used by the activity picker to hide selections that would always produce
+// "0 of N rescheduled" in TIA. If `delayStart` is empty (no date entered
+// yet), only the completed-status check applies.
+function isActivityImpactableBy(
+  a: Activity,
+  delayStart: string | null | undefined
+): boolean {
+  if ((a.status ?? "").toUpperCase() === "COMPLETE") return false;
+  if (a.actualFinish) return false;
+  if (!delayStart) return true;
+  // Compare on YYYY-MM-DD prefix to avoid TZ surprises.
+  const ds = delayStart.slice(0, 10);
+  const finish = (a.earlyFinish ?? a.plannedStart ?? "").slice(0, 10);
+  if (finish && finish < ds) return false;
+  return true;
+}
+
 interface Dependency {
   id: string;
   predecessorId: string;
@@ -443,6 +466,11 @@ export function DelayAnalysisPanel({
   const [formStartDate, setFormStartDate] = useState("");
   const [formDurationDays, setFormDurationDays] = useState(5);
   const [formActivityIds, setFormActivityIds] = useState<string[]>([]);
+  // Hide activities the delay can't physically impact (already-finished work).
+  // Toggle to true to override (e.g. retrospective TIA against a baseline
+  // where the activity's status now says complete but the analysis cares
+  // about the as-planned state).
+  const [showAllActivitiesInPicker, setShowAllActivitiesInPicker] = useState(false);
   const [formCustomName, setFormCustomName] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   // null = creating a new event, string = editing the event with that id.
@@ -2707,6 +2735,11 @@ export function DelayAnalysisPanel({
               </div>
 
               {/* Activity Multi-Select */}
+              {/* Date-aware impactability — an activity is hidden by default
+                  if the delay can't physically affect it: already complete
+                  (status=COMPLETE or actualFinish set), or its planned/early
+                  finish is before the delay even starts. The "Show all"
+                  toggle below lets the user override. */}
               <div style={{ marginBottom: "1rem" }}>
                 <div
                   style={{
@@ -2719,13 +2752,36 @@ export function DelayAnalysisPanel({
                   <label style={{ ...labelStyle, marginBottom: 0 }}>
                     Affected Activities * ({formActivityIds.length} selected)
                   </label>
-                  <div style={{ display: "flex", gap: 8 }}>
+                  <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                    <label
+                      style={{
+                        fontSize: 11,
+                        color: "#475569",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 4,
+                        cursor: "pointer",
+                      }}
+                      title="By default the picker hides activities the delay can't physically impact (already complete, or planned to finish before the delay starts). Tick this to show every activity."
+                    >
+                      <input
+                        type="checkbox"
+                        checked={showAllActivitiesInPicker}
+                        onChange={(e) =>
+                          setShowAllActivitiesInPicker(e.target.checked)
+                        }
+                      />
+                      Show all (incl. completed)
+                    </label>
                     <button
                       type="button"
                       onClick={() =>
                         setFormActivityIds(
                           activities
-                            .filter((a) => a.status !== "COMPLETE")
+                            .filter((a) =>
+                              isActivityImpactableBy(a, formStartDate) ||
+                              showAllActivitiesInPicker
+                            )
                             .map((a) => a.id)
                         )
                       }
@@ -2804,6 +2860,39 @@ export function DelayAnalysisPanel({
                     adjust the selection below.
                   </div>
                 )}
+                {(() => {
+                  const totalNonComplete = activities.filter(
+                    (a) => (a.status ?? "").toUpperCase() !== "COMPLETE"
+                  ).length;
+                  const visible = activities.filter(
+                    (a) =>
+                      showAllActivitiesInPicker ||
+                      isActivityImpactableBy(a, formStartDate)
+                  ).length;
+                  const hidden = activities.length - visible;
+                  if (hidden === 0) return null;
+                  return (
+                    <div
+                      style={{
+                        fontSize: 11,
+                        color: "#475569",
+                        marginBottom: 4,
+                        fontStyle: "italic",
+                      }}
+                    >
+                      Showing {visible} of {activities.length} activities
+                      {hidden > 0 && (
+                        <span>
+                          {" — "}
+                          {hidden} hidden{" "}
+                          {formStartDate
+                            ? `(complete or planned to finish before ${formStartDate.slice(0, 10)})`
+                            : "(already complete)"}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
                 <div
                   style={{
                     maxHeight: 200,
@@ -2815,7 +2904,10 @@ export function DelayAnalysisPanel({
                   }}
                 >
                   {activities
-                    .filter((a) => a.status !== "COMPLETE")
+                    .filter((a) =>
+                      showAllActivitiesInPicker ||
+                      isActivityImpactableBy(a, formStartDate)
+                    )
                     .map((a) => (
                       <label
                         key={a.id}
