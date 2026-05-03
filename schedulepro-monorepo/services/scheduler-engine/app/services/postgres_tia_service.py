@@ -19,9 +19,12 @@ Malmaison approach for concurrent delays:
 
 from __future__ import annotations
 
+import logging
 from copy import deepcopy
 from datetime import date
 from typing import Dict, List, Optional, Set
+
+logger = logging.getLogger(__name__)
 
 from sqlalchemy.orm import Session
 
@@ -784,7 +787,6 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             """
             if baseline_cpm is None or prev_cpm is None:
                 return []
-            # calendarId per activity
             cal_of = {
                 a["id"]: a.get("calendarId") for a in data["activities"]
             }
@@ -792,15 +794,36 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             for aid in real_ids:
                 b = baseline_cpm.early_start.get(aid)
                 s = prev_cpm.early_start.get(aid)
-                if not b or not s:
+                if b is None or s is None:
                     continue
+                # Coerce ISO strings to date — early_start should always hold
+                # date objects, but a row carrying a string shouldn't crash
+                # the whole TIA response.
+                if isinstance(b, str):
+                    try:
+                        b = date.fromisoformat(b)
+                    except ValueError:
+                        continue
+                if isinstance(s, str):
+                    try:
+                        s = date.fromisoformat(s)
+                    except ValueError:
+                        continue
                 cid = cal_of.get(aid)
-                if s > b:
-                    shift = cal_cache.days_between(b, s, cid)
-                elif s < b:
-                    shift = -cal_cache.days_between(s, b, cid)
-                else:
-                    shift = 0
+                try:
+                    if s > b:
+                        shift = cal_cache.days_between(b, s, cid)
+                    elif s < b:
+                        shift = -cal_cache.days_between(s, b, cid)
+                    else:
+                        shift = 0
+                except Exception:
+                    logger.warning(
+                        "activity_shifts: skipping %s due to calendar error",
+                        aid,
+                        exc_info=True,
+                    )
+                    continue
                 if shift != 0:
                     out.append(ActivityShift(id=aid, shift_days=shift))
             return out
@@ -828,6 +851,18 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             project_id=payload.project_id,
             status="failed",
             errors=[str(e)],
+        )
+    except Exception as e:
+        # Don't let an engine bug surface as an opaque 500. Log the traceback,
+        # then return a structured failed response with a real diagnostic so
+        # the UI's error banner shows something actionable.
+        logger.exception(
+            "TIA engine crashed for project %s", payload.project_id
+        )
+        return RunTiaResponse(
+            project_id=payload.project_id,
+            status="failed",
+            errors=[f"{type(e).__name__}: {e}"],
         )
     finally:
         session.close()
