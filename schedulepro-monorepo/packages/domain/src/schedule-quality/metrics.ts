@@ -159,8 +159,16 @@ export function computeMetrics(
   // patterns below is treated as a terminal node. The heuristic is
   // intentionally loose so we don't false-positive — we'd rather raise
   // a borderline warning than miss a real open end.
-  const FINISH_NAME = /(\bfinish|\bcompletion|\bproject\s*end|\bend\s*of\b)/i;
-  const START_NAME = /(\bstart\b|\bnotice\s*to\s*proceed\b|\bproject\s*start\b|\bcommence)/i;
+  //
+  // EPC contracts use a wide vocabulary for "the last event": handover,
+  // taking-over, provisional / final acceptance, COD (commercial
+  // operation date), POH (power-on-heat), substantial completion.
+  // Match all of them so we don't flag legitimate project-finish
+  // milestones as open ends.
+  const FINISH_NAME =
+    /(\bfinish|\bcompletion|\bproject\s*end|\bend\s*of\b|\bhandover\b|\btaking[\s-]*over\b|\bprovisional\s+acceptance\b|\bfinal\s+acceptance\b|\bsubstantial\s+completion\b|\bcommercial\s+operation\b|\bcod\b|\bpoh\b)/i;
+  const START_NAME =
+    /(\bstart\b|\bnotice\s*to\s*proceed\b|\bntp\b|\bproject\s*start\b|\bcommence|\bkick[\s-]*off\b|\bcontract\s+effective)/i;
 
   const openFinishExamples: OpenEndActivity[] = [];
   const openStartExamples: OpenEndActivity[] = [];

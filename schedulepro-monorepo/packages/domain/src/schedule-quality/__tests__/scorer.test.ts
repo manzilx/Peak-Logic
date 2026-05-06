@@ -151,6 +151,100 @@ describe("assessScheduleQuality — negative float network", () => {
   });
 });
 
+describe("assessScheduleQuality — project-finish name detection", () => {
+  it("does not flag a 'handover' milestone as an open end", () => {
+    const r = assessScheduleQuality(
+      [
+        {
+          id: "ms-start",
+          code: "MS-001",
+          name: "Notice to Proceed",
+          duration: 0,
+          totalFloat: 0,
+          isCritical: true,
+          status: "not_started",
+          activityType: "milestone",
+        },
+        {
+          id: "task-1",
+          code: "T-1",
+          name: "Construction",
+          duration: 30,
+          totalFloat: 0,
+          isCritical: true,
+          status: "not_started",
+          activityType: "task",
+        },
+        {
+          id: "ms-end",
+          code: "INT-005",
+          name: "Hydro project handover milestone",
+          duration: 0,
+          totalFloat: 0,
+          isCritical: true,
+          status: "not_started",
+          activityType: "milestone",
+        },
+      ],
+      [
+        { predecessorId: "ms-start", successorId: "task-1" },
+        { predecessorId: "task-1", successorId: "ms-end" },
+      ]
+    );
+
+    const codes = new Set(r.issues.map((i) => i.code));
+    assert.equal(
+      codes.has("open_ends"),
+      false,
+      "expected 'handover' milestone NOT to be flagged as open-end"
+    );
+  });
+
+  it("recognises common EPC project-end vocabulary", () => {
+    const cases = [
+      "Provisional Acceptance",
+      "Taking-Over Certificate",
+      "Substantial Completion",
+      "Commercial Operation Date",
+      "COD",
+      "POH",
+    ];
+    for (const name of cases) {
+      const r = assessScheduleQuality(
+        [
+          {
+            id: "a",
+            code: "A",
+            name: "Work",
+            duration: 5,
+            totalFloat: 0,
+            isCritical: true,
+            status: "not_started",
+            activityType: "task",
+          },
+          {
+            id: "f",
+            code: "F",
+            name,
+            duration: 0,
+            totalFloat: 0,
+            isCritical: true,
+            status: "not_started",
+            activityType: "milestone",
+          },
+        ],
+        [{ predecessorId: "a", successorId: "f" }]
+      );
+      const codes = new Set(r.issues.map((i) => i.code));
+      assert.equal(
+        codes.has("open_ends"),
+        false,
+        `expected '${name}' milestone NOT to be flagged as open-end`
+      );
+    }
+  });
+});
+
 describe("assessScheduleQuality — score grading boundaries", () => {
   it("grade boundaries match rule defaults", () => {
     // Empty network shouldn't crash and should grade A by default.

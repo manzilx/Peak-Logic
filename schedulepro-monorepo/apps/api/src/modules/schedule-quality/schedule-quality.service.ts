@@ -300,7 +300,11 @@ export class ScheduleQualityService {
     //      latest early_finish/planned_finish whose name matches a finish
     //      pattern.
     //   3. Else fall back to the activity with the latest finish.
-    const FINISH_NAME = /(\bfinish|\bcompletion|\bproject\s*end|\bend\s*of\b)/i;
+    // Match EPC project-end vocabulary (handover, taking-over, COD, etc).
+    // Keep aligned with the corresponding regex in the domain metrics
+    // module — see packages/domain/src/schedule-quality/metrics.ts.
+    const FINISH_NAME =
+      /(\bfinish|\bcompletion|\bproject\s*end|\bend\s*of\b|\bhandover\b|\btaking[\s-]*over\b|\bprovisional\s+acceptance\b|\bfinal\s+acceptance\b|\bsubstantial\s+completion\b|\bcommercial\s+operation\b|\bcod\b|\bpoh\b)/i;
 
     let finish: { id: string; code: string; name: string } | null = null;
 
@@ -343,8 +347,17 @@ export class ScheduleQualityService {
     }
 
     const finishId = finish.id;
+    // Exclude *other* project-end milestones (mechanical completion,
+    // taking-over, etc) from the open-end list — they're typically
+    // intermediate handover gates that already feed into the chosen
+    // project finish. Linking "Mechanical Completion" → "Project
+    // Handover" is fine; linking "Project Handover" → "Mechanical
+    // Completion" inverts the timeline.
     const openEnds = activities.filter(
-      (a) => a.id !== finishId && a.successors.length === 0
+      (a) =>
+        a.id !== finishId &&
+        a.successors.length === 0 &&
+        !FINISH_NAME.test(a.name)
     );
 
     if (openEnds.length === 0) {
