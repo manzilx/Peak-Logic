@@ -1,0 +1,220 @@
+activity_id,activity_name,package_code,phase_code,early_start,early_finish,late_start,late_finish,total_float_days,free_float_days,critical
+MS-001,Notice of Award,MS,MILE,2025-10-01,2025-10-01,2025-10-01,2025-10-01,0,0,Y
+MS-002,Contract effectiveness milestone,MS,MILE,2025-10-02,2025-10-02,2025-10-02,2025-10-02,0,0,Y
+MS-002A,"Project mobilization, kickoff, baseline schedule and design basis approval",MS,MILE,2025-10-03,2025-11-10,2025-10-03,2025-11-10,0,0,Y
+MS-003,Notice to Proceed,MS,MILE,2025-11-11,2025-11-11,2025-11-11,2025-11-11,0,0,Y
+MS-004,"Site handover, access roads and work fronts available",MS,MILE,2025-11-12,2025-11-12,2026-02-27,2026-02-27,77,0,N
+MS-005,Project package engineering start,MS,MILE,2025-11-12,2025-11-12,2025-11-12,2025-11-12,0,0,Y
+CIV-IF-01,Customer civil interface engineering release available,CIV,MILE,2025-11-13,2025-11-13,2026-03-02,2026-03-02,77,0,N
+CIV-IF-02,"Embedded items, sleeves and liner interface handover by customer",CIV,MILE,2025-12-19,2025-12-19,2026-04-07,2026-04-07,77,0,N
+CIV-IF-03,Hydro mechanical erection fronts handed over by customer,CIV,MILE,2026-06-08,2026-06-08,2026-09-23,2026-09-23,77,0,N
+CIV-IF-04,Electro mechanical powerhouse fronts handed over by customer,CIV,MILE,2026-07-21,2026-07-21,2026-11-05,2026-11-05,77,0,N
+CIV-IF-05,Switchyard fronts handed over by customer,CIV,MILE,2026-05-04,2026-05-04,2027-02-18,2027-02-18,208,158,N
+CIV-IF-06,"Water conductor, penstock and wet path ready by customer",CIV,MILE,2027-03-17,2027-03-17,2027-07-02,2027-07-02,77,0,N
+CIV-IF-07,Customer civil interfaces accepted for wet commissioning,CIV,MILE,2027-04-15,2027-04-15,2027-08-02,2027-08-02,77,0,N
+CIV-IF-08,Customer civil interface milestones complete,CIV,MILE,2027-04-16,2027-04-16,2027-09-09,2027-09-09,104,0,N
+HM-ENG-01,Engineering and Design - Engineering start,HM,ENG,2025-11-13,2025-11-13,2026-04-08,2026-04-08,104,0,N
+HM-ENG-02,Engineering and Design - Review hydraulic and operating criteria,HM,ENG,2025-11-14,2025-12-05,2026-04-09,2026-04-30,104,0,N
+HM-ENG-03,"Engineering and Design - Intake gates, trash rack and stoplog design",HM,ENG,2025-12-08,2026-01-06,2026-05-01,2026-06-01,104,0,N
+HM-ENG-04,"Engineering and Design - Penstock, butterfly valve and embedded parts design",HM,ENG,2026-01-07,2026-02-12,2026-06-02,2026-07-08,104,0,N
+HM-ENG-05,Engineering and Design - GA drawings and erection scheme release,HM,ENG,2026-01-08,2026-02-06,2026-06-03,2026-07-02,104,0,N
+HM-ENG-06,Engineering and Design - Civil interface load data and embedment drawings,HM,ENG,2026-01-09,2026-01-30,2026-06-04,2026-06-25,104,0,N
+HM-ENG-07,"Engineering and Design - Specifications for gates, hoists and penstock issue",HM,ENG,2026-01-08,2026-02-06,2026-06-03,2026-07-02,104,0,N
+HM-ENG-08,Engineering and Design - IFC drawings and erection release,HM,ENG,2026-02-09,2026-03-10,2026-09-30,2026-10-29,167,0,N
+HM-ENG-09,Engineering and Design - Engineering complete,HM,ENG,2026-03-11,2026-03-11,2026-10-30,2026-10-30,167,63,N
+HM-PRO-01,Procurement - Procurement start,HM,PRO,2026-02-09,2026-02-09,2026-07-03,2026-07-03,104,0,N
+HM-PRO-02,Procurement - Freeze bid package and approved vendor list,HM,PRO,2026-02-10,2026-02-27,2026-07-06,2026-07-23,104,0,N
+HM-PRO-03,Procurement - Issue RFQ and tender enquiry,HM,PRO,2026-03-02,2026-03-23,2026-07-24,2026-08-14,104,0,N
+HM-PRO-04,Procurement - Receive vendor offers,HM,PRO,2026-03-24,2026-04-14,2026-08-17,2026-09-07,104,0,N
+HM-PRO-05,Procurement - Technical bid evaluation complete,HM,PRO,2026-04-15,2026-05-14,2026-09-08,2026-10-07,104,0,N
+HM-PRO-06,Procurement - Commercial evaluation and negotiations complete,HM,PRO,2026-05-15,2026-06-05,2026-10-08,2026-10-29,104,0,N
+HM-PRO-07,Procurement - Purchase order award,HM,PRO,2026-06-08,2026-06-08,2026-10-30,2026-10-30,104,0,N
+HM-PRO-08,"Procurement - Vendor kickoff, QAP and expediting plan",HM,PRO,2026-06-09,2026-06-30,2026-11-02,2026-11-23,104,0,N
+HM-SUP-01,Supply - Supply start,HM,SUP,2026-07-01,2026-07-01,2026-11-24,2026-11-24,104,0,N
+HM-SUP-02,Supply - Vendor drawing approval,HM,SUP,2026-07-02,2026-08-07,2026-11-25,2026-12-31,104,0,N
+HM-SUP-03,"Supply - Manufacture intake gates, stoplogs and hoists",HM,SUP,2026-08-10,2026-10-15,2027-01-01,2027-03-10,104,0,N
+HM-SUP-04,"Supply - Fabricate penstock, butterfly valves and steel liners",HM,SUP,2026-08-17,2026-11-16,2027-01-08,2027-04-09,104,0,N
+HM-SUP-05,Supply - Inspection and dispatch clearance,HM,SUP,2026-10-09,2026-11-16,2027-03-04,2027-04-09,104,0,N
+HM-SUP-06,Supply - Shipment and delivery to site,HM,SUP,2026-11-17,2026-12-31,2027-04-12,2027-05-26,104,0,N
+HM-SUP-07,Supply - Supply complete at site,HM,SUP,2027-01-01,2027-01-01,2027-05-27,2027-05-27,104,0,N
+HM-CIV-01,Customer Civil Interfaces (By Others) - Customer civil interface start,HM,CIV,2026-02-02,2026-02-02,2026-06-26,2026-06-26,104,0,N
+HM-CIV-02,Customer Civil Interfaces (By Others) - Review HM embedment and handover matrix,HM,CIV,2026-02-03,2026-02-17,2026-06-29,2026-07-13,104,0,N
+HM-CIV-03,"Customer Civil Interfaces (By Others) - Intake slots, recesses and embedded parts handed over by customer",HM,CIV,2026-02-18,2026-03-19,2026-07-14,2026-08-12,104,0,N
+HM-CIV-04,"Customer Civil Interfaces (By Others) - Penstock saddles, anchor blocks and supports handed over by customer",HM,CIV,2026-03-20,2026-04-20,2026-08-13,2026-09-11,104,0,N
+HM-CIV-05,Customer Civil Interfaces (By Others) - Butterfly valve chamber and draft tube civil fronts handed over,HM,CIV,2026-04-21,2026-05-20,2026-09-14,2026-10-13,104,0,N
+HM-CIV-06,Customer Civil Interfaces (By Others) - Secondary concrete pockets and recesses ready by customer,HM,CIV,2026-05-21,2026-06-19,2026-10-14,2026-11-12,104,0,N
+HM-CIV-07,"Customer Civil Interfaces (By Others) - Access roads, scaffolds and heavy lift openings available",HM,CIV,2026-06-22,2026-07-21,2026-11-13,2026-12-14,104,0,N
+HM-CIV-08,Customer Civil Interfaces (By Others) - HM erection fronts released by customer,HM,CIV,2026-05-26,2026-06-24,2026-10-19,2026-11-17,104,0,N
+HM-CIV-09,Customer Civil Interfaces (By Others) - HM civil fronts released,HM,CIV,2026-07-22,2026-07-22,2026-12-15,2026-12-15,104,0,N
+HM-CIV-10,Customer Civil Interfaces (By Others) - Customer civil interfaces complete,HM,CIV,2026-07-23,2026-07-23,2026-12-16,2026-12-16,104,0,N
+HM-ERE-01,Erection - Erection start,HM,ERE,2027-01-04,2027-01-04,2027-05-28,2027-05-28,104,0,N
+HM-ERE-02,Erection - Receipt inspection and preservation,HM,ERE,2027-01-05,2027-01-19,2027-05-31,2027-06-14,104,0,N
+HM-ERE-03,"Erection - Intake gates, trash rack and stoplog erection",HM,ERE,2027-01-20,2027-02-25,2027-06-15,2027-07-21,104,0,N
+HM-ERE-04,Erection - Penstock string erection and alignment,HM,ERE,2027-02-26,2027-04-20,2027-07-22,2027-09-13,104,0,N
+HM-ERE-05,Erection - Butterfly valve and auxiliaries installation,HM,ERE,2027-03-02,2027-04-07,2027-08-06,2027-09-13,113,9,N
+HM-ERE-06,"Erection - Penstock welding, NDT and hydrostatic test",HM,ERE,2027-04-21,2027-06-04,2027-09-14,2027-10-28,104,0,N
+HM-ERE-07,"Erection - Hoists, trash handling and draft tube gate installation",HM,ERE,2027-03-02,2027-04-07,2027-09-22,2027-10-28,146,42,N
+HM-ERE-08,Erection - Corrosion protection and insulation touch-up,HM,ERE,2027-03-03,2027-04-01,2027-09-29,2027-10-28,150,46,N
+HM-ERE-09,Erection - Mechanical completion walkdown,HM,ERE,2027-05-06,2027-06-04,2027-09-29,2027-10-28,104,0,N
+HM-ERE-10,Erection - Mechanical completion,HM,ERE,2027-06-07,2027-06-07,2027-10-29,2027-10-29,104,0,N
+HM-PRE-01,Pre-Commissioning - Pre-commissioning start,HM,PRE,2027-06-08,2027-06-08,2027-11-01,2027-11-01,104,0,N
+HM-PRE-02,Pre-Commissioning - Gate stroking and hoist functional checks,HM,PRE,2027-06-09,2027-06-30,2027-11-02,2027-11-23,104,0,N
+HM-PRE-03,Pre-Commissioning - Penstock dewatering and leakage checks,HM,PRE,2027-07-01,2027-07-30,2027-11-24,2027-12-23,104,0,N
+HM-PRE-04,Pre-Commissioning - Butterfly valve operation and interlock checks,HM,PRE,2027-08-02,2027-08-23,2027-12-24,2028-01-14,104,0,N
+HM-PRE-05,Pre-Commissioning - Wet commissioning readiness dossier,HM,PRE,2027-07-05,2027-07-26,2027-12-24,2028-01-14,124,20,N
+HM-PRE-06,Pre-Commissioning - Pre-commissioning complete,HM,PRE,2027-08-23,2027-08-23,2028-01-14,2028-01-14,104,0,N
+HM-COM-01,Commissioning - Commissioning start,HM,COM,2027-08-24,2027-08-24,2028-01-17,2028-01-17,104,0,N
+HM-COM-02,Commissioning - Intake and penstock filling support,HM,COM,2027-08-25,2027-09-15,2028-01-18,2028-02-08,104,0,N
+HM-COM-03,Commissioning - Gate operation under water head,HM,COM,2027-09-16,2027-10-07,2028-02-09,2028-03-01,104,0,N
+HM-COM-04,Commissioning - HM systems accepted for unit wet commissioning,HM,COM,2027-10-08,2027-10-08,2028-03-02,2028-03-02,104,0,N
+HM-COM-05,Commissioning - HM package ready for turbine water admission,HM,COM,2027-10-11,2027-11-01,2028-03-03,2028-03-24,104,0,N
+HM-COM-06,Commissioning - Hydro mechanical commissioning complete,HM,COM,2027-11-02,2027-11-02,2028-03-27,2028-03-27,104,0,N
+HM-COM-07,Commissioning - Package completion milestone,HM,COM,2027-11-03,2027-11-03,2028-03-28,2028-03-28,104,0,N
+EM-ENG-01,Engineering and Design - Engineering start,EM,ENG,2025-11-13,2025-11-13,2025-11-13,2025-11-13,0,0,Y
+EM-ENG-02,Engineering and Design - Review unit data sheets and duty conditions,EM,ENG,2025-11-14,2025-12-05,2025-11-14,2025-12-05,0,0,Y
+EM-ENG-03,"Engineering and Design - Hydro turbine, generator and auxiliaries design review",EM,ENG,2025-12-08,2026-01-06,2025-12-08,2026-01-06,0,0,Y
+EM-ENG-04,Engineering and Design - Machine hall arrangement and piping interfaces freeze,EM,ENG,2026-01-07,2026-02-05,2026-01-07,2026-02-05,0,0,Y
+EM-ENG-05,Engineering and Design - GA drawings and erection sequence release,EM,ENG,2026-01-08,2026-02-06,2026-03-20,2026-04-20,51,0,N
+EM-ENG-06,"Engineering and Design - Civil load data, sole plate and foundation drawings",EM,ENG,2026-01-09,2026-01-30,2026-03-23,2026-04-13,51,0,N
+EM-ENG-07,"Engineering and Design - Specifications for turbine, governor and excitation issue",EM,ENG,2026-01-08,2026-02-06,2026-01-08,2026-02-06,0,0,Y
+EM-ENG-08,Engineering and Design - IFC drawings and alignment data release,EM,ENG,2026-02-09,2026-03-10,2027-02-15,2027-03-16,265,0,N
+EM-ENG-09,Engineering and Design - Engineering complete,EM,ENG,2026-03-11,2026-03-11,2028-07-19,2028-07-19,615,615,N
+EM-PRO-01,Procurement - Procurement start,EM,PRO,2026-02-09,2026-02-09,2026-02-09,2026-02-09,0,0,Y
+EM-PRO-02,Procurement - Freeze turbine generator package split and approved vendor list,EM,PRO,2026-02-10,2026-02-27,2026-02-10,2026-02-27,0,0,Y
+EM-PRO-03,"Procurement - Issue RFQ for spiral case, stay ring, runner and shaft lot",EM,PRO,2026-03-02,2026-03-23,2026-03-02,2026-03-23,0,0,Y
+EM-PRO-04,"Procurement - Issue RFQ for stator, rotor, DE bracket and NDE bracket lot",EM,PRO,2026-03-24,2026-04-14,2026-03-24,2026-04-14,0,0,Y
+EM-PRO-05,"Procurement - Issue RFQ for governor, excitation and auxiliaries lot",EM,PRO,2026-04-15,2026-05-06,2026-04-15,2026-05-06,0,0,Y
+EM-PRO-06,Procurement - Receive vendor offers,EM,PRO,2026-05-07,2026-05-28,2026-05-07,2026-05-28,0,0,Y
+EM-PRO-07,Procurement - Technical bid evaluation for hydro turbine lot complete,EM,PRO,2026-05-29,2026-06-29,2026-05-29,2026-06-29,0,0,Y
+EM-PRO-08,Procurement - Technical bid evaluation for generator and auxiliaries complete,EM,PRO,2026-06-30,2026-07-29,2026-06-30,2026-07-29,0,0,Y
+EM-PRO-09,Procurement - Commercial evaluation and negotiations complete,EM,PRO,2026-07-30,2026-08-20,2026-07-30,2026-08-20,0,0,Y
+EM-PRO-10,Procurement - Purchase order award for turbine generator core components,EM,PRO,2026-08-21,2026-08-21,2026-08-21,2026-08-21,0,0,Y
+EM-PRO-11,"Procurement - Purchase order award for brackets, excitation and auxiliaries",EM,PRO,2026-08-24,2026-08-24,2026-08-24,2026-08-24,0,0,Y
+EM-PRO-12,"Procurement - Vendor kickoff, QAP and expediting plan",EM,PRO,2026-08-25,2026-09-15,2026-08-25,2026-09-15,0,0,Y
+EM-SUP-01,Supply - Supply start,EM,SUP,2026-09-16,2026-09-16,2026-09-16,2026-09-16,0,0,Y
+EM-SUP-02,Supply - Vendor drawing approval,EM,SUP,2026-09-17,2026-10-23,2026-09-17,2026-10-23,0,0,Y
+EM-SUP-03,Supply - Manufacture spiral case and stay ring,EM,SUP,2026-10-26,2026-12-31,2026-10-26,2026-12-31,0,0,Y
+EM-SUP-04,"Supply - Manufacture guide vane assembly, head cover and bottom ring",EM,SUP,2026-10-29,2026-12-29,2026-11-12,2027-01-12,10,10,N
+EM-SUP-05,Supply - Manufacture runner and shaft,EM,SUP,2026-11-02,2027-01-07,2026-11-05,2027-01-12,3,3,N
+EM-SUP-06,"Supply - Manufacture stator core, frame and winding",EM,SUP,2026-11-05,2027-01-12,2026-11-05,2027-01-12,0,0,Y
+EM-SUP-07,"Supply - Manufacture rotor, poles and spider",EM,SUP,2026-11-10,2027-01-08,2026-11-12,2027-01-12,2,2,N
+EM-SUP-08,"Supply - Manufacture DE bracket, NDE bracket and bearings",EM,SUP,2026-11-12,2027-01-04,2026-11-20,2027-01-12,6,6,N
+EM-SUP-09,"Supply - Manufacture governor, excitation and auxiliaries",EM,SUP,2026-11-09,2027-01-07,2026-11-12,2027-01-12,3,3,N
+EM-SUP-10,"Supply - Shop assembly, routine tests and final inspection",EM,SUP,2026-12-07,2027-01-12,2026-12-07,2027-01-12,0,0,Y
+EM-SUP-11,Supply - Dispatch clearance,EM,SUP,2027-01-13,2027-02-03,2027-01-13,2027-02-03,0,0,Y
+EM-SUP-12,"Supply - Transportation of spiral case, stay ring and bottom ring to site",EM,SUP,2027-02-04,2027-03-12,2027-02-04,2027-03-12,0,0,Y
+EM-SUP-13,"Supply - Transportation of runner, shaft, stator, rotor and brackets to site",EM,SUP,2027-02-08,2027-03-16,2027-02-08,2027-03-16,0,0,Y
+EM-SUP-14,Supply - Supply complete at site,EM,SUP,2027-03-16,2027-03-16,2027-03-16,2027-03-16,0,0,Y
+EM-CIV-01,Customer Civil Interfaces (By Others) - Customer civil interface start,EM,CIV,2026-02-02,2026-02-02,2026-04-14,2026-04-14,51,0,N
+EM-CIV-02,"Customer Civil Interfaces (By Others) - Review EM foundation, embedment and sole plate handover matrix",EM,CIV,2026-02-03,2026-02-12,2026-04-15,2026-04-24,51,0,N
+EM-CIV-03,"Customer Civil Interfaces (By Others) - Machine hall deck, turbine pedestal and inserts ready by customer",EM,CIV,2026-02-13,2026-03-06,2026-04-27,2026-05-18,51,0,N
+EM-CIV-04,"Customer Civil Interfaces (By Others) - Generator pit, cable trenches and drainage fronts ready by customer",EM,CIV,2026-03-09,2026-03-23,2026-05-19,2026-06-02,51,0,N
+EM-CIV-05,"Customer Civil Interfaces (By Others) - Anchor bolts, recesses and embedded plates handed over by customer",EM,CIV,2026-03-24,2026-04-22,2026-06-03,2026-07-02,51,0,N
+EM-CIV-06,Customer Civil Interfaces (By Others) - Secondary concrete pockets and grouting fronts ready by customer,EM,CIV,2026-04-23,2026-05-22,2026-07-03,2026-08-03,51,0,N
+EM-CIV-07,Customer Civil Interfaces (By Others) - Auxiliary foundations and pedestals handed over by customer,EM,CIV,2026-05-25,2026-06-23,2026-08-04,2026-09-02,51,0,N
+EM-CIV-08,Customer Civil Interfaces (By Others) - Crane beam and heavy handling fronts released by customer,EM,CIV,2026-04-28,2026-06-03,2026-07-29,2026-09-03,66,15,N
+EM-CIV-09,Customer Civil Interfaces (By Others) - EM civil fronts released,EM,CIV,2026-06-24,2026-06-24,2026-09-03,2026-09-03,51,0,N
+EM-CIV-10,Customer Civil Interfaces (By Others) - Customer civil interfaces complete,EM,CIV,2026-06-25,2026-06-25,2026-09-04,2026-09-04,51,0,N
+EM-ERE-01,Erection - Erection start,EM,ERE,2027-03-17,2027-03-17,2027-03-17,2027-03-17,0,0,Y
+EM-ERE-02,Erection - Receipt inspection and preservation,EM,ERE,2027-03-18,2027-04-01,2027-03-18,2027-04-01,0,0,Y
+EM-ERE-03,"Erection - Spiral case, stay ring, bottom ring and embedded parts installation",EM,ERE,2027-04-02,2027-05-10,2027-04-02,2027-05-10,0,0,Y
+EM-ERE-04,Erection - Further spiral case concreting and curing by customer,EM,ERE,2027-05-11,2027-06-24,2027-05-11,2027-06-24,0,0,Y
+EM-ERE-05,"Erection - Guide vane assembly, head cover and operating mechanism installation",EM,ERE,2027-06-25,2027-08-02,2027-06-25,2027-08-02,0,0,Y
+EM-ERE-06,"Erection - Runner, shaft, guide bearing and thrust bearing installation",EM,ERE,2027-08-03,2027-09-16,2027-08-03,2027-09-16,0,0,Y
+EM-ERE-07,Erection - Generator stator erection,EM,ERE,2027-09-17,2027-10-25,2027-09-17,2027-10-25,0,0,Y
+EM-ERE-08,"Erection - Rotor, DE bracket and NDE bracket erection",EM,ERE,2027-09-21,2027-10-27,2027-09-21,2027-10-27,0,0,Y
+EM-ERE-09,"Erection - Further generator pedestal, bracket pockets and secondary concreting by customer",EM,ERE,2027-10-28,2027-12-13,2027-10-28,2027-12-13,0,0,Y
+EM-ERE-10,"Erection - Governor, excitation, brakes, jacking oil and control cubicles installation",EM,ERE,2027-12-14,2028-01-19,2027-12-14,2028-01-19,0,0,Y
+EM-ERE-11,"Erection - Cooling water, lube oil, drainage, compressed air and auxiliary piping",EM,ERE,2027-12-16,2028-01-21,2028-01-20,2028-02-25,25,25,N
+EM-ERE-12,"Erection - Cabling, instrumentation, RTDs, air gap checks and terminations",EM,ERE,2028-01-20,2028-02-25,2028-01-20,2028-02-25,0,0,Y
+EM-ERE-13,"Erection - Alignment, coupling, grouting, barring gear and mechanical completion walkdown",EM,ERE,2028-01-27,2028-02-25,2028-01-27,2028-02-25,0,0,Y
+EM-ERE-14,Erection - Mechanical completion,EM,ERE,2028-02-28,2028-02-28,2028-02-28,2028-02-28,0,0,Y
+EM-PRE-01,Pre-Commissioning - Pre-commissioning start,EM,PRE,2028-02-29,2028-02-29,2028-02-29,2028-02-29,0,0,Y
+EM-PRE-02,"Pre-Commissioning - Lube oil flushing, cooling water and brake-jacking oil checks",EM,PRE,2028-03-01,2028-03-22,2028-03-01,2028-03-22,0,0,Y
+EM-PRE-03,"Pre-Commissioning - Generator electrical, air gap, RTD and protection checks",EM,PRE,2028-03-23,2028-04-13,2028-03-23,2028-04-13,0,0,Y
+EM-PRE-04,"Pre-Commissioning - Governor, excitation, MIV and control loop checks",EM,PRE,2028-04-14,2028-05-05,2028-04-14,2028-05-05,0,0,Y
+EM-PRE-05,Pre-Commissioning - Dry commissioning readiness dossier,EM,PRE,2028-03-27,2028-04-17,2028-04-14,2028-05-05,14,14,N
+EM-PRE-06,Pre-Commissioning - Pre-commissioning complete,EM,PRE,2028-05-05,2028-05-05,2028-05-05,2028-05-05,0,0,Y
+EM-COM-01,Commissioning - Commissioning start,EM,COM,2028-05-08,2028-05-08,2028-05-08,2028-05-08,0,0,Y
+EM-COM-02,"Commissioning - Dry commissioning, barring gear and direction-of-rotation checks",EM,COM,2028-05-09,2028-05-26,2028-05-09,2028-05-26,0,0,Y
+EM-COM-03,"Commissioning - No-load run, vibration, temperature rise and protection tests",EM,COM,2028-05-29,2028-06-15,2028-05-29,2028-06-15,0,0,Y
+EM-COM-04,Commissioning - Unit accepted for first synchronization,EM,COM,2028-06-16,2028-06-16,2028-06-16,2028-06-16,0,0,Y
+EM-COM-05,Commissioning - Wet commissioning and load tuning complete,EM,COM,2028-06-19,2028-07-18,2028-06-19,2028-07-18,0,0,Y
+EM-COM-06,Commissioning - Electro mechanical commissioning complete,EM,COM,2028-07-19,2028-07-19,2028-07-19,2028-07-19,0,0,Y
+EM-COM-07,Commissioning - Package completion milestone,EM,COM,2028-07-20,2028-07-20,2028-07-20,2028-07-20,0,0,Y
+SWY-ENG-01,Engineering and Design - Engineering start,SWY,ENG,2025-11-13,2025-11-13,2026-01-22,2026-01-22,50,0,N
+SWY-ENG-02,Engineering and Design - Review evacuation system criteria and studies,SWY,ENG,2025-11-14,2025-12-05,2026-01-23,2026-02-13,50,0,N
+SWY-ENG-03,Engineering and Design - Single line diagram and protection philosophy issue,SWY,ENG,2025-12-08,2026-01-06,2026-02-16,2026-03-17,50,0,N
+SWY-ENG-04,Engineering and Design - Switchyard layout and equipment sizing freeze,SWY,ENG,2026-01-07,2026-02-05,2026-03-18,2026-04-16,50,0,N
+SWY-ENG-05,Engineering and Design - Cable routing and grounding drawings release,SWY,ENG,2026-01-08,2026-02-06,2026-03-19,2026-04-17,50,0,N
+SWY-ENG-06,Engineering and Design - Civil load data and foundation drawings,SWY,ENG,2026-01-09,2026-01-30,2026-03-20,2026-04-10,50,0,N
+SWY-ENG-07,"Engineering and Design - Specifications for transformers, GIS and control panels",SWY,ENG,2026-01-08,2026-02-06,2026-03-19,2026-04-17,50,0,N
+SWY-ENG-08,Engineering and Design - IFC drawings and cable schedules release,SWY,ENG,2026-02-09,2026-03-10,2026-07-16,2026-08-14,113,0,N
+SWY-ENG-09,Engineering and Design - Engineering complete,SWY,ENG,2026-03-11,2026-03-11,2026-08-17,2026-08-17,113,63,N
+SWY-PRO-01,Procurement - Procurement start,SWY,PRO,2026-02-09,2026-02-09,2026-04-20,2026-04-20,50,0,N
+SWY-PRO-02,Procurement - Freeze bid package and approved vendor list,SWY,PRO,2026-02-10,2026-02-27,2026-04-21,2026-05-08,50,0,N
+SWY-PRO-03,Procurement - Issue RFQ and tender enquiry,SWY,PRO,2026-03-02,2026-03-23,2026-05-11,2026-06-01,50,0,N
+SWY-PRO-04,Procurement - Receive vendor offers,SWY,PRO,2026-03-24,2026-04-14,2026-06-02,2026-06-23,50,0,N
+SWY-PRO-05,Procurement - Technical bid evaluation complete,SWY,PRO,2026-04-15,2026-05-14,2026-06-24,2026-07-23,50,0,N
+SWY-PRO-06,Procurement - Commercial evaluation and negotiations complete,SWY,PRO,2026-05-15,2026-06-05,2026-07-24,2026-08-14,50,0,N
+SWY-PRO-07,Procurement - Purchase order award,SWY,PRO,2026-06-08,2026-06-08,2026-08-17,2026-08-17,50,0,N
+SWY-PRO-08,"Procurement - Vendor kickoff, QAP and expediting plan",SWY,PRO,2026-06-09,2026-06-30,2026-08-18,2026-09-08,50,0,N
+SWY-SUP-01,Supply - Supply start,SWY,SUP,2026-07-01,2026-07-01,2026-09-09,2026-09-09,50,0,N
+SWY-SUP-02,Supply - Vendor drawing approval,SWY,SUP,2026-07-02,2026-08-07,2026-09-10,2026-10-16,50,0,N
+SWY-SUP-03,"Supply - Manufacture transformers, GIS and protection panels",SWY,SUP,2026-08-10,2026-10-23,2026-10-19,2027-01-01,50,0,N
+SWY-SUP-04,"Supply - Manufacture bus ducts, cables and yard steel",SWY,SUP,2026-08-17,2026-10-22,2026-10-27,2027-01-01,51,1,N
+SWY-SUP-05,Supply - Inspection and dispatch clearance,SWY,SUP,2026-09-17,2026-10-23,2026-11-26,2027-01-01,50,0,N
+SWY-SUP-06,Supply - Shipment and delivery to site,SWY,SUP,2026-10-26,2026-12-09,2027-01-04,2027-02-17,50,0,N
+SWY-SUP-07,Supply - Supply complete at site,SWY,SUP,2026-12-10,2026-12-10,2027-02-18,2027-02-18,50,0,N
+SWY-CIV-01,Customer Civil Interfaces (By Others) - Customer civil interface start,SWY,CIV,2026-02-02,2026-02-02,2026-04-13,2026-04-13,50,0,N
+SWY-CIV-02,Customer Civil Interfaces (By Others) - Review switchyard handover matrix and access plan,SWY,CIV,2026-02-03,2026-02-12,2026-04-14,2026-04-23,50,0,N
+SWY-CIV-03,"Customer Civil Interfaces (By Others) - Yard grading, trenches and grounding fronts ready by customer",SWY,CIV,2026-02-13,2026-03-06,2026-04-24,2026-05-15,50,0,N
+SWY-CIV-04,"Customer Civil Interfaces (By Others) - Foundation locations, PCC and sleeves handed over by customer",SWY,CIV,2026-03-09,2026-03-23,2026-05-18,2026-06-01,50,0,N
+SWY-CIV-05,"Customer Civil Interfaces (By Others) - Anchor bolts, embeds and base plates handed over by customer",SWY,CIV,2026-03-24,2026-04-22,2026-06-02,2026-07-01,50,0,N
+SWY-CIV-06,"Customer Civil Interfaces (By Others) - Equipment plinths, control room and duct banks handed over",SWY,CIV,2026-04-23,2026-05-22,2026-07-02,2026-07-31,50,0,N
+SWY-CIV-07,"Customer Civil Interfaces (By Others) - Cable trenches, grounding risers and fence interfaces complete",SWY,CIV,2026-05-25,2026-06-23,2026-08-03,2026-09-01,50,0,N
+SWY-CIV-08,Customer Civil Interfaces (By Others) - Switchyard steel and equipment access fronts released by customer,SWY,CIV,2026-04-28,2026-06-03,2026-07-07,2026-08-12,50,0,N
+SWY-CIV-09,Customer Civil Interfaces (By Others) - Switchyard civil fronts released,SWY,CIV,2026-06-24,2026-06-24,2026-09-02,2026-09-02,50,0,N
+SWY-CIV-10,Customer Civil Interfaces (By Others) - Customer civil interfaces complete,SWY,CIV,2026-06-25,2026-06-25,2026-09-03,2026-09-03,50,0,N
+SWY-ERE-01,Erection - Erection start,SWY,ERE,2026-12-11,2026-12-11,2027-02-19,2027-02-19,50,0,N
+SWY-ERE-02,Erection - Receipt inspection and preservation,SWY,ERE,2026-12-14,2026-12-28,2027-02-22,2027-03-08,50,0,N
+SWY-ERE-03,"Erection - Transformer, GIS and major equipment installation",SWY,ERE,2026-12-29,2027-02-03,2027-03-09,2027-04-14,50,0,N
+SWY-ERE-04,"Erection - Switchyard steel, bus supports and panel installation",SWY,ERE,2027-02-04,2027-03-12,2027-04-15,2027-05-21,50,0,N
+SWY-ERE-05,"Erection - Cable tray, grounding and bus duct installation",SWY,ERE,2027-02-08,2027-03-16,2027-04-19,2027-05-25,50,0,N
+SWY-ERE-06,Erection - Cable laying and termination,SWY,ERE,2027-03-17,2027-04-22,2027-05-26,2027-07-01,50,0,N
+SWY-ERE-07,"Erection - Protection, control and SCADA wiring",SWY,ERE,2027-02-08,2027-03-16,2027-05-26,2027-07-01,77,27,N
+SWY-ERE-08,"Erection - Battery, charger and auxiliary systems installation",SWY,ERE,2027-02-09,2027-03-10,2027-06-02,2027-07-01,81,31,N
+SWY-ERE-09,Erection - Mechanical and electrical completion walkdown,SWY,ERE,2027-03-24,2027-04-22,2027-06-02,2027-07-01,50,0,N
+SWY-ERE-10,Erection - Mechanical completion,SWY,ERE,2027-04-23,2027-04-23,2027-07-02,2027-07-02,50,0,N
+SWY-PRE-01,Pre-Commissioning - Pre-commissioning start,SWY,PRE,2027-04-26,2027-04-26,2027-07-05,2027-07-05,50,0,N
+SWY-PRE-02,"Pre-Commissioning - Megger, continuity and grounding checks",SWY,PRE,2027-04-27,2027-05-18,2027-07-06,2027-07-27,50,0,N
+SWY-PRE-03,Pre-Commissioning - Relay testing and panel calibration,SWY,PRE,2027-05-19,2027-06-09,2027-07-28,2027-08-18,50,0,N
+SWY-PRE-04,Pre-Commissioning - Interlock and SCADA loop checks,SWY,PRE,2027-06-10,2027-07-01,2027-08-19,2027-09-09,50,0,N
+SWY-PRE-05,Pre-Commissioning - Energization readiness dossier,SWY,PRE,2027-05-21,2027-06-11,2027-08-19,2027-09-09,64,14,N
+SWY-PRE-06,Pre-Commissioning - Pre-commissioning complete,SWY,PRE,2027-07-01,2027-07-01,2027-09-09,2027-09-09,50,0,N
+SWY-COM-01,Commissioning - Commissioning start,SWY,COM,2027-07-02,2027-07-02,2027-09-10,2027-09-10,50,0,N
+SWY-COM-02,Commissioning - Switchyard energization and transformer charging,SWY,COM,2027-07-05,2027-07-22,2027-09-13,2027-09-30,50,0,N
+SWY-COM-03,Commissioning - Protection scheme and intertrip tests,SWY,COM,2027-07-23,2027-08-11,2027-10-01,2027-10-20,50,0,N
+SWY-COM-04,Commissioning - Switchyard accepted for synchronization,SWY,COM,2027-08-12,2027-08-12,2027-10-21,2027-10-21,50,0,N
+SWY-COM-05,Commissioning - Grid compliance and export readiness complete,SWY,COM,2027-08-13,2027-09-03,2027-10-22,2027-11-12,50,0,N
+SWY-COM-06,Commissioning - Switchyard commissioning complete,SWY,COM,2027-09-06,2027-09-06,2027-11-15,2027-11-15,50,0,N
+SWY-COM-07,Commissioning - Package completion milestone,SWY,COM,2027-09-07,2027-09-07,2027-11-16,2027-11-16,50,0,N
+INT-001,Integrated wet commissioning start,INT,INT,2028-05-08,2028-05-08,2028-06-13,2028-06-13,26,0,N
+INT-002,Reservoir impounding and water conductor filling,INT,INT,2028-05-09,2028-06-14,2028-06-14,2028-07-20,26,26,N
+INT-003,First unit synchronization,INT,INT,2028-07-21,2028-07-21,2028-07-21,2028-07-21,0,0,Y
+INT-004,15-day reliability and performance run,INT,INT,2028-07-24,2028-09-18,2028-07-24,2028-09-18,0,0,Y
+INT-004A,Final handover documentation and closeout,INT,INT,2028-09-19,2028-09-28,2028-09-19,2028-09-28,0,0,Y
+INT-005,Hydro project handover milestone,INT,INT,2028-09-29,2028-09-29,2028-09-29,2028-09-29,0,0,Y
+FC-001,HM package readiness preservation to integrated startup,CIV,CIV,2027-11-04,2028-05-05,2028-03-29,2028-09-28,104,0,N
+FC-002,Switchyard readiness preservation to synchronization,CIV,CIV,2027-09-08,2028-07-20,2027-11-17,2028-09-28,50,0,N
+FC-003,HM erection-front monitoring to integrated startup,CIV,CIV,2026-06-25,2028-05-05,2026-11-18,2028-09-28,104,0,N
+FC-004,HM civil-front release monitoring to integrated startup,CIV,CIV,2026-07-23,2028-05-05,2026-12-16,2028-09-28,104,0,N
+FC-005,HM customer civil interface preservation to integrated startup,CIV,CIV,2026-07-24,2028-05-05,2026-12-17,2028-09-28,104,0,N
+FC-006,EM customer civil interface preservation to package completion,CIV,CIV,2026-06-26,2028-07-19,2026-09-07,2028-09-28,51,0,N
+FC-007,Switchyard access-front monitoring to synchronization,CIV,CIV,2026-06-04,2028-07-20,2026-08-13,2028-09-28,50,0,N
+FC-008,Switchyard civil-front release monitoring to synchronization,CIV,CIV,2026-06-25,2028-07-20,2026-09-03,2028-09-28,50,0,N
+FC-009,Switchyard customer civil interface preservation to synchronization,CIV,CIV,2026-06-26,2028-07-20,2026-09-04,2028-09-28,50,0,N
+FC-010,Wet-path preservation to impounding,CIV,CIV,2027-03-18,2028-05-08,2027-07-05,2028-08-23,77,0,N
+FC-011,Wet commissioning clearance monitoring to impounding,CIV,CIV,2027-04-16,2028-05-08,2027-08-03,2028-08-23,77,0,N
+FC-012,Customer civil completion monitoring to integrated startup,CIV,CIV,2027-04-19,2028-05-05,2027-09-10,2028-09-28,104,0,N
+FC-013,HM front handover preservation to integrated startup,CIV,CIV,2026-06-09,2028-05-05,2026-11-02,2028-09-28,104,0,N

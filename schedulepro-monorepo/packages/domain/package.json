@@ -8,6 +8,6 @@
     "build": "tsc -p tsconfig.json",
     "lint": "eslint src --ext .ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node -e \"console.log('No domain tests yet')\""
+    "test": "node --import tsx --no-warnings=ExperimentalWarning --test 'src/**/__tests__/*.test.ts'"
   }
 }

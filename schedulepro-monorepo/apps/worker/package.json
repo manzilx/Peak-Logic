@@ -15,6 +15,7 @@
     "@nestjs/core": "^11.1.6",
     "@schedulepro/contracts": "workspace:*",
     "@schedulepro/db": "workspace:*",
+    "@schedulepro/domain": "workspace:*",
     "bullmq": "^5.58.5",
     "ioredis": "^5.7.0",
     "reflect-metadata": "^0.2.2",

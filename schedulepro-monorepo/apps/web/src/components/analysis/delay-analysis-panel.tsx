@@ -2,7 +2,10 @@
 
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { Button } from "@schedulepro/ui";
+import type { ScheduleQualityReport } from "@schedulepro/contracts";
 import { getApiClient } from "../../lib/api/client";
+import { ScheduleQualityPanel } from "./schedule-quality-panel";
+import { ScheduleQualityGateDialog } from "./schedule-quality-gate-dialog";
 import {
   runTiaAction,
   aiChatAction,
@@ -201,6 +204,12 @@ interface Props {
   initialActivities: Activity[];
   initialDependencies?: Dependency[];
   initialDelayEvents: DelayEvent[];
+  /**
+   * Latest schedule quality report fetched server-side. Drives the new
+   * Quality tab and the pre-TIA gate dialog. Null if the project predates
+   * the feature or import-time assessment failed.
+   */
+  initialQualityReport?: ScheduleQualityReport | null;
   /**
    * Project calendar used for working-day math in the what-if simulator.
    * When omitted the default Mon–Fri 8h calendar is used.
@@ -445,11 +454,23 @@ export function DelayAnalysisPanel({
   initialActivities,
   initialDependencies,
   initialDelayEvents,
+  initialQualityReport,
   calendar,
 }: Props) {
   const [activities] = useState(initialActivities);
   const [dependencies] = useState<Dependency[]>(initialDependencies ?? []);
   const [delayEvents, setDelayEvents] = useState(initialDelayEvents);
+
+  // Schedule quality state — drives the Quality tab and pre-TIA gate.
+  const [qualityReport, setQualityReport] = useState<
+    ScheduleQualityReport | null
+  >(initialQualityReport ?? null);
+  // True while the gate dialog is shown. The user has clicked Run TIA but
+  // we're waiting on their decision (Cancel / Anyway / View Report).
+  const [showQualityGate, setShowQualityGate] = useState(false);
+  // Skip the gate for the next runTia call (set when user clicks "Run TIA
+  // Anyway" so the actual run isn't intercepted again).
+  const [bypassGateOnce, setBypassGateOnce] = useState(false);
   // Project calendar drives working-day math for the in-browser CPM preview
   // so results match the backend engine for non-7-day calendars.
   const workCalendar: WorkCalendar = calendar ?? DEFAULT_CALENDAR;
@@ -486,7 +507,7 @@ export function DelayAnalysisPanel({
   const [selectedBaselineId, setSelectedBaselineId] = useState<string>("__CURRENT__");
   const [showMethodologyInfo, setShowMethodologyInfo] = useState(false);
   const [activeTab, setActiveTab] = useState<
-    "events" | "results" | "gantt" | "waterfall" | "eot" | "ai"
+    "quality" | "events" | "results" | "gantt" | "waterfall" | "eot" | "ai"
   >("events");
 
   // ── AI Advisor State ──
@@ -1553,6 +1574,21 @@ export function DelayAnalysisPanel({
   // ── Run TIA ──
   const runTia = useCallback(async () => {
     if (delayEvents.length === 0) return;
+
+    // Pre-TIA quality gate: if the latest report has critical issues, show
+    // the dialog instead of running. The user can either cancel, view the
+    // full report, or explicitly proceed (which sets bypassGateOnce so
+    // this same call isn't intercepted again).
+    if (
+      !bypassGateOnce &&
+      qualityReport &&
+      qualityReport.hasCriticalIssues
+    ) {
+      setShowQualityGate(true);
+      return;
+    }
+    setBypassGateOnce(false);
+
     setIsRunningTia(true);
     setError(null);
     try {
@@ -1591,7 +1627,30 @@ export function DelayAnalysisPanel({
     } finally {
       setIsRunningTia(false);
     }
-  }, [projectId, delayEvents, selectedBaselineId]);
+  }, [
+    projectId,
+    delayEvents,
+    selectedBaselineId,
+    qualityReport,
+    bypassGateOnce,
+  ]);
+
+  // After the user explicitly proceeds through the quality gate we set
+  // `bypassGateOnce` and need to re-fire `runTia`. Doing it in an effect
+  // (rather than calling runTia inline from the dialog handler) keeps the
+  // run path single-sourced — anyone who calls `runTia` gets the same
+  // gate, ergonomics, and error handling.
+  // We intentionally trigger only when bypassGateOnce flips on. The
+  // current `runTia` closure already reads `bypassGateOnce=true` and skips
+  // the gate, so listing every dependency here would re-fire the run on
+  // unrelated state changes.
+  const runTiaRef = useRef(runTia);
+  runTiaRef.current = runTia;
+  useEffect(() => {
+    if (bypassGateOnce && !isRunningTia) {
+      void runTiaRef.current();
+    }
+  }, [bypassGateOnce, isRunningTia]);
 
   // ── Schedule Quality Check ──
   const runQualityCheck = useCallback(async () => {
@@ -1894,6 +1953,12 @@ export function DelayAnalysisPanel({
   };
 
   const tabs = [
+    {
+      key: "quality" as const,
+      label: qualityReport
+        ? `Quality (${qualityReport.grade})`
+        : "Quality",
+    },
     { key: "events" as const, label: "Delay Events" },
     { key: "results" as const, label: "Impact Analysis" },
     { key: "gantt" as const, label: "Critical Path Impact" },
@@ -1991,6 +2056,16 @@ export function DelayAnalysisPanel({
         <div className="card" style={{ marginBottom: "1rem" }}>
           <p className="error-text">{error}</p>
         </div>
+      )}
+
+      {/* ── Schedule Quality Tab ── */}
+      {activeTab === "quality" && (
+        <ScheduleQualityPanel
+          projectId={projectId}
+          apiBaseUrl={apiBaseUrl}
+          initialReport={qualityReport}
+          onReportChange={setQualityReport}
+        />
       )}
 
       {/* ── Delay Events Tab ── */}
@@ -5663,6 +5738,27 @@ export function DelayAnalysisPanel({
             </Button>
           </form>
         </div>
+      )}
+
+      {/* ── Pre-TIA Quality Gate ── */}
+      {qualityReport && (
+        <ScheduleQualityGateDialog
+          open={showQualityGate}
+          projectId={projectId}
+          apiBaseUrl={apiBaseUrl}
+          report={qualityReport}
+          onCancel={() => setShowQualityGate(false)}
+          onProceed={() => {
+            // Bypass the gate for the next runTia call. The useEffect
+            // above watches `bypassGateOnce` and re-fires runTia.
+            setShowQualityGate(false);
+            setBypassGateOnce(true);
+          }}
+          onViewReport={() => {
+            setShowQualityGate(false);
+            setActiveTab("quality");
+          }}
+        />
       )}
     </>
   );

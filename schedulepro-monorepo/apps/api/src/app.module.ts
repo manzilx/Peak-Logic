@@ -16,6 +16,7 @@ import { HealthModule } from "./modules/health/health.module";
 import { ImportsModule } from "./modules/imports/imports.module";
 import { ProjectsModule } from "./modules/projects/projects.module";
 import { ResourcesModule } from "./modules/resources/resources.module";
+import { ScheduleQualityModule } from "./modules/schedule-quality/schedule-quality.module";
 import { WbsModule } from "./modules/wbs/wbs.module";
 
 @Module({
@@ -31,7 +32,8 @@ import { WbsModule } from "./modules/wbs/wbs.module";
     BaselinesModule,
     DelayEventsModule,
     ImportsModule,
-    ExportsModule
+    ExportsModule,
+    ScheduleQualityModule
   ],
   providers: [
     // Guards execute in order: Auth → Roles → OrgScope

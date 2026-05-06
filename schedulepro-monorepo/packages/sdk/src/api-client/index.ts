@@ -23,7 +23,12 @@ import type {
   ImportJob,
   CreateImportJob,
   ExportJob,
-  CreateExportJob
+  CreateExportJob,
+  ScheduleQualityReport,
+  ScheduleQualityHistoryEntry,
+  RunScheduleQuality,
+  AutoFixScheduleQuality,
+  AutoFixResult
 } from "@schedulepro/contracts";
 
 export interface ApiClientOptions {
@@ -289,5 +294,48 @@ export class ApiClient {
 
   async createExportJob(input: CreateExportJob): Promise<ExportJob> {
     return this.post("/exports", input);
+  }
+
+  // ── Schedule Quality ──────────────────────────
+
+  /**
+   * Latest DCMA-14 inspired quality report for a project, or `null` if
+   * none has been computed yet (e.g. project created before the feature
+   * shipped, or import-time assessment failed).
+   */
+  async getScheduleQuality(
+    projectId: string
+  ): Promise<ScheduleQualityReport | null> {
+    return this.get(`/projects/${encodeURIComponent(projectId)}/quality`);
+  }
+
+  async getScheduleQualityHistory(
+    projectId: string,
+    limit?: number
+  ): Promise<ScheduleQualityHistoryEntry[]> {
+    const q = limit ? `?limit=${limit}` : "";
+    return this.get(
+      `/projects/${encodeURIComponent(projectId)}/quality/history${q}`
+    );
+  }
+
+  async runScheduleQuality(
+    projectId: string,
+    body: RunScheduleQuality = { triggeredBy: "manual" }
+  ): Promise<ScheduleQualityReport> {
+    return this.post(
+      `/projects/${encodeURIComponent(projectId)}/quality/run`,
+      body
+    );
+  }
+
+  async autoFixScheduleQuality(
+    projectId: string,
+    body: AutoFixScheduleQuality
+  ): Promise<AutoFixResult> {
+    return this.post(
+      `/projects/${encodeURIComponent(projectId)}/quality/auto-fix`,
+      body
+    );
   }
 }

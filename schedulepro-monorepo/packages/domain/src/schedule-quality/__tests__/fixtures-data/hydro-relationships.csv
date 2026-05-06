@@ -1,0 +1,336 @@
+successor_activity_id,successor_name,predecessor_activity_id,predecessor_name,relationship_type,lag_days,logic_gap_days,driving_link
+MS-002,Contract effectiveness milestone,MS-001,Notice of Award,PR_FS,0,0,Y
+MS-002A,"Project mobilization, kickoff, baseline schedule and design basis approval",MS-002,Contract effectiveness milestone,PR_FS,0,0,Y
+MS-003,Notice to Proceed,MS-002A,"Project mobilization, kickoff, baseline schedule and design basis approval",PR_FS,0,0,Y
+MS-004,"Site handover, access roads and work fronts available",MS-003,Notice to Proceed,PR_FS,0,0,Y
+MS-005,Project package engineering start,MS-003,Notice to Proceed,PR_FS,0,0,Y
+CIV-IF-01,Customer civil interface engineering release available,MS-005,Project package engineering start,PR_FS,0,0,Y
+CIV-IF-01,Customer civil interface engineering release available,MS-004,"Site handover, access roads and work fronts available",PR_FS,0,0,Y
+CIV-IF-02,"Embedded items, sleeves and liner interface handover by customer",CIV-IF-01,Customer civil interface engineering release available,PR_FS,25,0,Y
+CIV-IF-03,Hydro mechanical erection fronts handed over by customer,CIV-IF-02,"Embedded items, sleeves and liner interface handover by customer",PR_FS,120,0,Y
+CIV-IF-04,Electro mechanical powerhouse fronts handed over by customer,CIV-IF-03,Hydro mechanical erection fronts handed over by customer,PR_FS,30,0,Y
+CIV-IF-05,Switchyard fronts handed over by customer,CIV-IF-02,"Embedded items, sleeves and liner interface handover by customer",PR_FS,95,0,Y
+CIV-IF-06,"Water conductor, penstock and wet path ready by customer",CIV-IF-04,Electro mechanical powerhouse fronts handed over by customer,PR_FS,170,0,Y
+CIV-IF-07,Customer civil interfaces accepted for wet commissioning,CIV-IF-06,"Water conductor, penstock and wet path ready by customer",PR_FS,20,0,Y
+CIV-IF-08,Customer civil interface milestones complete,CIV-IF-07,Customer civil interfaces accepted for wet commissioning,PR_FS,0,0,Y
+HM-ENG-01,Engineering and Design - Engineering start,MS-005,Project package engineering start,PR_FS,0,0,Y
+HM-ENG-02,Engineering and Design - Review hydraulic and operating criteria,HM-ENG-01,Engineering and Design - Engineering start,PR_FS,0,0,Y
+HM-ENG-03,"Engineering and Design - Intake gates, trash rack and stoplog design",HM-ENG-02,Engineering and Design - Review hydraulic and operating criteria,PR_FS,0,0,Y
+HM-ENG-04,"Engineering and Design - Penstock, butterfly valve and embedded parts design",HM-ENG-03,"Engineering and Design - Intake gates, trash rack and stoplog design",PR_FS,0,0,Y
+HM-ENG-05,Engineering and Design - GA drawings and erection scheme release,HM-ENG-04,"Engineering and Design - Penstock, butterfly valve and embedded parts design",PR_SS,1,0,Y
+HM-ENG-06,Engineering and Design - Civil interface load data and embedment drawings,HM-ENG-05,Engineering and Design - GA drawings and erection scheme release,PR_SS,1,0,Y
+HM-ENG-07,"Engineering and Design - Specifications for gates, hoists and penstock issue",HM-ENG-04,"Engineering and Design - Penstock, butterfly valve and embedded parts design",PR_SS,1,0,Y
+HM-ENG-08,Engineering and Design - IFC drawings and erection release,HM-ENG-05,Engineering and Design - GA drawings and erection scheme release,PR_FS,0,0,Y
+HM-ENG-08,Engineering and Design - IFC drawings and erection release,HM-ENG-07,"Engineering and Design - Specifications for gates, hoists and penstock issue",PR_FS,0,0,Y
+HM-ENG-09,Engineering and Design - Engineering complete,HM-ENG-08,Engineering and Design - IFC drawings and erection release,PR_FS,0,0,Y
+HM-PRO-01,Procurement - Procurement start,HM-ENG-07,"Engineering and Design - Specifications for gates, hoists and penstock issue",PR_FS,0,0,Y
+HM-PRO-02,Procurement - Freeze bid package and approved vendor list,HM-PRO-01,Procurement - Procurement start,PR_FS,0,0,Y
+HM-PRO-03,Procurement - Issue RFQ and tender enquiry,HM-PRO-02,Procurement - Freeze bid package and approved vendor list,PR_FS,0,0,Y
+HM-PRO-04,Procurement - Receive vendor offers,HM-PRO-03,Procurement - Issue RFQ and tender enquiry,PR_FS,0,0,Y
+HM-PRO-05,Procurement - Technical bid evaluation complete,HM-PRO-04,Procurement - Receive vendor offers,PR_FS,0,0,Y
+HM-PRO-06,Procurement - Commercial evaluation and negotiations complete,HM-PRO-05,Procurement - Technical bid evaluation complete,PR_FS,0,0,Y
+HM-PRO-07,Procurement - Purchase order award,HM-PRO-06,Procurement - Commercial evaluation and negotiations complete,PR_FS,0,0,Y
+HM-PRO-08,"Procurement - Vendor kickoff, QAP and expediting plan",HM-PRO-07,Procurement - Purchase order award,PR_FS,0,0,Y
+HM-PRO-08,"Procurement - Vendor kickoff, QAP and expediting plan",HM-ENG-09,Engineering and Design - Engineering complete,PR_FS,0,63,N
+HM-SUP-01,Supply - Supply start,HM-PRO-08,"Procurement - Vendor kickoff, QAP and expediting plan",PR_FS,0,0,Y
+HM-SUP-02,Supply - Vendor drawing approval,HM-SUP-01,Supply - Supply start,PR_FS,0,0,Y
+HM-SUP-03,"Supply - Manufacture intake gates, stoplogs and hoists",HM-SUP-02,Supply - Vendor drawing approval,PR_FS,0,0,Y
+HM-SUP-04,"Supply - Fabricate penstock, butterfly valves and steel liners",HM-SUP-03,"Supply - Manufacture intake gates, stoplogs and hoists",PR_SS,5,0,Y
+HM-SUP-05,Supply - Inspection and dispatch clearance,HM-SUP-03,"Supply - Manufacture intake gates, stoplogs and hoists",PR_FF,0,22,N
+HM-SUP-05,Supply - Inspection and dispatch clearance,HM-SUP-04,"Supply - Fabricate penstock, butterfly valves and steel liners",PR_FF,0,0,Y
+HM-SUP-06,Supply - Shipment and delivery to site,HM-SUP-05,Supply - Inspection and dispatch clearance,PR_FS,0,0,Y
+HM-SUP-07,Supply - Supply complete at site,HM-SUP-06,Supply - Shipment and delivery to site,PR_FS,0,0,Y
+HM-CIV-01,Customer Civil Interfaces (By Others) - Customer civil interface start,HM-ENG-06,Engineering and Design - Civil interface load data and embedment drawings,PR_FS,0,0,Y
+HM-CIV-01,Customer Civil Interfaces (By Others) - Customer civil interface start,MS-004,"Site handover, access roads and work fronts available",PR_FS,0,57,N
+HM-CIV-02,Customer Civil Interfaces (By Others) - Review HM embedment and handover matrix,HM-CIV-01,Customer Civil Interfaces (By Others) - Customer civil interface start,PR_FS,0,0,Y
+HM-CIV-02,Customer Civil Interfaces (By Others) - Review HM embedment and handover matrix,HM-ENG-06,Engineering and Design - Civil interface load data and embedment drawings,PR_FS,0,1,N
+HM-CIV-03,"Customer Civil Interfaces (By Others) - Intake slots, recesses and embedded parts handed over by customer",HM-CIV-02,Customer Civil Interfaces (By Others) - Review HM embedment and handover matrix,PR_FS,0,0,Y
+HM-CIV-04,"Customer Civil Interfaces (By Others) - Penstock saddles, anchor blocks and supports handed over by customer",HM-CIV-03,"Customer Civil Interfaces (By Others) - Intake slots, recesses and embedded parts handed over by customer",PR_FS,0,0,Y
+HM-CIV-05,Customer Civil Interfaces (By Others) - Butterfly valve chamber and draft tube civil fronts handed over,HM-CIV-04,"Customer Civil Interfaces (By Others) - Penstock saddles, anchor blocks and supports handed over by customer",PR_FS,0,0,Y
+HM-CIV-06,Customer Civil Interfaces (By Others) - Secondary concrete pockets and recesses ready by customer,HM-CIV-05,Customer Civil Interfaces (By Others) - Butterfly valve chamber and draft tube civil fronts handed over,PR_FS,0,0,Y
+HM-CIV-07,"Customer Civil Interfaces (By Others) - Access roads, scaffolds and heavy lift openings available",HM-CIV-06,Customer Civil Interfaces (By Others) - Secondary concrete pockets and recesses ready by customer,PR_FS,0,0,Y
+HM-CIV-08,Customer Civil Interfaces (By Others) - HM erection fronts released by customer,HM-CIV-06,Customer Civil Interfaces (By Others) - Secondary concrete pockets and recesses ready by customer,PR_SS,3,0,Y
+HM-CIV-09,Customer Civil Interfaces (By Others) - HM civil fronts released,HM-CIV-07,"Customer Civil Interfaces (By Others) - Access roads, scaffolds and heavy lift openings available",PR_FS,0,0,Y
+HM-CIV-09,Customer Civil Interfaces (By Others) - HM civil fronts released,HM-CIV-08,Customer Civil Interfaces (By Others) - HM erection fronts released by customer,PR_FF,0,20,N
+HM-CIV-10,Customer Civil Interfaces (By Others) - Customer civil interfaces complete,HM-CIV-09,Customer Civil Interfaces (By Others) - HM civil fronts released,PR_FS,0,0,Y
+HM-ERE-01,Erection - Erection start,HM-ENG-08,Engineering and Design - IFC drawings and erection release,PR_FS,0,213,N
+HM-ERE-01,Erection - Erection start,HM-SUP-07,Supply - Supply complete at site,PR_FS,0,0,Y
+HM-ERE-01,Erection - Erection start,HM-CIV-09,Customer Civil Interfaces (By Others) - HM civil fronts released,PR_FS,0,117,N
+HM-ERE-01,Erection - Erection start,CIV-IF-03,Hydro mechanical erection fronts handed over by customer,PR_FS,0,149,N
+HM-ERE-02,Erection - Receipt inspection and preservation,HM-ERE-01,Erection - Erection start,PR_FS,0,0,Y
+HM-ERE-02,Erection - Receipt inspection and preservation,HM-CIV-07,"Customer Civil Interfaces (By Others) - Access roads, scaffolds and heavy lift openings available",PR_FS,0,119,N
+HM-ERE-02,Erection - Receipt inspection and preservation,HM-SUP-05,Supply - Inspection and dispatch clearance,PR_FS,0,35,N
+HM-ERE-03,"Erection - Intake gates, trash rack and stoplog erection",HM-ERE-02,Erection - Receipt inspection and preservation,PR_FS,0,0,Y
+HM-ERE-03,"Erection - Intake gates, trash rack and stoplog erection",HM-SUP-03,"Supply - Manufacture intake gates, stoplogs and hoists",PR_FS,0,68,N
+HM-ERE-03,"Erection - Intake gates, trash rack and stoplog erection",HM-CIV-03,"Customer Civil Interfaces (By Others) - Intake slots, recesses and embedded parts handed over by customer",PR_FS,0,218,N
+HM-ERE-04,Erection - Penstock string erection and alignment,HM-ERE-03,"Erection - Intake gates, trash rack and stoplog erection",PR_FS,0,0,Y
+HM-ERE-04,Erection - Penstock string erection and alignment,HM-SUP-04,"Supply - Fabricate penstock, butterfly valves and steel liners",PR_FS,0,73,N
+HM-ERE-04,Erection - Penstock string erection and alignment,HM-CIV-04,"Customer Civil Interfaces (By Others) - Penstock saddles, anchor blocks and supports handed over by customer",PR_FS,0,223,N
+HM-ERE-05,Erection - Butterfly valve and auxiliaries installation,HM-ERE-04,Erection - Penstock string erection and alignment,PR_SS,2,0,Y
+HM-ERE-05,Erection - Butterfly valve and auxiliaries installation,HM-CIV-05,Customer Civil Interfaces (By Others) - Butterfly valve chamber and draft tube civil fronts handed over,PR_FS,0,203,N
+HM-ERE-06,"Erection - Penstock welding, NDT and hydrostatic test",HM-ERE-04,Erection - Penstock string erection and alignment,PR_FS,0,0,Y
+HM-ERE-06,"Erection - Penstock welding, NDT and hydrostatic test",HM-ERE-05,Erection - Butterfly valve and auxiliaries installation,PR_FS,0,9,N
+HM-ERE-06,"Erection - Penstock welding, NDT and hydrostatic test",HM-SUP-04,"Supply - Fabricate penstock, butterfly valves and steel liners",PR_FS,0,111,N
+HM-ERE-07,"Erection - Hoists, trash handling and draft tube gate installation",HM-ERE-04,Erection - Penstock string erection and alignment,PR_SS,2,0,Y
+HM-ERE-07,"Erection - Hoists, trash handling and draft tube gate installation",HM-SUP-03,"Supply - Manufacture intake gates, stoplogs and hoists",PR_FS,0,97,N
+HM-ERE-08,Erection - Corrosion protection and insulation touch-up,HM-ERE-04,Erection - Penstock string erection and alignment,PR_SS,3,0,Y
+HM-ERE-08,Erection - Corrosion protection and insulation touch-up,HM-CIV-06,Customer Civil Interfaces (By Others) - Secondary concrete pockets and recesses ready by customer,PR_FS,0,182,N
+HM-ERE-09,Erection - Mechanical completion walkdown,HM-ERE-06,"Erection - Penstock welding, NDT and hydrostatic test",PR_FF,0,0,Y
+HM-ERE-09,Erection - Mechanical completion walkdown,HM-ERE-07,"Erection - Hoists, trash handling and draft tube gate installation",PR_FF,0,42,N
+HM-ERE-09,Erection - Mechanical completion walkdown,HM-ERE-08,Erection - Corrosion protection and insulation touch-up,PR_FF,0,46,N
+HM-ERE-10,Erection - Mechanical completion,HM-ERE-09,Erection - Mechanical completion walkdown,PR_FS,0,0,Y
+HM-PRE-01,Pre-Commissioning - Pre-commissioning start,HM-ERE-10,Erection - Mechanical completion,PR_FS,0,0,Y
+HM-PRE-02,Pre-Commissioning - Gate stroking and hoist functional checks,HM-PRE-01,Pre-Commissioning - Pre-commissioning start,PR_FS,0,0,Y
+HM-PRE-03,Pre-Commissioning - Penstock dewatering and leakage checks,HM-PRE-02,Pre-Commissioning - Gate stroking and hoist functional checks,PR_FS,0,0,Y
+HM-PRE-03,Pre-Commissioning - Penstock dewatering and leakage checks,HM-ERE-06,"Erection - Penstock welding, NDT and hydrostatic test",PR_FS,0,18,N
+HM-PRE-04,Pre-Commissioning - Butterfly valve operation and interlock checks,HM-PRE-03,Pre-Commissioning - Penstock dewatering and leakage checks,PR_FS,0,0,Y
+HM-PRE-04,Pre-Commissioning - Butterfly valve operation and interlock checks,HM-ERE-05,Erection - Butterfly valve and auxiliaries installation,PR_FS,0,82,N
+HM-PRE-05,Pre-Commissioning - Wet commissioning readiness dossier,HM-PRE-03,Pre-Commissioning - Penstock dewatering and leakage checks,PR_SS,2,0,Y
+HM-PRE-06,Pre-Commissioning - Pre-commissioning complete,HM-PRE-04,Pre-Commissioning - Butterfly valve operation and interlock checks,PR_FF,0,0,Y
+HM-PRE-06,Pre-Commissioning - Pre-commissioning complete,HM-PRE-05,Pre-Commissioning - Wet commissioning readiness dossier,PR_FF,0,20,N
+HM-COM-01,Commissioning - Commissioning start,HM-PRE-06,Pre-Commissioning - Pre-commissioning complete,PR_FS,0,0,Y
+HM-COM-01,Commissioning - Commissioning start,CIV-IF-06,"Water conductor, penstock and wet path ready by customer",PR_FS,0,113,N
+HM-COM-01,Commissioning - Commissioning start,HM-PRE-05,Pre-Commissioning - Wet commissioning readiness dossier,PR_FS,0,20,N
+HM-COM-02,Commissioning - Intake and penstock filling support,HM-COM-01,Commissioning - Commissioning start,PR_FS,0,0,Y
+HM-COM-02,Commissioning - Intake and penstock filling support,HM-PRE-03,Pre-Commissioning - Penstock dewatering and leakage checks,PR_FS,0,17,N
+HM-COM-03,Commissioning - Gate operation under water head,HM-COM-02,Commissioning - Intake and penstock filling support,PR_FS,0,0,Y
+HM-COM-03,Commissioning - Gate operation under water head,HM-PRE-04,Pre-Commissioning - Butterfly valve operation and interlock checks,PR_FS,0,17,N
+HM-COM-04,Commissioning - HM systems accepted for unit wet commissioning,HM-COM-03,Commissioning - Gate operation under water head,PR_FS,0,0,Y
+HM-COM-05,Commissioning - HM package ready for turbine water admission,HM-COM-04,Commissioning - HM systems accepted for unit wet commissioning,PR_FS,0,0,Y
+HM-COM-06,Commissioning - Hydro mechanical commissioning complete,HM-COM-05,Commissioning - HM package ready for turbine water admission,PR_FS,0,0,Y
+HM-COM-07,Commissioning - Package completion milestone,HM-ENG-09,Engineering and Design - Engineering complete,PR_FS,0,429,N
+HM-COM-07,Commissioning - Package completion milestone,HM-CIV-10,Customer Civil Interfaces (By Others) - Customer civil interfaces complete,PR_FS,0,333,N
+HM-COM-07,Commissioning - Package completion milestone,HM-COM-06,Commissioning - Hydro mechanical commissioning complete,PR_FS,0,0,Y
+EM-ENG-01,Engineering and Design - Engineering start,MS-005,Project package engineering start,PR_FS,0,0,Y
+EM-ENG-02,Engineering and Design - Review unit data sheets and duty conditions,EM-ENG-01,Engineering and Design - Engineering start,PR_FS,0,0,Y
+EM-ENG-03,"Engineering and Design - Hydro turbine, generator and auxiliaries design review",EM-ENG-02,Engineering and Design - Review unit data sheets and duty conditions,PR_FS,0,0,Y
+EM-ENG-04,Engineering and Design - Machine hall arrangement and piping interfaces freeze,EM-ENG-03,"Engineering and Design - Hydro turbine, generator and auxiliaries design review",PR_FS,0,0,Y
+EM-ENG-05,Engineering and Design - GA drawings and erection sequence release,EM-ENG-04,Engineering and Design - Machine hall arrangement and piping interfaces freeze,PR_SS,1,0,Y
+EM-ENG-06,"Engineering and Design - Civil load data, sole plate and foundation drawings",EM-ENG-05,Engineering and Design - GA drawings and erection sequence release,PR_SS,1,0,Y
+EM-ENG-07,"Engineering and Design - Specifications for turbine, governor and excitation issue",EM-ENG-04,Engineering and Design - Machine hall arrangement and piping interfaces freeze,PR_SS,1,0,Y
+EM-ENG-08,Engineering and Design - IFC drawings and alignment data release,EM-ENG-05,Engineering and Design - GA drawings and erection sequence release,PR_FS,0,0,Y
+EM-ENG-08,Engineering and Design - IFC drawings and alignment data release,EM-ENG-07,"Engineering and Design - Specifications for turbine, governor and excitation issue",PR_FS,0,0,Y
+EM-ENG-09,Engineering and Design - Engineering complete,EM-ENG-08,Engineering and Design - IFC drawings and alignment data release,PR_FS,0,0,Y
+EM-PRO-01,Procurement - Procurement start,EM-ENG-07,"Engineering and Design - Specifications for turbine, governor and excitation issue",PR_FS,0,0,Y
+EM-PRO-02,Procurement - Freeze turbine generator package split and approved vendor list,EM-PRO-01,Procurement - Procurement start,PR_FS,0,0,Y
+EM-PRO-03,"Procurement - Issue RFQ for spiral case, stay ring, runner and shaft lot",EM-PRO-02,Procurement - Freeze turbine generator package split and approved vendor list,PR_FS,0,0,Y
+EM-PRO-04,"Procurement - Issue RFQ for stator, rotor, DE bracket and NDE bracket lot",EM-PRO-03,"Procurement - Issue RFQ for spiral case, stay ring, runner and shaft lot",PR_FS,0,0,Y
+EM-PRO-05,"Procurement - Issue RFQ for governor, excitation and auxiliaries lot",EM-PRO-04,"Procurement - Issue RFQ for stator, rotor, DE bracket and NDE bracket lot",PR_FS,0,0,Y
+EM-PRO-06,Procurement - Receive vendor offers,EM-PRO-05,"Procurement - Issue RFQ for governor, excitation and auxiliaries lot",PR_FS,0,0,Y
+EM-PRO-07,Procurement - Technical bid evaluation for hydro turbine lot complete,EM-PRO-06,Procurement - Receive vendor offers,PR_FS,0,0,Y
+EM-PRO-08,Procurement - Technical bid evaluation for generator and auxiliaries complete,EM-PRO-07,Procurement - Technical bid evaluation for hydro turbine lot complete,PR_FS,0,0,Y
+EM-PRO-09,Procurement - Commercial evaluation and negotiations complete,EM-PRO-08,Procurement - Technical bid evaluation for generator and auxiliaries complete,PR_FS,0,0,Y
+EM-PRO-10,Procurement - Purchase order award for turbine generator core components,EM-PRO-09,Procurement - Commercial evaluation and negotiations complete,PR_FS,0,0,Y
+EM-PRO-11,"Procurement - Purchase order award for brackets, excitation and auxiliaries",EM-PRO-10,Procurement - Purchase order award for turbine generator core components,PR_FS,0,0,Y
+EM-PRO-12,"Procurement - Vendor kickoff, QAP and expediting plan",EM-PRO-11,"Procurement - Purchase order award for brackets, excitation and auxiliaries",PR_FS,0,0,Y
+EM-SUP-01,Supply - Supply start,EM-PRO-12,"Procurement - Vendor kickoff, QAP and expediting plan",PR_FS,0,0,Y
+EM-SUP-02,Supply - Vendor drawing approval,EM-SUP-01,Supply - Supply start,PR_FS,0,0,Y
+EM-SUP-03,Supply - Manufacture spiral case and stay ring,EM-SUP-02,Supply - Vendor drawing approval,PR_FS,0,0,Y
+EM-SUP-04,"Supply - Manufacture guide vane assembly, head cover and bottom ring",EM-SUP-03,Supply - Manufacture spiral case and stay ring,PR_SS,3,0,Y
+EM-SUP-05,Supply - Manufacture runner and shaft,EM-SUP-03,Supply - Manufacture spiral case and stay ring,PR_SS,5,0,Y
+EM-SUP-06,"Supply - Manufacture stator core, frame and winding",EM-SUP-03,Supply - Manufacture spiral case and stay ring,PR_SS,8,0,Y
+EM-SUP-07,"Supply - Manufacture rotor, poles and spider",EM-SUP-06,"Supply - Manufacture stator core, frame and winding",PR_SS,3,0,Y
+EM-SUP-08,"Supply - Manufacture DE bracket, NDE bracket and bearings",EM-SUP-06,"Supply - Manufacture stator core, frame and winding",PR_SS,5,0,Y
+EM-SUP-09,"Supply - Manufacture governor, excitation and auxiliaries",EM-SUP-03,Supply - Manufacture spiral case and stay ring,PR_SS,10,0,Y
+EM-SUP-10,"Supply - Shop assembly, routine tests and final inspection",EM-SUP-03,Supply - Manufacture spiral case and stay ring,PR_FF,0,8,N
+EM-SUP-10,"Supply - Shop assembly, routine tests and final inspection",EM-SUP-04,"Supply - Manufacture guide vane assembly, head cover and bottom ring",PR_FF,0,10,N
+EM-SUP-10,"Supply - Shop assembly, routine tests and final inspection",EM-SUP-05,Supply - Manufacture runner and shaft,PR_FF,0,3,N
+EM-SUP-10,"Supply - Shop assembly, routine tests and final inspection",EM-SUP-06,"Supply - Manufacture stator core, frame and winding",PR_FF,0,0,Y
+EM-SUP-10,"Supply - Shop assembly, routine tests and final inspection",EM-SUP-07,"Supply - Manufacture rotor, poles and spider",PR_FF,0,2,N
+EM-SUP-10,"Supply - Shop assembly, routine tests and final inspection",EM-SUP-08,"Supply - Manufacture DE bracket, NDE bracket and bearings",PR_FF,0,6,N
+EM-SUP-10,"Supply - Shop assembly, routine tests and final inspection",EM-SUP-09,"Supply - Manufacture governor, excitation and auxiliaries",PR_FF,0,3,N
+EM-SUP-11,Supply - Dispatch clearance,EM-SUP-10,"Supply - Shop assembly, routine tests and final inspection",PR_FS,0,0,Y
+EM-SUP-12,"Supply - Transportation of spiral case, stay ring and bottom ring to site",EM-SUP-11,Supply - Dispatch clearance,PR_FS,0,0,Y
+EM-SUP-13,"Supply - Transportation of runner, shaft, stator, rotor and brackets to site",EM-SUP-12,"Supply - Transportation of spiral case, stay ring and bottom ring to site",PR_SS,2,0,Y
+EM-SUP-14,Supply - Supply complete at site,EM-SUP-12,"Supply - Transportation of spiral case, stay ring and bottom ring to site",PR_FF,0,2,N
+EM-SUP-14,Supply - Supply complete at site,EM-SUP-13,"Supply - Transportation of runner, shaft, stator, rotor and brackets to site",PR_FF,0,0,Y
+EM-CIV-01,Customer Civil Interfaces (By Others) - Customer civil interface start,EM-ENG-06,"Engineering and Design - Civil load data, sole plate and foundation drawings",PR_FS,0,0,Y
+EM-CIV-01,Customer Civil Interfaces (By Others) - Customer civil interface start,MS-004,"Site handover, access roads and work fronts available",PR_FS,0,57,N
+EM-CIV-02,"Customer Civil Interfaces (By Others) - Review EM foundation, embedment and sole plate handover matrix",EM-CIV-01,Customer Civil Interfaces (By Others) - Customer civil interface start,PR_FS,0,0,Y
+EM-CIV-02,"Customer Civil Interfaces (By Others) - Review EM foundation, embedment and sole plate handover matrix",EM-ENG-06,"Engineering and Design - Civil load data, sole plate and foundation drawings",PR_FS,0,1,N
+EM-CIV-03,"Customer Civil Interfaces (By Others) - Machine hall deck, turbine pedestal and inserts ready by customer",EM-CIV-02,"Customer Civil Interfaces (By Others) - Review EM foundation, embedment and sole plate handover matrix",PR_FS,0,0,Y
+EM-CIV-04,"Customer Civil Interfaces (By Others) - Generator pit, cable trenches and drainage fronts ready by customer",EM-CIV-03,"Customer Civil Interfaces (By Others) - Machine hall deck, turbine pedestal and inserts ready by customer",PR_FS,0,0,Y
+EM-CIV-05,"Customer Civil Interfaces (By Others) - Anchor bolts, recesses and embedded plates handed over by customer",EM-CIV-04,"Customer Civil Interfaces (By Others) - Generator pit, cable trenches and drainage fronts ready by customer",PR_FS,0,0,Y
+EM-CIV-06,Customer Civil Interfaces (By Others) - Secondary concrete pockets and grouting fronts ready by customer,EM-CIV-05,"Customer Civil Interfaces (By Others) - Anchor bolts, recesses and embedded plates handed over by customer",PR_FS,0,0,Y
+EM-CIV-07,Customer Civil Interfaces (By Others) - Auxiliary foundations and pedestals handed over by customer,EM-CIV-06,Customer Civil Interfaces (By Others) - Secondary concrete pockets and grouting fronts ready by customer,PR_FS,0,0,Y
+EM-CIV-08,Customer Civil Interfaces (By Others) - Crane beam and heavy handling fronts released by customer,EM-CIV-06,Customer Civil Interfaces (By Others) - Secondary concrete pockets and grouting fronts ready by customer,PR_SS,3,0,Y
+EM-CIV-09,Customer Civil Interfaces (By Others) - EM civil fronts released,EM-CIV-07,Customer Civil Interfaces (By Others) - Auxiliary foundations and pedestals handed over by customer,PR_FS,0,0,Y
+EM-CIV-09,Customer Civil Interfaces (By Others) - EM civil fronts released,EM-CIV-08,Customer Civil Interfaces (By Others) - Crane beam and heavy handling fronts released by customer,PR_FF,0,15,N
+EM-CIV-10,Customer Civil Interfaces (By Others) - Customer civil interfaces complete,EM-CIV-09,Customer Civil Interfaces (By Others) - EM civil fronts released,PR_FS,0,0,Y
+EM-ERE-01,Erection - Erection start,EM-ENG-08,Engineering and Design - IFC drawings and alignment data release,PR_FS,0,265,N
+EM-ERE-01,Erection - Erection start,EM-SUP-14,Supply - Supply complete at site,PR_FS,0,0,Y
+EM-ERE-01,Erection - Erection start,EM-CIV-09,Customer Civil Interfaces (By Others) - EM civil fronts released,PR_FS,0,189,N
+EM-ERE-01,Erection - Erection start,CIV-IF-04,Electro mechanical powerhouse fronts handed over by customer,PR_FS,0,170,N
+EM-ERE-02,Erection - Receipt inspection and preservation,EM-ERE-01,Erection - Erection start,PR_FS,0,0,Y
+EM-ERE-02,Erection - Receipt inspection and preservation,EM-CIV-08,Customer Civil Interfaces (By Others) - Crane beam and heavy handling fronts released by customer,PR_FS,0,205,N
+EM-ERE-03,"Erection - Spiral case, stay ring, bottom ring and embedded parts installation",EM-ERE-02,Erection - Receipt inspection and preservation,PR_FS,0,0,Y
+EM-ERE-03,"Erection - Spiral case, stay ring, bottom ring and embedded parts installation",EM-CIV-03,"Customer Civil Interfaces (By Others) - Machine hall deck, turbine pedestal and inserts ready by customer",PR_FS,0,279,N
+EM-ERE-04,Erection - Further spiral case concreting and curing by customer,EM-ERE-03,"Erection - Spiral case, stay ring, bottom ring and embedded parts installation",PR_FS,0,0,Y
+EM-ERE-04,Erection - Further spiral case concreting and curing by customer,EM-CIV-05,"Customer Civil Interfaces (By Others) - Anchor bolts, recesses and embedded plates handed over by customer",PR_FS,0,273,N
+EM-ERE-05,"Erection - Guide vane assembly, head cover and operating mechanism installation",EM-ERE-04,Erection - Further spiral case concreting and curing by customer,PR_FS,0,0,Y
+EM-ERE-05,"Erection - Guide vane assembly, head cover and operating mechanism installation",EM-SUP-04,"Supply - Manufacture guide vane assembly, head cover and bottom ring",PR_FS,0,127,N
+EM-ERE-06,"Erection - Runner, shaft, guide bearing and thrust bearing installation",EM-ERE-05,"Erection - Guide vane assembly, head cover and operating mechanism installation",PR_FS,0,0,Y
+EM-ERE-06,"Erection - Runner, shaft, guide bearing and thrust bearing installation",EM-SUP-05,Supply - Manufacture runner and shaft,PR_FS,0,147,N
+EM-ERE-07,Erection - Generator stator erection,EM-ERE-06,"Erection - Runner, shaft, guide bearing and thrust bearing installation",PR_FS,0,0,Y
+EM-ERE-08,"Erection - Rotor, DE bracket and NDE bracket erection",EM-ERE-07,Erection - Generator stator erection,PR_SS,2,0,Y
+EM-ERE-08,"Erection - Rotor, DE bracket and NDE bracket erection",EM-SUP-07,"Supply - Manufacture rotor, poles and spider",PR_FS,0,181,N
+EM-ERE-08,"Erection - Rotor, DE bracket and NDE bracket erection",EM-SUP-08,"Supply - Manufacture DE bracket, NDE bracket and bearings",PR_FS,0,185,N
+EM-ERE-09,"Erection - Further generator pedestal, bracket pockets and secondary concreting by customer",EM-ERE-08,"Erection - Rotor, DE bracket and NDE bracket erection",PR_FS,0,0,Y
+EM-ERE-09,"Erection - Further generator pedestal, bracket pockets and secondary concreting by customer",EM-CIV-06,Customer Civil Interfaces (By Others) - Secondary concrete pockets and grouting fronts ready by customer,PR_FS,0,373,N
+EM-ERE-10,"Erection - Governor, excitation, brakes, jacking oil and control cubicles installation",EM-ERE-09,"Erection - Further generator pedestal, bracket pockets and secondary concreting by customer",PR_FS,0,0,Y
+EM-ERE-10,"Erection - Governor, excitation, brakes, jacking oil and control cubicles installation",EM-SUP-09,"Supply - Manufacture governor, excitation and auxiliaries",PR_FS,0,242,N
+EM-ERE-11,"Erection - Cooling water, lube oil, drainage, compressed air and auxiliary piping",EM-ERE-10,"Erection - Governor, excitation, brakes, jacking oil and control cubicles installation",PR_SS,2,0,Y
+EM-ERE-12,"Erection - Cabling, instrumentation, RTDs, air gap checks and terminations",EM-ERE-10,"Erection - Governor, excitation, brakes, jacking oil and control cubicles installation",PR_FS,0,0,Y
+EM-ERE-13,"Erection - Alignment, coupling, grouting, barring gear and mechanical completion walkdown",EM-ERE-11,"Erection - Cooling water, lube oil, drainage, compressed air and auxiliary piping",PR_FF,0,25,N
+EM-ERE-13,"Erection - Alignment, coupling, grouting, barring gear and mechanical completion walkdown",EM-ERE-12,"Erection - Cabling, instrumentation, RTDs, air gap checks and terminations",PR_FF,0,0,Y
+EM-ERE-14,Erection - Mechanical completion,EM-ERE-13,"Erection - Alignment, coupling, grouting, barring gear and mechanical completion walkdown",PR_FS,0,0,Y
+EM-PRE-01,Pre-Commissioning - Pre-commissioning start,EM-ERE-14,Erection - Mechanical completion,PR_FS,0,0,Y
+EM-PRE-02,"Pre-Commissioning - Lube oil flushing, cooling water and brake-jacking oil checks",EM-PRE-01,Pre-Commissioning - Pre-commissioning start,PR_FS,0,0,Y
+EM-PRE-03,"Pre-Commissioning - Generator electrical, air gap, RTD and protection checks",EM-PRE-02,"Pre-Commissioning - Lube oil flushing, cooling water and brake-jacking oil checks",PR_FS,0,0,Y
+EM-PRE-04,"Pre-Commissioning - Governor, excitation, MIV and control loop checks",EM-PRE-03,"Pre-Commissioning - Generator electrical, air gap, RTD and protection checks",PR_FS,0,0,Y
+EM-PRE-05,Pre-Commissioning - Dry commissioning readiness dossier,EM-PRE-03,"Pre-Commissioning - Generator electrical, air gap, RTD and protection checks",PR_SS,2,0,Y
+EM-PRE-06,Pre-Commissioning - Pre-commissioning complete,EM-PRE-04,"Pre-Commissioning - Governor, excitation, MIV and control loop checks",PR_FF,0,0,Y
+EM-PRE-06,Pre-Commissioning - Pre-commissioning complete,EM-PRE-05,Pre-Commissioning - Dry commissioning readiness dossier,PR_FF,0,14,N
+EM-COM-01,Commissioning - Commissioning start,EM-PRE-06,Pre-Commissioning - Pre-commissioning complete,PR_FS,0,0,Y
+EM-COM-01,Commissioning - Commissioning start,HM-COM-05,Commissioning - HM package ready for turbine water admission,PR_FS,0,134,N
+EM-COM-01,Commissioning - Commissioning start,EM-PRE-05,Pre-Commissioning - Dry commissioning readiness dossier,PR_FS,0,14,N
+EM-COM-02,"Commissioning - Dry commissioning, barring gear and direction-of-rotation checks",EM-COM-01,Commissioning - Commissioning start,PR_FS,0,0,Y
+EM-COM-03,"Commissioning - No-load run, vibration, temperature rise and protection tests",EM-COM-02,"Commissioning - Dry commissioning, barring gear and direction-of-rotation checks",PR_FS,0,0,Y
+EM-COM-04,Commissioning - Unit accepted for first synchronization,EM-COM-03,"Commissioning - No-load run, vibration, temperature rise and protection tests",PR_FS,0,0,Y
+EM-COM-04,Commissioning - Unit accepted for first synchronization,SWY-COM-04,Commissioning - Switchyard accepted for synchronization,PR_FS,0,220,N
+EM-COM-05,Commissioning - Wet commissioning and load tuning complete,EM-COM-04,Commissioning - Unit accepted for first synchronization,PR_FS,0,0,Y
+EM-COM-05,Commissioning - Wet commissioning and load tuning complete,HM-COM-05,Commissioning - HM package ready for turbine water admission,PR_FS,0,164,N
+EM-COM-06,Commissioning - Electro mechanical commissioning complete,EM-COM-05,Commissioning - Wet commissioning and load tuning complete,PR_FS,0,0,Y
+EM-COM-07,Commissioning - Package completion milestone,EM-ENG-09,Engineering and Design - Engineering complete,PR_FS,0,615,N
+EM-COM-07,Commissioning - Package completion milestone,EM-CIV-10,Customer Civil Interfaces (By Others) - Customer civil interfaces complete,PR_FS,0,539,N
+EM-COM-07,Commissioning - Package completion milestone,EM-COM-06,Commissioning - Electro mechanical commissioning complete,PR_FS,0,0,Y
+EM-COM-07,Commissioning - Package completion milestone,FC-006,EM customer civil interface preservation to package completion,PR_FS,0,0,Y
+SWY-ENG-01,Engineering and Design - Engineering start,MS-005,Project package engineering start,PR_FS,0,0,Y
+SWY-ENG-02,Engineering and Design - Review evacuation system criteria and studies,SWY-ENG-01,Engineering and Design - Engineering start,PR_FS,0,0,Y
+SWY-ENG-03,Engineering and Design - Single line diagram and protection philosophy issue,SWY-ENG-02,Engineering and Design - Review evacuation system criteria and studies,PR_FS,0,0,Y
+SWY-ENG-04,Engineering and Design - Switchyard layout and equipment sizing freeze,SWY-ENG-03,Engineering and Design - Single line diagram and protection philosophy issue,PR_FS,0,0,Y
+SWY-ENG-05,Engineering and Design - Cable routing and grounding drawings release,SWY-ENG-04,Engineering and Design - Switchyard layout and equipment sizing freeze,PR_SS,1,0,Y
+SWY-ENG-06,Engineering and Design - Civil load data and foundation drawings,SWY-ENG-05,Engineering and Design - Cable routing and grounding drawings release,PR_SS,1,0,Y
+SWY-ENG-07,"Engineering and Design - Specifications for transformers, GIS and control panels",SWY-ENG-04,Engineering and Design - Switchyard layout and equipment sizing freeze,PR_SS,1,0,Y
+SWY-ENG-08,Engineering and Design - IFC drawings and cable schedules release,SWY-ENG-05,Engineering and Design - Cable routing and grounding drawings release,PR_FS,0,0,Y
+SWY-ENG-08,Engineering and Design - IFC drawings and cable schedules release,SWY-ENG-07,"Engineering and Design - Specifications for transformers, GIS and control panels",PR_FS,0,0,Y
+SWY-ENG-09,Engineering and Design - Engineering complete,SWY-ENG-08,Engineering and Design - IFC drawings and cable schedules release,PR_FS,0,0,Y
+SWY-PRO-01,Procurement - Procurement start,SWY-ENG-07,"Engineering and Design - Specifications for transformers, GIS and control panels",PR_FS,0,0,Y
+SWY-PRO-02,Procurement - Freeze bid package and approved vendor list,SWY-PRO-01,Procurement - Procurement start,PR_FS,0,0,Y
+SWY-PRO-03,Procurement - Issue RFQ and tender enquiry,SWY-PRO-02,Procurement - Freeze bid package and approved vendor list,PR_FS,0,0,Y
+SWY-PRO-04,Procurement - Receive vendor offers,SWY-PRO-03,Procurement - Issue RFQ and tender enquiry,PR_FS,0,0,Y
+SWY-PRO-05,Procurement - Technical bid evaluation complete,SWY-PRO-04,Procurement - Receive vendor offers,PR_FS,0,0,Y
+SWY-PRO-06,Procurement - Commercial evaluation and negotiations complete,SWY-PRO-05,Procurement - Technical bid evaluation complete,PR_FS,0,0,Y
+SWY-PRO-07,Procurement - Purchase order award,SWY-PRO-06,Procurement - Commercial evaluation and negotiations complete,PR_FS,0,0,Y
+SWY-PRO-08,"Procurement - Vendor kickoff, QAP and expediting plan",SWY-PRO-07,Procurement - Purchase order award,PR_FS,0,0,Y
+SWY-PRO-08,"Procurement - Vendor kickoff, QAP and expediting plan",SWY-ENG-09,Engineering and Design - Engineering complete,PR_FS,0,63,N
+SWY-SUP-01,Supply - Supply start,SWY-PRO-08,"Procurement - Vendor kickoff, QAP and expediting plan",PR_FS,0,0,Y
+SWY-SUP-02,Supply - Vendor drawing approval,SWY-SUP-01,Supply - Supply start,PR_FS,0,0,Y
+SWY-SUP-03,"Supply - Manufacture transformers, GIS and protection panels",SWY-SUP-02,Supply - Vendor drawing approval,PR_FS,0,0,Y
+SWY-SUP-04,"Supply - Manufacture bus ducts, cables and yard steel",SWY-SUP-03,"Supply - Manufacture transformers, GIS and protection panels",PR_SS,5,0,Y
+SWY-SUP-05,Supply - Inspection and dispatch clearance,SWY-SUP-03,"Supply - Manufacture transformers, GIS and protection panels",PR_FF,0,0,Y
+SWY-SUP-05,Supply - Inspection and dispatch clearance,SWY-SUP-04,"Supply - Manufacture bus ducts, cables and yard steel",PR_FF,0,1,N
+SWY-SUP-06,Supply - Shipment and delivery to site,SWY-SUP-05,Supply - Inspection and dispatch clearance,PR_FS,0,0,Y
+SWY-SUP-07,Supply - Supply complete at site,SWY-SUP-06,Supply - Shipment and delivery to site,PR_FS,0,0,Y
+SWY-CIV-01,Customer Civil Interfaces (By Others) - Customer civil interface start,SWY-ENG-06,Engineering and Design - Civil load data and foundation drawings,PR_FS,0,0,Y
+SWY-CIV-01,Customer Civil Interfaces (By Others) - Customer civil interface start,MS-004,"Site handover, access roads and work fronts available",PR_FS,0,57,N
+SWY-CIV-02,Customer Civil Interfaces (By Others) - Review switchyard handover matrix and access plan,SWY-CIV-01,Customer Civil Interfaces (By Others) - Customer civil interface start,PR_FS,0,0,Y
+SWY-CIV-02,Customer Civil Interfaces (By Others) - Review switchyard handover matrix and access plan,SWY-ENG-06,Engineering and Design - Civil load data and foundation drawings,PR_FS,0,1,N
+SWY-CIV-03,"Customer Civil Interfaces (By Others) - Yard grading, trenches and grounding fronts ready by customer",SWY-CIV-02,Customer Civil Interfaces (By Others) - Review switchyard handover matrix and access plan,PR_FS,0,0,Y
+SWY-CIV-04,"Customer Civil Interfaces (By Others) - Foundation locations, PCC and sleeves handed over by customer",SWY-CIV-03,"Customer Civil Interfaces (By Others) - Yard grading, trenches and grounding fronts ready by customer",PR_FS,0,0,Y
+SWY-CIV-05,"Customer Civil Interfaces (By Others) - Anchor bolts, embeds and base plates handed over by customer",SWY-CIV-04,"Customer Civil Interfaces (By Others) - Foundation locations, PCC and sleeves handed over by customer",PR_FS,0,0,Y
+SWY-CIV-06,"Customer Civil Interfaces (By Others) - Equipment plinths, control room and duct banks handed over",SWY-CIV-05,"Customer Civil Interfaces (By Others) - Anchor bolts, embeds and base plates handed over by customer",PR_FS,0,0,Y
+SWY-CIV-07,"Customer Civil Interfaces (By Others) - Cable trenches, grounding risers and fence interfaces complete",SWY-CIV-06,"Customer Civil Interfaces (By Others) - Equipment plinths, control room and duct banks handed over",PR_FS,0,0,Y
+SWY-CIV-08,Customer Civil Interfaces (By Others) - Switchyard steel and equipment access fronts released by customer,SWY-CIV-06,"Customer Civil Interfaces (By Others) - Equipment plinths, control room and duct banks handed over",PR_SS,3,0,Y
+SWY-CIV-09,Customer Civil Interfaces (By Others) - Switchyard civil fronts released,SWY-CIV-07,"Customer Civil Interfaces (By Others) - Cable trenches, grounding risers and fence interfaces complete",PR_FS,0,0,Y
+SWY-CIV-09,Customer Civil Interfaces (By Others) - Switchyard civil fronts released,SWY-CIV-08,Customer Civil Interfaces (By Others) - Switchyard steel and equipment access fronts released by customer,PR_FF,0,15,N
+SWY-CIV-10,Customer Civil Interfaces (By Others) - Customer civil interfaces complete,SWY-CIV-09,Customer Civil Interfaces (By Others) - Switchyard civil fronts released,PR_FS,0,0,Y
+SWY-ERE-01,Erection - Erection start,SWY-ENG-08,Engineering and Design - IFC drawings and cable schedules release,PR_FS,0,197,N
+SWY-ERE-01,Erection - Erection start,SWY-SUP-07,Supply - Supply complete at site,PR_FS,0,0,Y
+SWY-ERE-01,Erection - Erection start,SWY-CIV-09,Customer Civil Interfaces (By Others) - Switchyard civil fronts released,PR_FS,0,121,N
+SWY-ERE-01,Erection - Erection start,CIV-IF-05,Switchyard fronts handed over by customer,PR_FS,0,158,N
+SWY-ERE-02,Erection - Receipt inspection and preservation,SWY-ERE-01,Erection - Erection start,PR_FS,0,0,Y
+SWY-ERE-02,Erection - Receipt inspection and preservation,SWY-SUP-07,Supply - Supply complete at site,PR_FS,0,1,N
+SWY-ERE-02,Erection - Receipt inspection and preservation,SWY-CIV-08,Customer Civil Interfaces (By Others) - Switchyard steel and equipment access fronts released by customer,PR_FS,0,137,N
+SWY-ERE-02,Erection - Receipt inspection and preservation,SWY-SUP-05,Supply - Inspection and dispatch clearance,PR_FS,0,35,N
+SWY-ERE-03,"Erection - Transformer, GIS and major equipment installation",SWY-ERE-02,Erection - Receipt inspection and preservation,PR_FS,0,0,Y
+SWY-ERE-03,"Erection - Transformer, GIS and major equipment installation",SWY-SUP-03,"Supply - Manufacture transformers, GIS and protection panels",PR_FS,0,46,N
+SWY-ERE-03,"Erection - Transformer, GIS and major equipment installation",SWY-CIV-03,"Customer Civil Interfaces (By Others) - Yard grading, trenches and grounding fronts ready by customer",PR_FS,0,211,N
+SWY-ERE-04,"Erection - Switchyard steel, bus supports and panel installation",SWY-ERE-03,"Erection - Transformer, GIS and major equipment installation",PR_FS,0,0,Y
+SWY-ERE-04,"Erection - Switchyard steel, bus supports and panel installation",SWY-SUP-04,"Supply - Manufacture bus ducts, cables and yard steel",PR_FS,0,74,N
+SWY-ERE-05,"Erection - Cable tray, grounding and bus duct installation",SWY-ERE-04,"Erection - Switchyard steel, bus supports and panel installation",PR_SS,2,0,Y
+SWY-ERE-05,"Erection - Cable tray, grounding and bus duct installation",SWY-SUP-04,"Supply - Manufacture bus ducts, cables and yard steel",PR_FS,0,76,N
+SWY-ERE-05,"Erection - Cable tray, grounding and bus duct installation",SWY-CIV-06,"Customer Civil Interfaces (By Others) - Equipment plinths, control room and duct banks handed over",PR_FS,0,185,N
+SWY-ERE-06,Erection - Cable laying and termination,SWY-ERE-04,"Erection - Switchyard steel, bus supports and panel installation",PR_FS,0,2,N
+SWY-ERE-06,Erection - Cable laying and termination,SWY-ERE-05,"Erection - Cable tray, grounding and bus duct installation",PR_FS,0,0,Y
+SWY-ERE-06,Erection - Cable laying and termination,SWY-CIV-07,"Customer Civil Interfaces (By Others) - Cable trenches, grounding risers and fence interfaces complete",PR_FS,0,190,N
+SWY-ERE-07,"Erection - Protection, control and SCADA wiring",SWY-ERE-04,"Erection - Switchyard steel, bus supports and panel installation",PR_SS,2,0,Y
+SWY-ERE-08,"Erection - Battery, charger and auxiliary systems installation",SWY-ERE-04,"Erection - Switchyard steel, bus supports and panel installation",PR_SS,3,0,Y
+SWY-ERE-09,Erection - Mechanical and electrical completion walkdown,SWY-ERE-06,Erection - Cable laying and termination,PR_FF,0,0,Y
+SWY-ERE-09,Erection - Mechanical and electrical completion walkdown,SWY-ERE-07,"Erection - Protection, control and SCADA wiring",PR_FF,0,27,N
+SWY-ERE-09,Erection - Mechanical and electrical completion walkdown,SWY-ERE-08,"Erection - Battery, charger and auxiliary systems installation",PR_FF,0,31,N
+SWY-ERE-10,Erection - Mechanical completion,SWY-ERE-09,Erection - Mechanical and electrical completion walkdown,PR_FS,0,0,Y
+SWY-PRE-01,Pre-Commissioning - Pre-commissioning start,SWY-ERE-10,Erection - Mechanical completion,PR_FS,0,0,Y
+SWY-PRE-02,"Pre-Commissioning - Megger, continuity and grounding checks",SWY-PRE-01,Pre-Commissioning - Pre-commissioning start,PR_FS,0,0,Y
+SWY-PRE-02,"Pre-Commissioning - Megger, continuity and grounding checks",SWY-ERE-06,Erection - Cable laying and termination,PR_FS,0,2,N
+SWY-PRE-03,Pre-Commissioning - Relay testing and panel calibration,SWY-PRE-02,"Pre-Commissioning - Megger, continuity and grounding checks",PR_FS,0,0,Y
+SWY-PRE-03,Pre-Commissioning - Relay testing and panel calibration,SWY-ERE-07,"Erection - Protection, control and SCADA wiring",PR_FS,0,45,N
+SWY-PRE-04,Pre-Commissioning - Interlock and SCADA loop checks,SWY-PRE-03,Pre-Commissioning - Relay testing and panel calibration,PR_FS,0,0,Y
+SWY-PRE-04,Pre-Commissioning - Interlock and SCADA loop checks,SWY-ERE-08,"Erection - Battery, charger and auxiliary systems installation",PR_FS,0,65,N
+SWY-PRE-05,Pre-Commissioning - Energization readiness dossier,SWY-PRE-03,Pre-Commissioning - Relay testing and panel calibration,PR_SS,2,0,Y
+SWY-PRE-06,Pre-Commissioning - Pre-commissioning complete,SWY-PRE-04,Pre-Commissioning - Interlock and SCADA loop checks,PR_FF,0,0,Y
+SWY-PRE-06,Pre-Commissioning - Pre-commissioning complete,SWY-PRE-05,Pre-Commissioning - Energization readiness dossier,PR_FF,0,14,N
+SWY-COM-01,Commissioning - Commissioning start,SWY-PRE-06,Pre-Commissioning - Pre-commissioning complete,PR_FS,0,0,Y
+SWY-COM-01,Commissioning - Commissioning start,SWY-PRE-05,Pre-Commissioning - Energization readiness dossier,PR_FS,0,14,N
+SWY-COM-02,Commissioning - Switchyard energization and transformer charging,SWY-COM-01,Commissioning - Commissioning start,PR_FS,0,0,Y
+SWY-COM-03,Commissioning - Protection scheme and intertrip tests,SWY-COM-02,Commissioning - Switchyard energization and transformer charging,PR_FS,0,0,Y
+SWY-COM-03,Commissioning - Protection scheme and intertrip tests,SWY-PRE-03,Pre-Commissioning - Relay testing and panel calibration,PR_FS,0,31,N
+SWY-COM-04,Commissioning - Switchyard accepted for synchronization,SWY-COM-03,Commissioning - Protection scheme and intertrip tests,PR_FS,0,0,Y
+SWY-COM-05,Commissioning - Grid compliance and export readiness complete,SWY-COM-04,Commissioning - Switchyard accepted for synchronization,PR_FS,0,0,Y
+SWY-COM-06,Commissioning - Switchyard commissioning complete,SWY-COM-05,Commissioning - Grid compliance and export readiness complete,PR_FS,0,0,Y
+SWY-COM-07,Commissioning - Package completion milestone,SWY-ENG-09,Engineering and Design - Engineering complete,PR_FS,0,388,N
+SWY-COM-07,Commissioning - Package completion milestone,SWY-CIV-10,Customer Civil Interfaces (By Others) - Customer civil interfaces complete,PR_FS,0,312,N
+SWY-COM-07,Commissioning - Package completion milestone,SWY-COM-06,Commissioning - Switchyard commissioning complete,PR_FS,0,0,Y
+INT-001,Integrated wet commissioning start,CIV-IF-07,Customer civil interfaces accepted for wet commissioning,PR_FS,0,276,N
+INT-001,Integrated wet commissioning start,HM-COM-07,Commissioning - Package completion milestone,PR_FS,0,132,N
+INT-001,Integrated wet commissioning start,EM-PRE-06,Pre-Commissioning - Pre-commissioning complete,PR_FS,0,0,Y
+INT-001,Integrated wet commissioning start,SWY-PRE-06,Pre-Commissioning - Pre-commissioning complete,PR_FS,0,221,N
+INT-001,Integrated wet commissioning start,HM-COM-06,Commissioning - Hydro mechanical commissioning complete,PR_FS,0,133,N
+INT-001,Integrated wet commissioning start,FC-001,HM package readiness preservation to integrated startup,PR_FS,0,0,Y
+INT-001,Integrated wet commissioning start,FC-003,HM erection-front monitoring to integrated startup,PR_FS,0,0,Y
+INT-001,Integrated wet commissioning start,FC-004,HM civil-front release monitoring to integrated startup,PR_FS,0,0,Y
+INT-001,Integrated wet commissioning start,FC-005,HM customer civil interface preservation to integrated startup,PR_FS,0,0,Y
+INT-001,Integrated wet commissioning start,FC-012,Customer civil completion monitoring to integrated startup,PR_FS,0,0,Y
+INT-001,Integrated wet commissioning start,FC-013,HM front handover preservation to integrated startup,PR_FS,0,0,Y
+INT-002,Reservoir impounding and water conductor filling,INT-001,Integrated wet commissioning start,PR_FS,0,0,Y
+INT-002,Reservoir impounding and water conductor filling,HM-COM-05,Commissioning - HM package ready for turbine water admission,PR_FS,0,135,N
+INT-002,Reservoir impounding and water conductor filling,HM-COM-06,Commissioning - Hydro mechanical commissioning complete,PR_FS,0,134,N
+INT-002,Reservoir impounding and water conductor filling,CIV-IF-07,Customer civil interfaces accepted for wet commissioning,PR_FS,0,277,N
+INT-002,Reservoir impounding and water conductor filling,FC-010,Wet-path preservation to impounding,PR_FS,0,0,Y
+INT-002,Reservoir impounding and water conductor filling,FC-011,Wet commissioning clearance monitoring to impounding,PR_FS,0,0,Y
+INT-003,First unit synchronization,INT-002,Reservoir impounding and water conductor filling,PR_FS,0,26,N
+INT-003,First unit synchronization,EM-COM-07,Commissioning - Package completion milestone,PR_FS,0,0,Y
+INT-003,First unit synchronization,SWY-COM-07,Commissioning - Package completion milestone,PR_FS,0,227,N
+INT-003,First unit synchronization,SWY-COM-04,Commissioning - Switchyard accepted for synchronization,PR_FS,0,245,N
+INT-003,First unit synchronization,SWY-COM-05,Commissioning - Grid compliance and export readiness complete,PR_FS,0,229,N
+INT-003,First unit synchronization,FC-002,Switchyard readiness preservation to synchronization,PR_FS,0,0,Y
+INT-003,First unit synchronization,FC-007,Switchyard access-front monitoring to synchronization,PR_FS,0,0,Y
+INT-003,First unit synchronization,FC-008,Switchyard civil-front release monitoring to synchronization,PR_FS,0,0,Y
+INT-003,First unit synchronization,FC-009,Switchyard customer civil interface preservation to synchronization,PR_FS,0,0,Y
+INT-004,15-day reliability and performance run,INT-003,First unit synchronization,PR_FS,0,0,Y
+INT-004A,Final handover documentation and closeout,INT-004,15-day reliability and performance run,PR_FS,0,0,Y
+INT-005,Hydro project handover milestone,INT-004A,Final handover documentation and closeout,PR_FS,0,0,Y
+INT-005,Hydro project handover milestone,CIV-IF-08,Customer civil interface milestones complete,PR_FS,0,379,N
+FC-001,HM package readiness preservation to integrated startup,HM-COM-07,Commissioning - Package completion milestone,PR_FS,0,0,Y
+FC-002,Switchyard readiness preservation to synchronization,SWY-COM-07,Commissioning - Package completion milestone,PR_FS,0,0,Y
+FC-003,HM erection-front monitoring to integrated startup,HM-CIV-08,Customer Civil Interfaces (By Others) - HM erection fronts released by customer,PR_FS,0,0,Y
+FC-004,HM civil-front release monitoring to integrated startup,HM-CIV-09,Customer Civil Interfaces (By Others) - HM civil fronts released,PR_FS,0,0,Y
+FC-005,HM customer civil interface preservation to integrated startup,HM-CIV-10,Customer Civil Interfaces (By Others) - Customer civil interfaces complete,PR_FS,0,0,Y
+FC-006,EM customer civil interface preservation to package completion,EM-CIV-10,Customer Civil Interfaces (By Others) - Customer civil interfaces complete,PR_FS,0,0,Y
+FC-007,Switchyard access-front monitoring to synchronization,SWY-CIV-08,Customer Civil Interfaces (By Others) - Switchyard steel and equipment access fronts released by customer,PR_FS,0,0,Y
+FC-008,Switchyard civil-front release monitoring to synchronization,SWY-CIV-09,Customer Civil Interfaces (By Others) - Switchyard civil fronts released,PR_FS,0,0,Y
+FC-009,Switchyard customer civil interface preservation to synchronization,SWY-CIV-10,Customer Civil Interfaces (By Others) - Customer civil interfaces complete,PR_FS,0,0,Y
+FC-010,Wet-path preservation to impounding,CIV-IF-06,"Water conductor, penstock and wet path ready by customer",PR_FS,0,0,Y
+FC-011,Wet commissioning clearance monitoring to impounding,CIV-IF-07,Customer civil interfaces accepted for wet commissioning,PR_FS,0,0,Y
+FC-012,Customer civil completion monitoring to integrated startup,CIV-IF-08,Customer civil interface milestones complete,PR_FS,0,0,Y
+FC-013,HM front handover preservation to integrated startup,CIV-IF-03,Hydro mechanical erection fronts handed over by customer,PR_FS,0,0,Y

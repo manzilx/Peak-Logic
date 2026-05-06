@@ -10,6 +10,11 @@ import {
   RUN_IMPORT_JOB
 } from "@schedulepro/contracts";
 import { prisma } from "@schedulepro/db";
+import {
+  assessScheduleQuality,
+  type ActivityInput,
+  type DependencyInput
+} from "@schedulepro/domain";
 
 import { RedisConnection } from "../../integrations/redis/redis.connection";
 import { JobProgressService } from "../../services/job-progress.service";
@@ -133,6 +138,21 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
 
       // Auto-create BL-0, BL-1, BL-2 baselines after successful import
       await this.createDefaultBaselines(importJob.projectId);
+
+      // Run schedule-quality assessment on the freshly-imported network.
+      // This is best-effort — we never fail the import if assessment
+      // throws (e.g. on a project with zero activities). The web Quality
+      // panel and pre-TIA gate read the latest report; if no report
+      // exists they show a neutral "not yet assessed" state.
+      try {
+        await this.runQualityAssessment(importJob.projectId, importJobId);
+      } catch (error) {
+        this.logger.warn(
+          `Schedule quality assessment failed for project ${importJob.projectId}: ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        );
+      }
 
       await prisma.importJob.update({
         where: { id: importJobId },
@@ -624,5 +644,76 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
         `Created ${bl.baselineType} baseline for project ${projectId} (${snapshotData.length} activities)`
       );
     }
+  }
+
+  /**
+   * Run the DCMA-14-inspired schedule quality check on the freshly
+   * imported activities and persist a `ScheduleQualityReport` row so the
+   * web app can flag pre-linkage / under-linked schedules before users
+   * spend time running TIA on them.
+   *
+   * This deliberately does NOT run CPM — XER files come with computed
+   * floats from P6, and other formats either compute floats during
+   * parsing or leave them null. A null-float schedule will surface in the
+   * report as "low critical path coverage" or "uncomputed floats" anyway.
+   */
+  private async runQualityAssessment(projectId: string, importJobId: string) {
+    const [activities, dependencies] = await Promise.all([
+      prisma.activity.findMany({
+        where: { projectId },
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          duration: true,
+          totalFloat: true,
+          isCritical: true,
+          status: true,
+          activityType: true,
+          constraintType: true,
+        },
+      }),
+      prisma.dependency.findMany({
+        where: { predecessor: { projectId } },
+        select: { predecessorId: true, successorId: true },
+      }),
+    ]);
+
+    if (activities.length === 0) return;
+
+    const activityInputs: ActivityInput[] = activities.map((a) => ({
+      id: a.id,
+      code: a.code,
+      name: a.name,
+      duration: a.duration,
+      totalFloat: a.totalFloat ?? null,
+      isCritical: a.isCritical,
+      status: a.status.toLowerCase(),
+      activityType: a.activityType.toLowerCase() as ActivityInput["activityType"],
+      constraintType: a.constraintType
+        ? (a.constraintType.toLowerCase() as ActivityInput["constraintType"])
+        : null,
+    }));
+
+    const dependencyInputs: DependencyInput[] = dependencies;
+    const result = assessScheduleQuality(activityInputs, dependencyInputs);
+
+    await prisma.scheduleQualityReport.create({
+      data: {
+        projectId,
+        score: result.score,
+        grade: result.grade,
+        hasCriticalIssues: result.hasCriticalIssues,
+        tiaReliable: result.tiaReliable,
+        triggeredBy: "IMPORT",
+        importJobId,
+        issuesJson: result.issues as object,
+        metricsJson: result.metrics as object,
+      },
+    });
+
+    this.logger.log(
+      `Schedule quality for project ${projectId}: score=${result.score} grade=${result.grade} criticalIssues=${result.hasCriticalIssues}`
+    );
   }
 }

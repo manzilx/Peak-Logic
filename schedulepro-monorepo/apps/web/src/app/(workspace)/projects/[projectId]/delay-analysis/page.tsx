@@ -1,3 +1,5 @@
+import type { ScheduleQualityReport } from "@schedulepro/contracts";
+
 import { getApiClient, getBrowserApiBaseUrl } from "../../../../../lib/api/client";
 import { DelayAnalysisPanel } from "../../../../../components/analysis/delay-analysis-panel";
 import { ProjectSwitcher } from "../../../../../components/layout/project-switcher";
@@ -50,17 +52,24 @@ export default async function DelayAnalysisPage({ params }: Props) {
   }> = [];
   let allProjects: Array<{ id: string; name: string }> = [];
   let calendar: WorkCalendar = DEFAULT_CALENDAR;
+  let qualityReport: ScheduleQualityReport | null = null;
   let error: string | null = null;
 
   try {
-    const [projects, actResult, events, deps, calendars] = await Promise.all([
-      api.getProjects(),
-      api.listActivities(projectId, { pageSize: 2000 }),
-      api.listDelayEvents(projectId),
-      api.listDependencies(projectId),
-      api.listCalendars(projectId).catch(() => []),
-    ]);
+    const [projects, actResult, events, deps, calendars, quality] =
+      await Promise.all([
+        api.getProjects(),
+        api.listActivities(projectId, { pageSize: 2000 }),
+        api.listDelayEvents(projectId),
+        api.listDependencies(projectId),
+        api.listCalendars(projectId).catch(() => []),
+        // Quality is best-effort: if the project predates the feature or
+        // the worker assessment failed we still want the page to render
+        // and the panel will show a "Run assessment" CTA.
+        api.getScheduleQuality(projectId).catch(() => null),
+      ]);
     allProjects = projects.map((p) => ({ id: p.id, name: p.name }));
+    qualityReport = quality;
 
     // Pick the default calendar (or the first one) and load its exceptions.
     // Falls back to DEFAULT_CALENDAR (Mon–Fri, 8h, no holidays) if the
@@ -158,6 +167,7 @@ export default async function DelayAnalysisPage({ params }: Props) {
           initialActivities={activities}
           initialDependencies={dependencies}
           initialDelayEvents={delayEvents}
+          initialQualityReport={qualityReport}
           calendar={calendar}
         />
       )}

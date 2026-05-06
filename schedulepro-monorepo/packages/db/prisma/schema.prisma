@@ -69,6 +69,7 @@ model Project {
   computeJobs     ComputeJob[]
   importJobs      ImportJob[]
   exportJobs      ExportJob[]
+  qualityReports  ScheduleQualityReport[]
 
   @@index([organizationId, status])
 }
@@ -370,6 +371,32 @@ model ExportJob {
 }
 
 // ──────────────────────────────────────────────
+// Schedule Quality Report
+// ──────────────────────────────────────────────
+// Append-only history of DCMA-14 inspired schedule-quality assessments.
+// Generated automatically post-import (triggeredBy="import"), on-demand
+// from the Quality panel ("manual"), or just-in-time before TIA runs
+// ("pre_tia"). The full domain report lives in `issuesJson` + `metricsJson`;
+// the top-level columns let us trend score/grade without unpacking JSON.
+model ScheduleQualityReport {
+  id                String                  @id @default(cuid())
+  projectId         String
+  score             Int
+  grade             ScheduleQualityGrade
+  hasCriticalIssues Boolean                 @default(false)
+  tiaReliable       Boolean                 @default(true)
+  triggeredBy       ScheduleQualityTrigger  @default(MANUAL)
+  importJobId       String?
+  issuesJson        Json
+  metricsJson       Json
+  computedAt        DateTime                @default(now())
+
+  project           Project                 @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, computedAt])
+}
+
+// ──────────────────────────────────────────────
 // Audit Log
 // ──────────────────────────────────────────────
 
@@ -516,4 +543,19 @@ enum ExportJobStatus {
   PROCESSING
   COMPLETED
   FAILED
+}
+
+enum ScheduleQualityGrade {
+  A
+  B
+  C
+  D
+  F
+}
+
+enum ScheduleQualityTrigger {
+  IMPORT
+  MANUAL
+  PRE_TIA
+  AUTO_FIX
 }
