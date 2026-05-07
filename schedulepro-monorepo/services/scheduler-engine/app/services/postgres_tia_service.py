@@ -809,22 +809,23 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             # Reconcile: the *higher* of (DB-anchored residual) and the
             # in-memory CPM's project-finish delta. Using max() means we
             # never UNDER-state impact when one signal is wrong.
+            cpm_finish = post_cpm.project_finish
             naive_delta = 0
-            if finish_before and finish_after:
-                if finish_after > finish_before:
-                    naive_delta = cal_cache.days_between(finish_before, finish_after, None)
-                elif finish_after < finish_before:
-                    naive_delta = -cal_cache.days_between(finish_after, finish_before, None)
+            if finish_before and cpm_finish:
+                if cpm_finish > finish_before:
+                    naive_delta = cal_cache.days_between(finish_before, cpm_finish, None)
+                elif cpm_finish < finish_before:
+                    naive_delta = -cal_cache.days_between(cpm_finish, finish_before, None)
             impact_days = max(cascade_residual, naive_delta)
 
-            # Update current_finish to reflect the corrected impact so the
-            # next iteration's finish_before is accurate.
+            # Update current_finish + finish_after to reflect the corrected
+            # impact so the next iteration's finish_before is accurate.
             if impact_days > naive_delta and finish_before:
                 current_finish = cal_cache.add_days(
                     finish_before, impact_days, None
                 )
             else:
-                current_finish = post_cpm.project_finish
+                current_finish = cpm_finish
             finish_after = current_finish
 
             min_float_after = min(
