@@ -59,6 +59,100 @@ interface Activity {
 //
 // If `delayStart` is empty, only the completed check applies. If
 // `delayDays` is 0 / unknown, only the "finish before start" check applies.
+// ── No-impact bucket helpers ──────────────────────────────────────
+// The Python TIA engine tags every selected activity with one of these
+// reasons. The web UI groups them so a "0d EOT" headline is never a
+// mystery — the user can see at a glance "8 already complete, 4 start
+// after the delay window, 2 absorbed by float" instead of having to
+// expand the per-activity table and read 14 rows.
+type NoImpactReason =
+  | "impacted_finish"
+  | "moved_no_finish"
+  | "float_absorbed"
+  | "complete"
+  | "in_progress_pinned"
+  | "starts_after_window"
+  | "finishes_before_window"
+  | "unknown";
+
+const NO_IMPACT_REASON_LABELS: Record<NoImpactReason, string> = {
+  impacted_finish: "drove the project finish push",
+  moved_no_finish: "moved but parallel path absorbed it",
+  float_absorbed: "had enough float to absorb the delay",
+  complete: "already complete (pinned to actuals)",
+  in_progress_pinned:
+    "in-progress and pinned (set Project.dataDate to allow rescheduling)",
+  starts_after_window: "scheduled to start AFTER the delay window ends",
+  finishes_before_window:
+    "scheduled to finish BEFORE the delay window starts",
+  unknown: "unclassified",
+};
+
+const NO_IMPACT_REASON_COLOR: Record<NoImpactReason, string> = {
+  impacted_finish: "#16a34a",
+  moved_no_finish: "#0891b2",
+  float_absorbed: "#0284c7",
+  complete: "#64748b",
+  in_progress_pinned: "#9333ea",
+  starts_after_window: "#dc2626",
+  finishes_before_window: "#dc2626",
+  unknown: "#94a3b8",
+};
+
+// Display order: the "actionable" buckets first (where the user can
+// fix the selection to actually produce EOT), then the "absorbed"
+// outcomes, then the impacted ones.
+const NO_IMPACT_REASON_ORDER: ReadonlyArray<NoImpactReason> = [
+  "complete",
+  "in_progress_pinned",
+  "starts_after_window",
+  "finishes_before_window",
+  "float_absorbed",
+  "moved_no_finish",
+  "impacted_finish",
+  "unknown",
+];
+
+/**
+ * Classify a single activity against a delay window. The buckets mirror
+ * the Python TIA engine's `no_impact_reason` so the pre-submit guard
+ * dialog can warn the user before they create an event with zero-impact
+ * activities (most common: the user picked the "...-01" entry-point
+ * milestones that are already complete).
+ *
+ * Returns `null` when the classifier doesn't have enough data to decide
+ * (e.g. delay date not yet entered) — in that case the form should NOT
+ * block submission, only when we're confident.
+ */
+function classifyActivityAgainstDelay(
+  a: Activity,
+  delayStart: string,
+  delayDays: number
+): NoImpactReason | "might_impact" | null {
+  const status = (a.status ?? "").toUpperCase();
+  if (status === "COMPLETE" || a.actualFinish) return "complete";
+  if (!delayStart || delayDays <= 0) return null;
+
+  // Working-day rough end of window — `addWorkingDays` (defined below
+  // in this file) walks the calendar properly. Lower in the file but
+  // accessible via hoisted `function` decls.
+  const windowEnd = addWorkingDays(delayStart, delayDays);
+  const ds = delayStart.slice(0, 10);
+  const we = windowEnd.slice(0, 10);
+
+  const start = (a.earlyStart ?? a.plannedStart ?? "").slice(0, 10);
+  const finish = (a.earlyFinish ?? a.plannedStart ?? "").slice(0, 10);
+
+  if (finish && finish < ds) return "finishes_before_window";
+  if (start && start > we) return "starts_after_window";
+
+  // Survives the window check. If float >= delay duration, the delay
+  // is likely absorbed even if the activity overlaps the window.
+  const tf = a.totalFloat ?? 0;
+  if (tf >= delayDays) return "float_absorbed";
+  return "might_impact";
+}
+
 function isActivityImpactableBy(
   a: Activity,
   delayStart: string | null | undefined,
@@ -126,6 +220,12 @@ interface BackendActivityImpact {
   float_consumed: number;
   pre_critical: boolean;
   post_critical: boolean;
+  // Categorisation produced by the Python TIA engine. One of:
+  //   impacted_finish | moved_no_finish | float_absorbed | complete |
+  //   in_progress_pinned | starts_after_window | finishes_before_window |
+  //   unknown
+  // Optional + defaults to "unknown" so older engine builds don't break.
+  no_impact_reason?: string;
 }
 
 interface DelayImpact {
@@ -460,6 +560,15 @@ export function DelayAnalysisPanel({
   const [activities] = useState(initialActivities);
   const [dependencies] = useState<Dependency[]>(initialDependencies ?? []);
   const [delayEvents, setDelayEvents] = useState(initialDelayEvents);
+
+  // Pre-submit no-impact guard. When the user clicks "Create Delay
+  // Event" but every selected activity falls into a no-impact bucket
+  // (already complete, outside the window, or float will absorb the
+  // entire delay) we surface a confirmation dialog before saving so
+  // they don't create another zero-EOT event by accident.
+  const [pendingSavePayload, setPendingSavePayload] = useState<{
+    counts: Record<NoImpactReason | "might_impact", number>;
+  } | null>(null);
 
   // Schedule quality state — drives the Quality tab and pre-TIA gate.
   const [qualityReport, setQualityReport] = useState<
@@ -1444,6 +1553,7 @@ export function DelayAnalysisPanel({
   const handleCreateEvent = useCallback(async () => {
     const eventName = formName === "Custom Event" ? formCustomName : formName;
     if (!eventName || !formStartDate || formActivityIds.length === 0) return;
+    setPendingSavePayload(null);
     setIsSaving(true);
     setError(null);
     try {
@@ -1501,6 +1611,62 @@ export function DelayAnalysisPanel({
     formDurationDays,
     formActivityIds,
     resetForm,
+  ]);
+
+  // ── Pre-submit guard ──
+  // Runs before save. If 100% of selected activities classify as
+  // no-impact (complete / outside window / float absorbs entirely)
+  // we cache the bucket counts and let the modal ask the user to
+  // either pick again or proceed anyway. Saves the user from
+  // creating another zero-EOT event by accident — most common
+  // scenario: AI Suggest filled "...-01" entry-point activities that
+  // were already complete on a partially-progressed schedule.
+  const handleSaveClicked = useCallback(() => {
+    const eventName = formName === "Custom Event" ? formCustomName : formName;
+    if (!eventName || !formStartDate || formActivityIds.length === 0) return;
+
+    const idSet = new Set(formActivityIds);
+    const selected = activities.filter((a) => idSet.has(a.id));
+
+    const counts: Record<NoImpactReason | "might_impact", number> = {
+      complete: 0,
+      in_progress_pinned: 0,
+      starts_after_window: 0,
+      finishes_before_window: 0,
+      float_absorbed: 0,
+      moved_no_finish: 0,
+      impacted_finish: 0,
+      unknown: 0,
+      might_impact: 0,
+    };
+    for (const a of selected) {
+      const cls = classifyActivityAgainstDelay(
+        a,
+        formStartDate,
+        formDurationDays
+      );
+      if (cls === null) {
+        // Not enough data to classify — assume the activity might
+        // impact, so the form goes ahead without warning.
+        counts.might_impact += 1;
+      } else {
+        counts[cls] += 1;
+      }
+    }
+
+    if (counts.might_impact === 0) {
+      setPendingSavePayload({ counts });
+      return;
+    }
+    void handleCreateEvent();
+  }, [
+    activities,
+    formActivityIds,
+    formCustomName,
+    formDurationDays,
+    formName,
+    formStartDate,
+    handleCreateEvent,
   ]);
 
   // ── Edit Delay Event ──
@@ -2894,6 +3060,48 @@ export function DelayAnalysisPanel({
                   finish is before the delay even starts. The "Show all"
                   toggle below lets the user override. */}
               <div style={{ marginBottom: "1rem" }}>
+                {/* ── Delay-type contextual hint ──
+                    Suspension and late-start delays typically don't bind
+                    to "...-01" entry-point activities (most of which are
+                    already complete on a partially-progressed schedule).
+                    A short nudge prevents the user from filling the form
+                    with no-impact activities just because they were
+                    auto-suggested. */}
+                {(formDelayType === "suspension" ||
+                  formDelayType === "late_start") && (
+                  <div
+                    style={{
+                      fontSize: 11,
+                      padding: "6px 10px",
+                      marginBottom: 6,
+                      background: "#eff6ff",
+                      border: "1px solid #bfdbfe",
+                      borderRadius: 6,
+                      color: "#1e40af",
+                    }}
+                  >
+                    <strong>
+                      {formDelayType === "suspension"
+                        ? "Suspension"
+                        : "Late-start"}{" "}
+                      delays bind to active work.
+                    </strong>{" "}
+                    Pick activities <em>in-progress</em> or with{" "}
+                    <em>planned start inside the delay window</em>{" "}
+                    {formStartDate && formDurationDays > 0 && (
+                      <>
+                        ({formStartDate} to{" "}
+                        {addWorkingDays(formStartDate, formDurationDays).slice(
+                          0,
+                          10
+                        )})
+                      </>
+                    )}{" "}
+                    that are <strong>critical</strong> (or with float &lt;
+                    delay duration). Use the &quot;Critical only&quot;
+                    toggle on the right to filter the list.
+                  </div>
+                )}
                 <div
                   style={{
                     display: "flex",
@@ -3155,7 +3363,7 @@ export function DelayAnalysisPanel({
 
               <div style={{ display: "flex", gap: 8 }}>
                 <Button
-                  onClick={() => void handleCreateEvent()}
+                  onClick={() => handleSaveClicked()}
                   disabled={
                     isSaving ||
                     (!formName || (formName === "Custom Event" && !formCustomName)) ||
@@ -3605,6 +3813,118 @@ export function DelayAnalysisPanel({
                   >
                     {di.narrative}
                   </div>
+
+                  {/* ── No-impact breakdown card ──
+                      When impact_days = 0 we render a structured count
+                      of WHY each selected activity didn't push the
+                      finish. The Python engine tags each activity with
+                      `no_impact_reason`; we group + count here. Far
+                      more useful than the prose narrative when the
+                      user's selection was wrong (most common: they
+                      picked "...-01" entry-point milestones that are
+                      already complete on a partially-progressed
+                      schedule). */}
+                  {di.activity_impacts &&
+                    di.activity_impacts.length > 0 &&
+                    di.impact_days === 0 &&
+                    (() => {
+                      const buckets = new Map<NoImpactReason, BackendActivityImpact[]>();
+                      for (const ai of di.activity_impacts) {
+                        const k = (ai.no_impact_reason ?? "unknown") as NoImpactReason;
+                        if (!buckets.has(k)) buckets.set(k, []);
+                        buckets.get(k)!.push(ai);
+                      }
+                      const entries = NO_IMPACT_REASON_ORDER
+                        .map((r) => [r, buckets.get(r) ?? []] as const)
+                        .filter(([, list]) => list.length > 0);
+                      if (entries.length === 0) return null;
+                      const total = di.activity_impacts.length;
+                      return (
+                        <div
+                          style={{
+                            marginTop: 10,
+                            padding: 10,
+                            borderRadius: 6,
+                            border: "1px solid #e2e8f0",
+                            background: "#f8fafc",
+                          }}
+                        >
+                          <div
+                            style={{
+                              fontSize: 12,
+                              fontWeight: 700,
+                              color: "#0f172a",
+                              marginBottom: 6,
+                            }}
+                          >
+                            Why this delay produced 0d impact
+                          </div>
+                          <div
+                            style={{
+                              fontSize: 12,
+                              color: "#475569",
+                              marginBottom: 8,
+                            }}
+                          >
+                            Of {total} selected activities, none pushed the
+                            project finish. Breakdown by reason:
+                          </div>
+                          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                            {entries.map(([reason, list]) => {
+                              const color = NO_IMPACT_REASON_COLOR[reason];
+                              const sample = list
+                                .slice(0, 4)
+                                .map((a) => a.code)
+                                .join(", ");
+                              const more =
+                                list.length > 4 ? ` (+${list.length - 4} more)` : "";
+                              return (
+                                <div
+                                  key={reason}
+                                  style={{
+                                    display: "grid",
+                                    gridTemplateColumns: "32px 1fr",
+                                    gap: 8,
+                                    fontSize: 12,
+                                    alignItems: "baseline",
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      fontWeight: 700,
+                                      color,
+                                      textAlign: "right",
+                                    }}
+                                  >
+                                    {list.length}
+                                  </span>
+                                  <span style={{ color: "#1e293b" }}>
+                                    {NO_IMPACT_REASON_LABELS[reason]}{" "}
+                                    <span style={{ color: "#94a3b8" }}>
+                                      — {sample}
+                                      {more}
+                                    </span>
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <div
+                            style={{
+                              fontSize: 11,
+                              color: "#64748b",
+                              marginTop: 8,
+                              fontStyle: "italic",
+                            }}
+                          >
+                            For a non-zero EOT, re-pick activities that are
+                            in-progress or NOT-STARTED with a planned start
+                            inside the delay window AND total float less than
+                            the delay duration.
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                   {/* ── Per-activity breakdown ──
                       Shows pre/post ES + working-day shift + pinned
@@ -5759,6 +6079,134 @@ export function DelayAnalysisPanel({
             setActiveTab("quality");
           }}
         />
+      )}
+
+      {/* ── No-impact pre-submit guard ──
+          Triggered when handleSaveClicked detected that 100% of the
+          selected activities fall into no-impact buckets. Two choices:
+          go back to the picker, or save anyway (handleCreateEvent
+          runs and clears pendingSavePayload). */}
+      {pendingSavePayload && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.55)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 1000,
+            padding: 16,
+          }}
+          onClick={() => setPendingSavePayload(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: "#fff",
+              borderRadius: 12,
+              maxWidth: 580,
+              width: "100%",
+              boxShadow: "0 25px 50px -12px rgba(0,0,0,0.25)",
+            }}
+          >
+            <header
+              style={{
+                padding: "16px 20px",
+                borderBottom: "1px solid #e2e8f0",
+                display: "flex",
+                gap: 8,
+                alignItems: "center",
+              }}
+            >
+              <span style={{ fontSize: 22 }}>⚠️</span>
+              <h2 style={{ margin: 0, fontSize: 16, color: "#0f172a", fontWeight: 700 }}>
+                This delay event will produce 0d EOT
+              </h2>
+            </header>
+            <div style={{ padding: 20, fontSize: 13, color: "#1e293b" }}>
+              <p style={{ marginTop: 0 }}>
+                Every selected activity falls into a no-impact bucket — the
+                TIA engine will report 0d for this event regardless of
+                duration or responsibility. Breakdown:
+              </p>
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 4,
+                  background: "#f8fafc",
+                  border: "1px solid #e2e8f0",
+                  borderRadius: 6,
+                  padding: 10,
+                  margin: "8px 0",
+                }}
+              >
+                {NO_IMPACT_REASON_ORDER.filter(
+                  (r) => pendingSavePayload.counts[r] > 0
+                ).map((r) => (
+                  <div
+                    key={r}
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "32px 1fr",
+                      gap: 8,
+                      fontSize: 13,
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontWeight: 700,
+                        color: NO_IMPACT_REASON_COLOR[r],
+                        textAlign: "right",
+                      }}
+                    >
+                      {pendingSavePayload.counts[r]}
+                    </span>
+                    <span>{NO_IMPACT_REASON_LABELS[r]}</span>
+                  </div>
+                ))}
+              </div>
+              <p style={{ marginBottom: 0, color: "#475569" }}>
+                For a real EOT, pick activities that are{" "}
+                <strong>in-progress or not-yet-started</strong>, with{" "}
+                <strong>planned start inside the delay window</strong>, and{" "}
+                <strong>total float less than the delay duration</strong>.
+                Use the &quot;Critical only&quot; toggle in the picker for
+                a quick filter.
+              </p>
+            </div>
+            <footer
+              style={{
+                padding: "12px 20px",
+                borderTop: "1px solid #e2e8f0",
+                background: "#f8fafc",
+                display: "flex",
+                justifyContent: "flex-end",
+                gap: 8,
+              }}
+            >
+              <Button onClick={() => setPendingSavePayload(null)}>
+                Pick again
+              </Button>
+              <Button
+                onClick={() => {
+                  setPendingSavePayload(null);
+                  void handleCreateEvent();
+                }}
+                style={{
+                  background: "#dc2626",
+                  color: "#fff",
+                  borderColor: "#dc2626",
+                }}
+              >
+                Save anyway
+              </Button>
+            </footer>
+          </div>
+        </div>
       )}
     </>
   );

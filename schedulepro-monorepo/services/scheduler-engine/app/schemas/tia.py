@@ -35,6 +35,23 @@ class ActivityImpact(BaseModel):
     float_consumed: int = 0
     pre_critical: bool = False
     post_critical: bool = False
+    # Explicit categorisation of why an activity did or didn't drive impact.
+    # Drives the structured "no-impact breakdown" the web UI shows under the
+    # narrative when impact_days = 0. One of:
+    #   - "impacted_finish"        moved AND on/became critical → drove
+    #                              the project finish push
+    #   - "moved_no_finish"        moved > 0 but parallel path absorbed it
+    #   - "float_absorbed"         moved = 0, float_consumed > 0 (float
+    #                              bought time without the row moving)
+    #   - "complete"               status=COMPLETE → pinned to actuals
+    #   - "in_progress_pinned"     IN_PROGRESS + no data_date → legacy pin
+    #   - "starts_after_window"    NOT_STARTED, planned ES is past the
+    #                              delay window's end
+    #   - "finishes_before_window" NOT_STARTED, planned EF is before the
+    #                              delay window's start
+    #   - "unknown"                fallback (should never fire — a
+    #                              non-zero count means we missed a bucket)
+    no_impact_reason: str = "unknown"
 
 
 class DelayImpactResponse(BaseModel):

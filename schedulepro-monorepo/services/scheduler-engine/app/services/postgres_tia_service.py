@@ -399,8 +399,17 @@ def _generate_narrative(
     affected_codes: List[str],
     moved_count: int = -1,
     affected_count: int = 0,
+    no_impact_buckets: dict | None = None,
 ) -> str:
-    """Generate a human-readable narrative per SCL Protocol."""
+    """Generate a human-readable narrative per SCL Protocol.
+
+    `no_impact_buckets` (when provided) is a map from `no_impact_reason`
+    to the count of selected activities in that bucket. We use it to
+    swap the previous vague "most likely they're complete or planned
+    outside the window" sentence with a structured breakdown the user
+    can act on. Falls back to the legacy message when not provided so
+    older callers keep working.
+    """
     resp = event["responsibility"]
     parts = []
 
@@ -450,7 +459,48 @@ def _generate_narrative(
         #     the delay window ends.
         #   - Selected activities are IN_PROGRESS but Project.dataDate is not
         #     set, so the CPM pins them in place (legacy mode).
-        if moved_count >= 0 and affected_count > 0:
+        if no_impact_buckets and affected_count > 0:
+            # Render a structured count of why each activity was no-impact.
+            # The order matches the worst-to-best journey for an EOT claim:
+            # "complete" is hardest to recover, "starts_after_window" is
+            # often a date-picking error, "float_absorbed" is the cleanest
+            # "schedule was robust enough" outcome.
+            label_map = {
+                "complete": "already complete",
+                "in_progress_pinned":
+                    "in-progress and pinned (set Project.dataDate to allow rescheduling)",
+                "starts_after_window": "scheduled to start AFTER the delay window ends",
+                "finishes_before_window":
+                    "scheduled to finish BEFORE the delay window starts",
+                "float_absorbed": "had enough float to absorb the delay",
+                "moved_no_finish":
+                    "moved within the schedule but the project finish was held by a parallel path",
+                "unknown": "unclassified",
+            }
+            order = [
+                "complete",
+                "in_progress_pinned",
+                "starts_after_window",
+                "finishes_before_window",
+                "float_absorbed",
+                "moved_no_finish",
+                "unknown",
+            ]
+            line_parts = []
+            for code in order:
+                n = no_impact_buckets.get(code, 0)
+                if n > 0:
+                    line_parts.append(f"{n} {label_map[code]}")
+            breakdown = "; ".join(line_parts) if line_parts else "no breakdown available"
+            parts.append(
+                f"No impact on project completion. Of {affected_count} "
+                f"selected activities: {breakdown}. "
+                f"For a meaningful EOT, re-pick activities that are "
+                f"in-progress or NOT-STARTED with planned start inside the "
+                f"delay window AND total float less than the delay duration."
+            )
+        elif moved_count >= 0 and affected_count > 0:
+            # Legacy path — bucket counts not supplied.
             parts.append(
                 f"No impact on project completion: 0 of {affected_count} "
                 f"selected activities were rescheduled by this delay. Most "
@@ -715,24 +765,24 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 else:
                     concurrency_note = f"Concurrent with {len(concurrent)} other event(s)."
 
-            narrative = _generate_narrative(
-                event,
-                impact_days,
-                min_float_before,
-                min_float_after,
-                was_any_critical,
-                concurrent,
-                eot_entitled,
-                affected_codes,
-                moved_count=moved_count,
-                affected_count=len(affected_ids),
-            )
-
             # ── Per-activity impact transparency ──
             # For each affected activity, show pre/post early-start, working
             # days moved, and whether/why it was pinned. Lets the user see
             # exactly why a delay produced the EOT it did, instead of
             # guessing from a "0 of N rescheduled" headline.
+            #
+            # We also classify each activity into one of seven buckets via
+            # `no_impact_reason` so the web can render a structured "0 of
+            # 14 selected activities — 8 complete, 4 start after the delay
+            # window, 2 absorbed by float" breakdown rather than a single
+            # vague paragraph. See ActivityImpact schema for the bucket list.
+            ev_start_for_window = event["startDate"]
+            if isinstance(ev_start_for_window, str):
+                ev_start_for_window = date.fromisoformat(ev_start_for_window)
+            ev_duration = max(0, int(event.get("durationDays") or 0))
+            # End of the delay's binding window in the calendar of the
+            # FIRST affected activity (a reasonable proxy when activities
+            # use mixed calendars). Computed on demand below.
             act_impacts: list[ActivityImpact] = []
             for aid in event["affectedActivityIds"]:
                 # Locate the activity's static data (status, etc.) — use the
@@ -788,6 +838,74 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                         f"finishes before this activity was due to start, "
                         f"so the delay doesn't push it."
                     )
+                # ── Classify the no-impact bucket ──
+                # The buckets mirror the schema doc on ActivityImpact and
+                # drive the structured breakdown panel in the web UI.
+                pre_crit = pre_cpm.is_critical.get(aid, False)
+                post_crit = post_cpm.is_critical.get(aid, False)
+                fc = max(0, pre_tf - post_tf)
+
+                if shift > 0 and (post_crit or pre_crit):
+                    # Moved AND on/became critical → drove the project finish.
+                    no_impact_reason = "impacted_finish"
+                elif shift > 0:
+                    # Moved but parallel path absorbed it.
+                    no_impact_reason = "moved_no_finish"
+                elif fc > 0:
+                    # Stayed put because float bought it time.
+                    no_impact_reason = "float_absorbed"
+                elif status == "COMPLETE" or act_static.get("actualFinish"):
+                    no_impact_reason = "complete"
+                elif (
+                    act_static.get("actualStart")
+                    and not act_static.get("actualFinish")
+                    and data.get("data_date") is None
+                ):
+                    no_impact_reason = "in_progress_pinned"
+                else:
+                    # Last branch: NOT_STARTED but didn't move and float
+                    # didn't budge. Decide whether the activity sat AFTER
+                    # the delay window or BEFORE it — the difference
+                    # matters for the narrative ("scheduled later" vs
+                    # "already finished by then").
+                    cid = act_static.get("calendarId")
+                    delay_window_end = None
+                    if ev_duration > 0:
+                        try:
+                            delay_window_end = cal_cache.add_days(
+                                ev_start_for_window, ev_duration, cid
+                            )
+                        except Exception:
+                            delay_window_end = None
+
+                    pre_ef = pre_cpm.early_finish.get(aid)
+                    if delay_window_end and pre_es and pre_es > delay_window_end:
+                        no_impact_reason = "starts_after_window"
+                        if pinned_reason is None:
+                            pinned_reason = (
+                                f"Planned to start {pre_es.isoformat()} — "
+                                f"after the delay's binding window ends "
+                                f"({delay_window_end.isoformat()}). "
+                                f"The synthetic predecessor finishes before "
+                                f"this activity was due to start, so no push."
+                            )
+                    elif pre_ef and pre_ef < ev_start_for_window:
+                        no_impact_reason = "finishes_before_window"
+                        if pinned_reason is None:
+                            pinned_reason = (
+                                f"Planned to finish {pre_ef.isoformat()} — "
+                                f"before the delay window opens "
+                                f"({ev_start_for_window.isoformat()}). "
+                                f"The activity was due to be done by the "
+                                f"time the delay starts."
+                            )
+                    elif pinned_reason and "outside" in pinned_reason.lower():
+                        # Existing "outside the delay's binding window"
+                        # message: same bucket without computed window.
+                        no_impact_reason = "starts_after_window"
+                    else:
+                        no_impact_reason = "unknown"
+
                 act_impacts.append(ActivityImpact(
                     id=aid,
                     code=act_static.get("code") or aid,
@@ -800,10 +918,34 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                     pinned_reason=pinned_reason,
                     pre_total_float=pre_tf,
                     post_total_float=post_tf,
-                    float_consumed=max(0, pre_tf - post_tf),
-                    pre_critical=pre_cpm.is_critical.get(aid, False),
-                    post_critical=post_cpm.is_critical.get(aid, False),
+                    float_consumed=fc,
+                    pre_critical=pre_crit,
+                    post_critical=post_crit,
+                    no_impact_reason=no_impact_reason,
                 ))
+
+            # ── Build the narrative AFTER per-activity classification ──
+            # Aggregate bucket counts from `act_impacts` so the narrative
+            # can render a structured "8 complete; 4 start after window;
+            # 2 absorbed by float" line instead of the previous vague hint.
+            bucket_counts: dict[str, int] = {}
+            for ai in act_impacts:
+                bucket_counts[ai.no_impact_reason] = (
+                    bucket_counts.get(ai.no_impact_reason, 0) + 1
+                )
+            narrative = _generate_narrative(
+                event,
+                impact_days,
+                min_float_before,
+                min_float_after,
+                was_any_critical,
+                concurrent,
+                eot_entitled,
+                affected_codes,
+                moved_count=moved_count,
+                affected_count=len(affected_ids),
+                no_impact_buckets=bucket_counts,
+            )
 
             delay_impacts.append(DelayImpactResponse(
                 delay_event_id=0,  # Schema expects int; use index
