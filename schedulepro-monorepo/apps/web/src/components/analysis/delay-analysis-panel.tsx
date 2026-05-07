@@ -4622,6 +4622,49 @@ export function DelayAnalysisPanel({
                   </div>
 
                   {/* Summary strip */}
+                  {/* ── Preview vs Authoritative banner ──
+                      When TIA hasn't been run, the per-activity shifts on
+                      the Gantt below come from a client-side approximate
+                      simulator that doesn't match the backend's CPM
+                      (different calendar handling, no DB-anchored floats).
+                      Make that gap loud so the user doesn't trust preview
+                      numbers as forensic-grade. Disappears once TIA has
+                      been run. */}
+                  {!tiaResult && delayEvents.length > 0 && (
+                    <div
+                      style={{
+                        background: "#fffbeb",
+                        border: "1px solid #fde68a",
+                        borderLeft: "4px solid #d97706",
+                        borderRadius: 8,
+                        padding: "10px 14px",
+                        marginBottom: "0.75rem",
+                        fontSize: 13,
+                        color: "#78350f",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 12,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div>
+                        <strong>Preview only —</strong> the per-activity
+                        shifts below are from a client-side approximate
+                        simulator. For authoritative SCL Protocol numbers
+                        (Net EOT, finish dates, per-activity bucket
+                        breakdown), run Time Impact Analysis.
+                      </div>
+                      <Button
+                        onClick={() => void runTia()}
+                        disabled={isRunningTia}
+                        title="Runs the backend TIA engine (Python). Result populates the Impact Analysis tab and overrides this preview with authoritative numbers."
+                      >
+                        {isRunningTia ? "Running TIA..." : "Run TIA now"}
+                      </Button>
+                    </div>
+                  )}
+
                   {/* ── Headline: Baseline → Impacted = +Nd EOT ──
                       Sticky at the top of the CPI tab so the user can
                       always see the finish-date comparison and EOT
