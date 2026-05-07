@@ -271,6 +271,51 @@ def _load_delay_events(
     return events
 
 
+def _chain_roots(
+    affected_ids: Set[str], dependencies: List[dict]
+) -> Set[str]:
+    """Return the activities in `affected_ids` that have NO transitive
+    predecessor also in `affected_ids`.
+
+    Used by the suspension/added-activity model so we attach the synthetic
+    blocker only to the "leading edge" of each affected chain. Downstream
+    affected activities propagate through their existing dependencies.
+    Parallel chains each get their own anchor.
+
+    Implementation: BFS upstream from each affected node, stop at the
+    first hit inside `affected_ids`. Caches the predecessor adjacency
+    to keep this linear in the dependency count.
+    """
+    if len(affected_ids) <= 1:
+        return set(affected_ids)
+
+    # Predecessor adjacency: succ_id -> {pred_ids}
+    pred_of: Dict[str, Set[str]] = {}
+    for d in dependencies:
+        s = d.get("successorId")
+        p = d.get("predecessorId")
+        if s and p:
+            pred_of.setdefault(s, set()).add(p)
+
+    def has_affected_ancestor(start: str) -> bool:
+        # BFS so we can short-circuit on the first hit. `start` itself
+        # is not considered (the caller already knows it's in
+        # `affected_ids` — we want to know about its ANCESTORS).
+        stack = list(pred_of.get(start, ()))
+        seen: Set[str] = set()
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            if cur in affected_ids:
+                return True
+            stack.extend(pred_of.get(cur, ()))
+        return False
+
+    return {aid for aid in affected_ids if not has_affected_ancestor(aid)}
+
+
 def _apply_delay_to_activities(
     activities: List[dict],
     dependencies: List[dict],
@@ -356,8 +401,29 @@ def _apply_delay_to_activities(
             "constraintDate": None,
         })
 
-        # Add FS dependencies: synthetic → each affected activity
-        for aid in affected_ids:
+        # ── Single-anchor model (Option B) ──
+        # Previously we attached the synthetic predecessor (FS+0) to EVERY
+        # affected activity. That gave each one TWO upstream constraints:
+        # (1) the synthetic blocker, (2) its original chain predecessor.
+        # The result was an internally consistent but visually misleading
+        # Gantt where serial activities on the SAME critical chain showed
+        # *decreasing* shifts (100, 96, 90, 85, ...) — the chain
+        # propagation worked, but each downstream activity's "shift from
+        # ITS pre-state" depended on the gap between its own pre-ES and
+        # the suspension-end date. Headline EOT was right but the
+        # row-by-row numbers were a UX disaster.
+        #
+        # Fix: only attach the synthetic predecessor to "chain roots" —
+        # affected activities that have NO transitive predecessor inside
+        # the affected set. Downstream affected activities are pushed by
+        # their own pre-existing chain predecessor (same physical delay,
+        # same impact). Net effect on the project finish is identical;
+        # per-activity shifts come out uniform on a single chain, and
+        # parallel chains each get their own anchor.
+        roots = _chain_roots(affected_ids, dependencies)
+
+        # Add FS dependencies: synthetic → each chain-root affected activity
+        for aid in roots:
             dependencies.append({
                 "id": f"__DEP_{synth_id}_{aid}",
                 "predecessorId": synth_id,
