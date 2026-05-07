@@ -1878,6 +1878,24 @@ export function DelayAnalysisPanel({
     }
   }, [bypassGateOnce, isRunningTia]);
 
+  // Auto-run TIA when the user opens the Critical Path Impact tab and we
+  // don't yet have an authoritative tiaResult. Without this the CPI Gantt
+  // silently falls back to a client-side simulator whose CPM doesn't
+  // match the backend (different calendar / float math), and the user
+  // sees per-activity shifts that disagree with the headline Net EOT.
+  // Running automatically means the bars and per-row badges are always
+  // CPM-true the moment the tab loads.
+  useEffect(() => {
+    if (
+      activeTab === "gantt" &&
+      delayEvents.length > 0 &&
+      tiaResult === null &&
+      !isRunningTia
+    ) {
+      void runTiaRef.current();
+    }
+  }, [activeTab, delayEvents.length, tiaResult, isRunningTia]);
+
   // ── Schedule Quality Check ──
   const runQualityCheck = useCallback(async () => {
     setIsCheckingQuality(true);
