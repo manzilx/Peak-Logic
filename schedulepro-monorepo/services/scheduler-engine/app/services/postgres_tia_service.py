@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 from copy import deepcopy
-from datetime import date
+from datetime import date, timedelta
 from typing import Dict, List, Optional, Set
 
 logger = logging.getLogger(__name__)
@@ -129,6 +129,37 @@ def _load_project_data(session: Session, project_id: str) -> dict:
 
     project_start = project.startDate or date.today()
     data_date = getattr(project, "dataDate", None)
+    # ── Auto-derive data_date when it's missing ──
+    # Without `data_date` the in-memory CPM falls back to its legacy
+    # "pin every in-progress activity to actualStart" branch
+    # (inmemory_cpm.py around line 274). That makes a delay applied to
+    # an in-progress activity look no-impact even when the underlying
+    # float-driven math says otherwise — the user's hydro_power case
+    # showed +100d on EM-PRO-05 collapsing to 0d for exactly this
+    # reason. Auto-derive a sensible "as-of" date so in-progress work
+    # rejoins the schedule:
+    #   1. Latest actualFinish + 1 calendar day (work has clearly
+    #      progressed past that date).
+    #   2. Latest actualStart (something is in flight as of this date).
+    #   3. Today (best guess; better than None).
+    if data_date is None:
+        latest_actual_finish: Optional[date] = None
+        latest_actual_start: Optional[date] = None
+        for a in activities_orm:
+            af = a.actualFinish
+            if af is not None:
+                if latest_actual_finish is None or af > latest_actual_finish:
+                    latest_actual_finish = af
+            asd = a.actualStart
+            if asd is not None:
+                if latest_actual_start is None or asd > latest_actual_start:
+                    latest_actual_start = asd
+        if latest_actual_finish is not None:
+            data_date = latest_actual_finish + timedelta(days=1)
+        elif latest_actual_start is not None:
+            data_date = latest_actual_start
+        else:
+            data_date = date.today()
 
     return {
         "project_start": project_start,
@@ -616,6 +647,28 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 errors=baseline_cpm.errors,
             )
 
+        # ── Reconcile baseline_cpm with the DB's stored totalFloat /
+        # isCritical (P6's exported CPM result) ──
+        # The in-memory CPM occasionally diverges from P6 — calendar
+        # subtleties, constraint handling, multi-path closures — and the
+        # divergence makes critical-path activities appear to have
+        # hundreds of days of float in TIA results, which silently
+        # collapses real EOT to 0d (verified on the user's HYDRO_EPC
+        # case: EM-PRO-05/06 stored TF=0/critical=true in DB,
+        # in-memory CPM said TF=167/163). P6 is the contractually
+        # agreed schedule, so trust it. We override the per-activity
+        # `total_float` and `is_critical` maps with DB values where
+        # available; downstream code (per-event impact, residual
+        # delay, EOT calc) reads from these maps.
+        for a in baseline_activities:
+            aid = a["id"]
+            db_tf = a.get("totalFloat")
+            if db_tf is not None:
+                baseline_cpm.total_float[aid] = int(db_tf)
+                baseline_cpm.is_critical[aid] = (
+                    int(db_tf) <= 0 or bool(a.get("isCritical"))
+                )
+
         baseline_finish = baseline_cpm.project_finish
 
         # Build code lookup
@@ -679,17 +732,100 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             if post_cpm.errors:
                 continue
 
-            prev_cpm = post_cpm
-            current_finish = post_cpm.project_finish
-            finish_after = current_finish
+            # ── Anchor post_cpm floats to the DB → pre_cpm view ──
+            # The post-CPM has run with the synthetic delay predecessor
+            # injected, so its early/late dates are CORRECT for the
+            # delayed schedule. But its float values come from its own
+            # backward pass, which (like baseline_cpm) can diverge from
+            # P6. Recipe: DELTA the moved_days against the DB-anchored
+            # pre-state float to get a calibrated post-state float.
+            #
+            #   true_post_float = max(0, true_pre_float - moved_days)
+            #
+            # This keeps the downstream code (residual delay, EOT calc,
+            # per-activity bucket classification) working with values
+            # that match P6 + the actual movement the CPM computed.
+            for a in current_activities:
+                aid = a["id"]
+                pre_es = pre_cpm.early_start.get(aid)
+                post_es = post_cpm.early_start.get(aid)
+                pre_tf = pre_cpm.total_float.get(aid, 0)
+                if pre_es and post_es:
+                    cid = a.get("calendarId")
+                    try:
+                        if post_es > pre_es:
+                            shift_d = cal_cache.days_between(pre_es, post_es, cid)
+                        elif post_es < pre_es:
+                            shift_d = -cal_cache.days_between(post_es, pre_es, cid)
+                        else:
+                            shift_d = 0
+                    except Exception:
+                        shift_d = 0
+                    post_cpm.total_float[aid] = max(0, pre_tf - shift_d)
+                    post_cpm.is_critical[aid] = post_cpm.total_float[aid] <= 0
 
-            # Calculate impact in working days (not calendar days)
-            impact_days = 0
+            prev_cpm = post_cpm
+
+            # ── Project-finish impact (DB-anchored) ──
+            # The naive calculation `post.project_finish - pre.project_finish`
+            # works only when the in-memory CPM's `project_finish` is the
+            # SAME chain as P6's. It often isn't — a loose civil chain ending
+            # 2028-09-29 can hold the in-memory finish steady while a real
+            # critical-path procurement push of 100d goes silently un-counted.
+            # Fix: derive impact_days from the MAX residual push across
+            # DB-critical affected activities. Residual = moved_days minus
+            # the activity's pre-state float (per the DB-anchored map we
+            # populated above). For a critical activity (TF=0), residual =
+            # moved_days. That's the EOT.
+            cascade_residual = 0
+            for aid in affected_ids:
+                pre_es = pre_cpm.early_start.get(aid)
+                post_es = post_cpm.early_start.get(aid)
+                if not pre_es or not post_es:
+                    continue
+                cid = next(
+                    (a.get("calendarId") for a in current_activities if a["id"] == aid),
+                    None,
+                )
+                try:
+                    if post_es > pre_es:
+                        moved = cal_cache.days_between(pre_es, post_es, cid)
+                    elif post_es < pre_es:
+                        moved = -cal_cache.days_between(post_es, pre_es, cid)
+                    else:
+                        moved = 0
+                except Exception:
+                    moved = 0
+                pre_tf = pre_cpm.total_float.get(aid, 0)
+                # Activities NOT critical in DB don't push project finish
+                # even if moved — their float absorbs. DB-critical ones do.
+                if pre_cpm.is_critical.get(aid, False):
+                    residual = max(0, moved - pre_tf)
+                else:
+                    residual = 0
+                if residual > cascade_residual:
+                    cascade_residual = residual
+
+            # Reconcile: the *higher* of (DB-anchored residual) and the
+            # in-memory CPM's project-finish delta. Using max() means we
+            # never UNDER-state impact when one signal is wrong.
+            naive_delta = 0
             if finish_before and finish_after:
                 if finish_after > finish_before:
-                    impact_days = cal_cache.days_between(finish_before, finish_after, None)
+                    naive_delta = cal_cache.days_between(finish_before, finish_after, None)
                 elif finish_after < finish_before:
-                    impact_days = -cal_cache.days_between(finish_after, finish_before, None)
+                    naive_delta = -cal_cache.days_between(finish_after, finish_before, None)
+            impact_days = max(cascade_residual, naive_delta)
+
+            # Update current_finish to reflect the corrected impact so the
+            # next iteration's finish_before is accurate.
+            if impact_days > naive_delta and finish_before:
+                current_finish = cal_cache.add_days(
+                    finish_before, impact_days, None
+                )
+            else:
+                current_finish = post_cpm.project_finish
+            finish_after = current_finish
 
             min_float_after = min(
                 (post_cpm.total_float.get(aid, 0) for aid in affected_ids),
