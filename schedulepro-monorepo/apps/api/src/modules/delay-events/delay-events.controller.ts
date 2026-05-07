@@ -12,8 +12,10 @@ import {
 import type {
   CreateDelayEvent,
   UpdateDelayEvent,
-  UpdateDelayEventStatus
+  UpdateDelayEventStatus,
+  SuggestDelayActivitiesRequest
 } from "@schedulepro/contracts";
+import { SuggestDelayActivitiesRequestSchema } from "@schedulepro/contracts";
 
 import { DelayEventsService } from "./delay-events.service";
 
@@ -55,5 +57,18 @@ export class DelayEventsController {
   @Delete(":id")
   deleteDelayEvent(@Param("id") id: string) {
     return this.delayEventsService.deleteDelayEvent(id);
+  }
+
+  /**
+   * Suggest activities exposed to a delay window. POST so the caller
+   * can pass start_date + duration in the body without URL escaping.
+   * The response feeds the "Suggest activities" button in the form
+   * picker — replaces the current "I have to know which activities to
+   * pick" pain.
+   */
+  @Post("suggest-activities")
+  suggestActivities(@Body() body: SuggestDelayActivitiesRequest) {
+    const parsed = SuggestDelayActivitiesRequestSchema.parse(body);
+    return this.delayEventsService.suggestActivities(parsed);
   }
 }

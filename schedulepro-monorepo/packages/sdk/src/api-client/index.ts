@@ -20,6 +20,8 @@ import type {
   BaselineComparison,
   DelayEvent,
   CreateDelayEvent,
+  SuggestDelayActivitiesRequest,
+  SuggestDelayActivitiesResponse,
   ImportJob,
   CreateImportJob,
   ExportJob,
@@ -266,6 +268,18 @@ export class ApiClient {
 
   async deleteDelayEvent(id: string): Promise<void> {
     return this.del(`/delay-events/${id}`);
+  }
+
+  /**
+   * Deterministic "what activities are actually exposed to this delay
+   * window" suggestion. Backs the auto-pick button in the delay-event
+   * form picker so users don't need to manually identify which
+   * activities will produce non-zero EOT.
+   */
+  async suggestDelayActivities(
+    body: SuggestDelayActivitiesRequest
+  ): Promise<SuggestDelayActivitiesResponse> {
+    return this.post("/delay-events/suggest-activities", body);
   }
 
   // ── Imports ───────────────────────────────────

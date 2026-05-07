@@ -570,6 +570,20 @@ export function DelayAnalysisPanel({
     counts: Record<NoImpactReason | "might_impact", number>;
   } | null>(null);
 
+  // ── Auto-pick suggestions ──
+  // Backs the "Suggest activities for this delay" button. The query is
+  // deterministic — see api/.../delay-events.service.ts#suggestActivities.
+  // We surface counts + sample after a successful run so the user knows
+  // what just got pre-filled into formActivityIds.
+  const [suggestingActivities, setSuggestingActivities] = useState(false);
+  const [suggestionResult, setSuggestionResult] = useState<{
+    totalCandidates: number;
+    criticalCount: number;
+    windowStart: string;
+    windowEnd: string;
+    sampleCodes: string[];
+  } | null>(null);
+
   // Schedule quality state — drives the Quality tab and pre-TIA gate.
   const [qualityReport, setQualityReport] = useState<
     ScheduleQualityReport | null
@@ -1612,6 +1626,52 @@ export function DelayAnalysisPanel({
     formActivityIds,
     resetForm,
   ]);
+
+  // Drop the cached suggestion summary whenever the date or duration
+  // changes — otherwise the banner says "32 candidates 2026-05-29 →
+  // 2026-10-15" while the user has already typed a different window.
+  useEffect(() => {
+    setSuggestionResult(null);
+  }, [formStartDate, formDurationDays]);
+
+  // ── Auto-pick suggested activities ──
+  // Hits POST /delay-events/suggest-activities with the form's start
+  // date + duration. Server returns the activities actually running in
+  // that window with float < duration. We pre-fill formActivityIds
+  // with the response and stash a small summary for the UI.
+  const handleSuggestActivities = useCallback(async () => {
+    if (!formStartDate || formDurationDays <= 0) return;
+    setSuggestingActivities(true);
+    setError(null);
+    setSuggestionResult(null);
+    try {
+      const res = await api.suggestDelayActivities({
+        projectId,
+        startDate: formStartDate,
+        durationDays: formDurationDays,
+      });
+      // Pre-fill the picker. Replace rather than merge — the user
+      // explicitly asked for the engine's pick, so don't keep stale
+      // selections from a previous template.
+      const ids = res.candidates.map((c) => c.id);
+      setFormActivityIds(ids);
+      setSuggestionResult({
+        totalCandidates: res.totalCandidates,
+        criticalCount: res.criticalCount,
+        windowStart: res.windowStart,
+        windowEnd: res.windowEnd,
+        sampleCodes: res.candidates.slice(0, 6).map((c) => c.code),
+      });
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Failed to fetch suggested activities"
+      );
+    } finally {
+      setSuggestingActivities(false);
+    }
+  }, [api, projectId, formStartDate, formDurationDays]);
 
   // ── Pre-submit guard ──
   // Runs before save. If 100% of selected activities classify as
@@ -3060,6 +3120,69 @@ export function DelayAnalysisPanel({
                   finish is before the delay even starts. The "Show all"
                   toggle below lets the user override. */}
               <div style={{ marginBottom: "1rem" }}>
+                {/* ── Auto-suggest activities for this delay window ──
+                    Backed by a deterministic server query (in-progress +
+                    NOT_STARTED in window AND float < duration). One click
+                    pre-fills formActivityIds with the activities that
+                    will actually produce non-zero EOT. Hidden until the
+                    user has typed both a start date and a duration —
+                    without those the query is meaningless. */}
+                {formStartDate && formDurationDays > 0 && (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      marginBottom: 8,
+                      padding: "8px 12px",
+                      borderRadius: 6,
+                      background: "#f8fafc",
+                      border: "1px dashed #cbd5e1",
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <Button
+                      onClick={() => void handleSuggestActivities()}
+                      disabled={suggestingActivities}
+                      title="Pre-fill the picker with activities the engine knows are exposed to this delay: in-progress, or NOT_STARTED with planned start in the window AND total float less than the delay duration."
+                    >
+                      {suggestingActivities
+                        ? "Finding..."
+                        : "Suggest activities for this delay"}
+                    </Button>
+                    {suggestionResult ? (
+                      <span style={{ fontSize: 12, color: "#0f172a" }}>
+                        Pre-filled <strong>{suggestionResult.totalCandidates}</strong>{" "}
+                        activities ({suggestionResult.criticalCount} critical)
+                        running between{" "}
+                        <strong>{suggestionResult.windowStart}</strong> and{" "}
+                        <strong>{suggestionResult.windowEnd}</strong>.
+                        {suggestionResult.sampleCodes.length > 0 && (
+                          <>
+                            {" "}First few:{" "}
+                            <code
+                              style={{
+                                fontSize: 11,
+                                background: "#e2e8f0",
+                                padding: "1px 4px",
+                                borderRadius: 3,
+                              }}
+                            >
+                              {suggestionResult.sampleCodes.join(", ")}
+                            </code>
+                          </>
+                        )}
+                      </span>
+                    ) : (
+                      <span style={{ fontSize: 12, color: "#64748b" }}>
+                        Don&apos;t know which activities to pick? Click to
+                        auto-fill with the activities exposed to this delay
+                        window.
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 {/* ── Delay-type contextual hint ──
                     Suspension and late-start delays typically don't bind
                     to "...-01" entry-point activities (most of which are
