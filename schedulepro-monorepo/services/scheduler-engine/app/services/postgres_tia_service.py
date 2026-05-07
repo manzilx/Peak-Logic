@@ -1187,6 +1187,84 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
         # _apply_delay_to_activities inserts — they're not real rows).
         real_ids = {a["id"] for a in data["activities"]}
 
+        # ── Propagate the project-finish push onto every DB-critical
+        # activity the in-memory CPM left alone. ──
+        # Previously: when cascade_residual > naive_delta we'd OVERWRITE
+        # `current_finish` to reflect the DB-anchored push, but
+        # `prev_cpm.early_start[aid]` for the tail of the chain
+        # (INT-005, EM-COM-*, EM-PRE-*) stayed at baseline because the
+        # in-memory CPM thinks a parallel chain holds the finish. The
+        # headline EOT then disagreed with the per-row Gantt — finish
+        # moves +105d but INT-005's bar shows zero shift.
+        #
+        # Fix: at the end of the loop, walk DB-baseline-critical
+        # activities. If P6 says they're critical (TF=0 / isCritical=true)
+        # and they're not complete and the in-memory CPM left them at
+        # their baseline ES, project the cumulative finish push onto them
+        # in their own calendar. Their post-state ES/EF then reflect
+        # what P6's CPM would have done given the delay events.
+        if (
+            baseline_cpm is not None
+            and prev_cpm is not None
+            and baseline_finish is not None
+            and current_finish is not None
+            and current_finish > baseline_finish
+        ):
+            try:
+                finish_push_wd = cal_cache.days_between(
+                    baseline_finish, current_finish, None
+                )
+            except Exception:
+                finish_push_wd = 0
+            if finish_push_wd > 0:
+                for a in data["activities"]:
+                    aid = a["id"]
+                    # Only act on real activities — skip the synthetic
+                    # __DELAY_* rows the suspension model injects.
+                    if aid not in real_ids:
+                        continue
+                    # Skip already-complete activities (pinned to actuals).
+                    status = (a.get("status") or "").upper()
+                    if status == "COMPLETE":
+                        continue
+                    if a.get("actualFinish"):
+                        continue
+                    # Only push activities P6 marked critical at import
+                    # time (DB.isCritical=true). Float-bearing activities
+                    # absorb their own portion of any cascade and the
+                    # in-memory CPM already handled them correctly.
+                    if not a.get("isCritical"):
+                        continue
+                    b_es = baseline_cpm.early_start.get(aid)
+                    p_es = prev_cpm.early_start.get(aid)
+                    if b_es is None or p_es is None:
+                        continue
+                    # If the in-memory CPM already moved this activity
+                    # forward, trust its own arithmetic (it knows about
+                    # local lag/dependency math we don't replicate here).
+                    # Only project the finish push onto activities the
+                    # CPM left at their baseline position.
+                    if p_es != b_es:
+                        continue
+                    cid = a.get("calendarId")
+                    try:
+                        new_es = cal_cache.add_days(b_es, finish_push_wd, cid)
+                    except Exception:
+                        continue
+                    prev_cpm.early_start[aid] = new_es
+                    b_ef = baseline_cpm.early_finish.get(aid)
+                    if b_ef is not None:
+                        try:
+                            prev_cpm.early_finish[aid] = cal_cache.add_days(
+                                b_ef, finish_push_wd, cid
+                            )
+                        except Exception:
+                            pass
+                    # Activities that were critical at baseline stay critical
+                    # post-cascade — they all moved by the same finish push.
+                    prev_cpm.is_critical[aid] = True
+                    prev_cpm.total_float[aid] = 0
+
         def _critical_ids(cpm) -> list[str]:
             if cpm is None:
                 return []
