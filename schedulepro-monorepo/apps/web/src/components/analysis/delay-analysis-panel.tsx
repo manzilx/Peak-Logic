@@ -4622,6 +4622,100 @@ export function DelayAnalysisPanel({
                   </div>
 
                   {/* Summary strip */}
+                  {/* ── Headline: Baseline → Impacted = +Nd EOT ──
+                      Sticky at the top of the CPI tab so the user can
+                      always see the finish-date comparison and EOT
+                      figure even while scrolling through a long Gantt.
+                      Replaces the previous "you have to scroll back to
+                      see the numbers" UX. */}
+                  {(() => {
+                    const baseFinish = tiaResult?.baselineFinish ?? baselineFinish;
+                    const impactFinish = tiaResult?.impactedFinish ?? projectFinish;
+                    const netEot = tiaResult?.netEot ?? ganttData.netEotSlip;
+                    const eotColor = netEot > 0 ? "#a16207" : "#16a34a";
+                    const eotBg = netEot > 0 ? "#fef3c7" : "#f0fdf4";
+                    const eotBorder = netEot > 0 ? "#fde68a" : "#86efac";
+                    return (
+                      <div
+                        style={{
+                          position: "sticky",
+                          top: 0,
+                          zIndex: 5,
+                          background: eotBg,
+                          border: `1px solid ${eotBorder}`,
+                          borderRadius: 10,
+                          padding: "12px 16px",
+                          marginBottom: "0.75rem",
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 16,
+                          flexWrap: "wrap",
+                        }}
+                        title={
+                          tiaResult
+                            ? "Authoritative Net EOT from the backend TIA. Same number shown on the Impact Analysis, Waterfall, and EOT Summary tabs."
+                            : "Net EOT preview from the client-side simulator. Run Time Impact Analysis for the authoritative backend figure."
+                        }
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "baseline",
+                            gap: 8,
+                            fontSize: 14,
+                            color: "#0f172a",
+                          }}
+                        >
+                          <span style={{ color: "#475569" }}>Baseline Finish</span>
+                          <strong style={{ fontFamily: "ui-monospace, monospace" }}>
+                            {baseFinish ?? "—"}
+                          </strong>
+                          <span style={{ color: "#94a3b8", fontWeight: 700 }}>→</span>
+                          <span style={{ color: "#475569" }}>Impacted Finish</span>
+                          <strong
+                            style={{
+                              fontFamily: "ui-monospace, monospace",
+                              color: netEot > 0 ? "#dc2626" : "#16a34a",
+                            }}
+                          >
+                            {impactFinish ?? "—"}
+                          </strong>
+                        </div>
+                        <div
+                          style={{
+                            marginLeft: "auto",
+                            display: "flex",
+                            alignItems: "baseline",
+                            gap: 8,
+                          }}
+                        >
+                          <span
+                            style={{
+                              fontSize: 11,
+                              color: "#64748b",
+                              textTransform: "uppercase",
+                              letterSpacing: 0.4,
+                              fontWeight: 600,
+                            }}
+                          >
+                            Net EOT
+                            {tiaResult ? "" : " (preview)"}
+                          </span>
+                          <span
+                            style={{
+                              fontSize: 22,
+                              fontWeight: 800,
+                              color: eotColor,
+                              lineHeight: 1,
+                            }}
+                          >
+                            {netEot > 0 ? `+${netEot}d` : "0d"}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   <div
                     style={{
                       display: "flex",
