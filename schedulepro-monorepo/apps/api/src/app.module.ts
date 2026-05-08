@@ -7,6 +7,7 @@ import { OrgScopeGuard } from "./common/guards/org-scope.guard";
 
 import { ActivitiesModule } from "./modules/activities/activities.module";
 import { BaselinesModule } from "./modules/baselines/baselines.module";
+import { BuildFromTemplateModule } from "./modules/build-from-template/build-from-template.module";
 import { CalendarsModule } from "./modules/calendars/calendars.module";
 import { ComputeJobsModule } from "./modules/compute-jobs/compute-jobs.module";
 import { DelayEventsModule } from "./modules/delay-events/delay-events.module";
@@ -30,6 +31,7 @@ import { WbsModule } from "./modules/wbs/wbs.module";
     DependenciesModule,
     ResourcesModule,
     BaselinesModule,
+    BuildFromTemplateModule,
     DelayEventsModule,
     ImportsModule,
     ExportsModule,

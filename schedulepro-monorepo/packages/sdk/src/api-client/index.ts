@@ -30,7 +30,10 @@ import type {
   ScheduleQualityHistoryEntry,
   RunScheduleQuality,
   AutoFixScheduleQuality,
-  AutoFixResult
+  AutoFixResult,
+  BuildFromTemplateRequest,
+  BuildFromTemplateResult,
+  ScheduleTemplateSummary
 } from "@schedulepro/contracts";
 
 export interface ApiClientOptions {
@@ -351,5 +354,17 @@ export class ApiClient {
       `/projects/${encodeURIComponent(projectId)}/quality/auto-fix`,
       body
     );
+  }
+
+  // ── Build from Scratch ────────────────────────
+
+  async listScheduleTemplates(): Promise<ScheduleTemplateSummary[]> {
+    return this.get(`/schedule-templates`);
+  }
+
+  async buildFromTemplate(
+    body: BuildFromTemplateRequest
+  ): Promise<BuildFromTemplateResult> {
+    return this.post(`/projects/build-from-template`, body);
   }
 }

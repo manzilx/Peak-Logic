@@ -12,4 +12,5 @@ export * from "./projects/project";
 export * from "./resources/resource";
 export * from "./schedule/health";
 export * from "./schedule-quality/schedule-quality";
+export * from "./schedule-templates/build";
 export * from "./wbs/wbs-node";
