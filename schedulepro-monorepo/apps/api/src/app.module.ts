@@ -10,6 +10,7 @@ import { BaselinesModule } from "./modules/baselines/baselines.module";
 import { BuildFromTemplateModule } from "./modules/build-from-template/build-from-template.module";
 import { CalendarsModule } from "./modules/calendars/calendars.module";
 import { ComputeJobsModule } from "./modules/compute-jobs/compute-jobs.module";
+import { CpmModule } from "./modules/cpm/cpm.module";
 import { DelayEventsModule } from "./modules/delay-events/delay-events.module";
 import { DependenciesModule } from "./modules/dependencies/dependencies.module";
 import { ExportsModule } from "./modules/exports/exports.module";
@@ -32,6 +33,7 @@ import { WbsModule } from "./modules/wbs/wbs.module";
     ResourcesModule,
     BaselinesModule,
     BuildFromTemplateModule,
+    CpmModule,
     DelayEventsModule,
     ImportsModule,
     ExportsModule,

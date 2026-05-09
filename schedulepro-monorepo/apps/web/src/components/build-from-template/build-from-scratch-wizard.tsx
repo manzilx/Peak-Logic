@@ -277,6 +277,8 @@ export function BuildFromScratchWizard({
           <Step5Editor
             schedule={schedule}
             edited={editedActivities !== null}
+            apiClient={apiClient}
+            startDate={startDate}
             onApply={(activities, dependencies) => {
               setEditedActivities(activities);
               setEditedDependencies(dependencies);
@@ -532,11 +534,15 @@ function Step4({
 function Step5Editor({
   schedule,
   edited,
+  apiClient,
+  startDate,
   onApply,
   onResetToTemplate,
 }: {
   schedule: InstantiatedSchedule;
   edited: boolean;
+  apiClient: ApiClient;
+  startDate: string;
   onApply: (
     activities: InstantiatedActivity[],
     dependencies: InstantiatedDependency[]
@@ -569,6 +575,8 @@ function Step5Editor({
         initialActivities={schedule.activities}
         initialDependencies={schedule.dependencies}
         onApply={onApply}
+        apiClient={apiClient}
+        startDate={startDate}
       />
     </div>
   );

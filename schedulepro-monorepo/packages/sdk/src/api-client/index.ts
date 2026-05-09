@@ -33,7 +33,9 @@ import type {
   AutoFixResult,
   BuildFromTemplateRequest,
   BuildFromTemplateResult,
-  ScheduleTemplateSummary
+  ScheduleTemplateSummary,
+  RunInlineCpmRequest,
+  RunInlineCpmResponse
 } from "@schedulepro/contracts";
 
 export interface ApiClientOptions {
@@ -366,5 +368,31 @@ export class ApiClient {
     body: BuildFromTemplateRequest
   ): Promise<BuildFromTemplateResult> {
     return this.post(`/projects/build-from-template`, body);
+  }
+
+  // ── Stateless / inline CPM ────────────────────
+
+  /**
+   * Run CPM on the supplied activities + dependencies without
+   * persisting them. Used by the wizard's editor for live ES/EF/
+   * LS/LF/TF/FF preview straight from the Python engine.
+   *
+   * `signal` is forwarded to fetch so the caller can cancel
+   * stale requests when the user keeps typing.
+   */
+  async runInlineCpm(
+    body: RunInlineCpmRequest,
+    signal?: AbortSignal
+  ): Promise<RunInlineCpmResponse> {
+    const response = await fetch(`${this.baseUrl}/cpm/run-inline`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...this.headers },
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (!response.ok) {
+      throw new Error(`POST /cpm/run-inline failed with ${response.status}`);
+    }
+    return (await response.json()) as RunInlineCpmResponse;
   }
 }

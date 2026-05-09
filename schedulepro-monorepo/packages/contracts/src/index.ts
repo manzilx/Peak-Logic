@@ -2,6 +2,7 @@ export * from "./activities/activity";
 export * from "./auth/session";
 export * from "./baselines/baseline";
 export * from "./calendars/calendar";
+export * from "./cpm/inline";
 export * from "./delay-events/delay-event";
 export * from "./dependencies/dependency";
 export * from "./engine/results";

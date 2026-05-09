@@ -1,7 +1,9 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
+import type { ApiClient } from "@schedulepro/sdk";
+import type { RunInlineCpmRequest } from "@schedulepro/contracts";
 import {
   computeCpm,
   type CpmActivityInput,
@@ -17,12 +19,20 @@ import {
  *     Predecessors (comma-separated codes)
  *   Right columns (computed): ES · EF · LS · LF · TF · FF · Critical
  *
+ * Engine integration:
+ *   - On every edit (debounced 300ms) we POST the current
+ *     activities + dependencies to the Python engine's stateless
+ *     `/cpm/run-inline` endpoint and render its result. This is
+ *     the SAME engine that runs at commit time, so what the user
+ *     sees is exactly what gets persisted.
+ *   - Stale requests are aborted via AbortController so out-of-
+ *     order responses can't overwrite newer ones.
+ *   - If the engine is unreachable (offline / cold start) we fall
+ *     back to a local JS pass and show a "engine offline" badge.
+ *
  * State model:
- *   - Activities + Dependencies are mirrored in component state
- *     so the user can add / delete / edit before commit.
- *   - CPM (forward + backward + floats) is recomputed via
- *     `computeCpm` on every change. The function is fast enough
- *     for 200+ activities; we don't memoise heavily.
+ *   - Activities + Dependencies live in component state so the
+ *     user can add / delete / edit before commit.
  *   - Predecessors are edited as a comma-separated text field of
  *     activity codes (FS+0 default). Advanced users can switch to
  *     structured editing later — for now this matches how most
@@ -42,7 +52,23 @@ export interface ActivityEditorProps {
     activities: InstantiatedActivity[],
     dependencies: InstantiatedDependency[]
   ) => void;
+  /** Live CPM goes through the API → Python engine. */
+  apiClient: ApiClient;
+  /** Project start date — used as the engine's anchor for ES/EF. */
+  startDate: string;
 }
+
+interface DisplayCpm {
+  earlyStart: string | null;
+  earlyFinish: string | null;
+  lateStart: string | null;
+  lateFinish: string | null;
+  totalFloat: number;
+  freeFloat: number;
+  isCritical: boolean;
+}
+
+type CpmSource = "engine" | "fallback" | "computing" | "idle";
 
 interface Row extends InstantiatedActivity {
   // Comma-separated predecessor codes for inline editing. Computed
@@ -103,6 +129,8 @@ export function ActivityEditor({
   initialActivities,
   initialDependencies,
   onApply,
+  apiClient,
+  startDate,
 }: ActivityEditorProps) {
   const [rows, setRows] = useState<Row[]>(() =>
     rowsFromState(initialActivities, initialDependencies)
@@ -116,6 +144,15 @@ export function ActivityEditor({
     )
   );
   const [filter, setFilter] = useState("");
+  const [engineCpm, setEngineCpm] = useState<Map<string, DisplayCpm>>(
+    () => new Map()
+  );
+  const [engineProjectFinish, setEngineProjectFinish] = useState<string | null>(
+    null
+  );
+  const [cpmSource, setCpmSource] = useState<CpmSource>("idle");
+  const [cyclic, setCyclic] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
 
   const dependencies = useMemo<InstantiatedDependency[]>(() => {
     const out: InstantiatedDependency[] = [];
@@ -126,7 +163,10 @@ export function ActivityEditor({
     return out;
   }, [rows, extraDeps]);
 
-  const cpm = useMemo(() => {
+  // Local fallback CPM — recomputed on every change. Cheap; used to
+  // populate the columns immediately while the engine call is in
+  // flight, and as the source of truth if the engine is unreachable.
+  const localCpm = useMemo(() => {
     const activities: CpmActivityInput[] = rows.map((r) => ({
       code: r.code,
       duration: r.duration,
@@ -140,6 +180,114 @@ export function ActivityEditor({
     }));
     return computeCpm(activities, cpmDeps);
   }, [rows, dependencies]);
+
+  // Engine-driven CPM via debounced /cpm/run-inline call. We POST
+  // through the API which proxies to the Python engine — same
+  // path the post-commit run takes — so the user's preview is
+  // pixel-identical to what gets persisted.
+  useEffect(() => {
+    // Cancel any in-flight call before scheduling a new one.
+    abortRef.current?.abort();
+
+    if (rows.length === 0) {
+      setEngineCpm(new Map());
+      setEngineProjectFinish(null);
+      setCpmSource("idle");
+      return;
+    }
+
+    setCpmSource("computing");
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const handle = setTimeout(async () => {
+      const payload: RunInlineCpmRequest = {
+        activities: rows.map((r) => ({
+          id: r.code,
+          duration: r.duration,
+          calendarId: null,
+          actualStart: null,
+          actualFinish: null,
+          plannedStart: null,
+          constraintType: r.constraintType ?? null,
+          constraintDate: r.constraintDate ?? null,
+          status: "not_started",
+          percentComplete: null,
+        })),
+        dependencies: dependencies.map((d) => ({
+          predecessorId: d.predecessorCode,
+          successorId: d.successorCode,
+          // Engine schema expects upper-case dependency types.
+          type: d.type.toUpperCase() as "FS" | "SS" | "FF" | "SF",
+          lagDays: d.lagDays,
+        })),
+        calendars: [],
+        projectStart: startDate,
+        dataDate: null,
+      };
+      try {
+        const result = await apiClient.runInlineCpm(payload, controller.signal);
+        if (controller.signal.aborted) return;
+        if (result.status === "failed") {
+          setCpmSource("fallback");
+          setCyclic(true);
+          return;
+        }
+        const next = new Map<string, DisplayCpm>();
+        for (const a of result.activities) {
+          next.set(a.id, {
+            earlyStart: a.earlyStart,
+            earlyFinish: a.earlyFinish,
+            lateStart: a.lateStart,
+            lateFinish: a.lateFinish,
+            totalFloat: a.totalFloat,
+            freeFloat: a.freeFloat,
+            isCritical: a.isCritical,
+          });
+        }
+        setEngineCpm(next);
+        setEngineProjectFinish(result.projectFinish);
+        setCpmSource("engine");
+        setCyclic(false);
+      } catch (err) {
+        // AbortError is expected — silent.
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setCpmSource("fallback");
+        setCyclic(localCpm.cyclic);
+      }
+    }, 300);
+
+    return () => {
+      clearTimeout(handle);
+      controller.abort();
+    };
+  }, [rows, dependencies, startDate, apiClient, localCpm.cyclic]);
+
+  // Pick the displayed CPM per row: engine result if we have one,
+  // otherwise the local fallback (with ES/EF/LS/LF rendered as
+  // "+Nd" working-day offsets since we can't compute real dates
+  // without the engine).
+  function lookupCpm(code: string): DisplayCpm | null {
+    const fromEngine = engineCpm.get(code);
+    if (fromEngine && cpmSource === "engine") return fromEngine;
+    const fromLocal = localCpm.activities.get(code);
+    if (!fromLocal) return null;
+    return {
+      earlyStart: `+${fromLocal.earlyStart}d`,
+      earlyFinish: `+${fromLocal.earlyFinish}d`,
+      lateStart: `+${fromLocal.lateStart}d`,
+      lateFinish: `+${fromLocal.lateFinish}d`,
+      totalFloat: fromLocal.totalFloat,
+      freeFloat: fromLocal.freeFloat,
+      isCritical: fromLocal.isCritical,
+    };
+  }
+
+  const projectFinishDisplay =
+    cpmSource === "engine"
+      ? engineProjectFinish ?? "—"
+      : localCpm.projectFinish > 0
+        ? `+${localCpm.projectFinish}d`
+        : "—";
 
   const filteredRows = useMemo(() => {
     if (!filter.trim()) return rows;
@@ -212,8 +360,6 @@ export function ActivityEditor({
     onApply(activitiesOut, dependencies);
   }
 
-  const projectFinishCell = `${cpm.projectFinish}d`;
-
   return (
     <div style={editorRoot}>
       <div style={toolbarStyle}>
@@ -226,12 +372,21 @@ export function ActivityEditor({
         />
         <span style={metaStyle}>
           {rows.length} activities · {dependencies.length} deps · finish{" "}
-          {projectFinishCell}
-          {cpm.cyclic && (
+          {projectFinishDisplay}
+          {cyclic && (
             <strong style={{ color: "#dc2626", marginLeft: 8 }}>
               ⚠ Cycle detected
             </strong>
           )}
+        </span>
+        <span style={cpmBadgeStyle(cpmSource)}>
+          {cpmSource === "engine"
+            ? "✓ Engine CPM"
+            : cpmSource === "computing"
+              ? "⏳ Computing…"
+              : cpmSource === "fallback"
+                ? "⚠ Engine offline (preview only)"
+                : "—"}
         </span>
         <button type="button" onClick={addRow} style={addBtnStyle}>
           + Add Activity
@@ -263,7 +418,7 @@ export function ActivityEditor({
           </thead>
           <tbody>
             {filteredRows.map((r) => {
-              const c = cpm.activities.get(r.code);
+              const c = lookupCpm(r.code);
               const critical = c?.isCritical ?? false;
               return (
                 <tr
@@ -532,3 +687,23 @@ const legendStyle: React.CSSProperties = {
   margin: 0,
   lineHeight: 1.5,
 };
+
+function cpmBadgeStyle(source: CpmSource): React.CSSProperties {
+  const base: React.CSSProperties = {
+    padding: "2px 8px",
+    borderRadius: 10,
+    fontSize: "0.7rem",
+    fontWeight: 600,
+    whiteSpace: "nowrap",
+  };
+  switch (source) {
+    case "engine":
+      return { ...base, background: "#d1fae5", color: "#065f46" };
+    case "computing":
+      return { ...base, background: "#fef9c3", color: "#854d0e" };
+    case "fallback":
+      return { ...base, background: "#fee2e2", color: "#991b1b" };
+    default:
+      return { ...base, background: "#e2e8f0", color: "#475569" };
+  }
+}
