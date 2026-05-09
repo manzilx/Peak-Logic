@@ -7,6 +7,7 @@ FROM base AS deps
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
 COPY apps/web/package.json apps/web/
 COPY packages/contracts/package.json packages/contracts/
+COPY packages/domain/package.json packages/domain/
 COPY packages/sdk/package.json packages/sdk/
 COPY packages/ui/package.json packages/ui/
 COPY packages/config/package.json packages/config/
@@ -17,6 +18,7 @@ FROM deps AS build
 COPY tsconfig.base.json ./
 COPY packages/config packages/config
 COPY packages/contracts packages/contracts
+COPY packages/domain packages/domain
 COPY packages/sdk packages/sdk
 COPY packages/ui packages/ui
 COPY apps/web apps/web
