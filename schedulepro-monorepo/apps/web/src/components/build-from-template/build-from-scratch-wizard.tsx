@@ -227,6 +227,15 @@ export function BuildFromScratchWizard({
 
   const canProceedStep1 = templateId !== null;
   const canProceedStep2 = projectName.trim().length > 0 && /^\d{4}-\d{2}-\d{2}$/.test(startDate);
+  const isBlank = templateId === "blank";
+  /**
+   * Blank-mode commit guard: if the user picked "Start Blank" they
+   * MUST have applied at least one custom activity in the editor.
+   * Otherwise we'd send an empty payload to the API and it'd 400.
+   */
+  const blankReadyToCommit =
+    !isBlank ||
+    (editedActivities !== null && editedActivities.length > 0);
 
   return (
     <div style={outerStyle}>
@@ -295,12 +304,15 @@ export function BuildFromScratchWizard({
             projectName={projectName}
             startDate={startDate}
             edited={editedActivities !== null}
+            isBlank={isBlank}
+            blankReadyToCommit={blankReadyToCommit}
             submitting={submitting}
             result={result}
             error={error}
             onGoToActivities={() =>
               router.push(`/projects/${projectId}/activities`)
             }
+            onJumpToEditor={() => setStep(5)}
           />
         )}
       </section>
@@ -356,8 +368,13 @@ export function BuildFromScratchWizard({
           <button
             type="button"
             onClick={handleCommit}
-            disabled={submitting || result !== null}
+            disabled={submitting || result !== null || !blankReadyToCommit}
             style={btnPrimaryStyle}
+            title={
+              !blankReadyToCommit
+                ? "Blank schedules need at least one activity — go back to step 5, add activities, and click 'Apply edits to preview'."
+                : undefined
+            }
           >
             {submitting ? "Building…" : result ? "Built" : "Commit & Build"}
           </button>
@@ -404,11 +421,18 @@ function Step1({
             </div>
             <p style={templateCardTaglineStyle}>{t.tagline}</p>
             <p style={templateCardDescriptionStyle}>{t.description}</p>
-            <ul style={templateStatsStyle}>
-              <li>{t.packageCount} packages</li>
-              <li>{t.activityCount} activities</li>
-              <li>~{t.typicalDurationDays} day duration</li>
-            </ul>
+            {t.id === "blank" ? (
+              <ul style={templateStatsStyle}>
+                <li>Empty start</li>
+                <li>You add every activity</li>
+              </ul>
+            ) : (
+              <ul style={templateStatsStyle}>
+                <li>{t.packageCount} packages</li>
+                <li>{t.activityCount} activities</li>
+                <li>~{t.typicalDurationDays} day duration</li>
+              </ul>
+            )}
           </button>
         ))}
       </div>
@@ -587,19 +611,25 @@ function Step6Commit({
   projectName,
   startDate,
   edited,
+  isBlank,
+  blankReadyToCommit,
   submitting,
   result,
   error,
   onGoToActivities,
+  onJumpToEditor,
 }: {
   templateId: string | null;
   projectName: string;
   startDate: string;
   edited: boolean;
+  isBlank: boolean;
+  blankReadyToCommit: boolean;
   submitting: boolean;
   result: BuildFromTemplateResult | null;
   error: string | null;
   onGoToActivities: () => void;
+  onJumpToEditor: () => void;
 }) {
   return (
     <div>
@@ -611,6 +641,24 @@ function Step6Commit({
         the auto-fixer will close any open ends and re-run quality
         up to 3 times.
       </p>
+
+      {isBlank && !blankReadyToCommit && (
+        <div style={errorBlockStyle}>
+          <strong>Empty schedule</strong>
+          <p style={{ margin: "4px 0 8px" }}>
+            You picked &ldquo;Start Blank&rdquo; but haven&apos;t added
+            any activities yet. Go to step 5, add activities, and click
+            <strong> Apply edits to preview</strong>.
+          </p>
+          <button
+            type="button"
+            onClick={onJumpToEditor}
+            style={btnPrimaryStyle}
+          >
+            Open editor →
+          </button>
+        </div>
+      )}
 
       <div style={summaryCardStyle}>
         <div style={summaryRowStyle}>
@@ -628,7 +676,11 @@ function Step6Commit({
         <div style={summaryRowStyle}>
           <span>Activities</span>
           <strong>
-            {edited ? "Custom (your edits applied)" : "From template"}
+            {edited
+              ? "Custom (your edits applied)"
+              : isBlank
+                ? "None yet"
+                : "From template"}
           </strong>
         </div>
       </div>

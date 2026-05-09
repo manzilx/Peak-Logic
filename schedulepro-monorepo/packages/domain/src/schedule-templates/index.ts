@@ -3,6 +3,7 @@
  */
 
 import type { ScheduleTemplate } from "./types";
+import { BLANK } from "./blank";
 import { GENERIC_EPC } from "./generic-epc";
 import { HYDRO_EPC } from "./hydro-epc";
 
@@ -37,10 +38,18 @@ export {
 
 export { renderWbsTree, renderDependencyGraph } from "./mermaid";
 
-export const SCHEDULE_TEMPLATES: ScheduleTemplate[] = [GENERIC_EPC, HYDRO_EPC];
+/**
+ * Order matters for the picker UI: BLANK first so users who want
+ * full manual control don't have to scroll past the EPC templates.
+ */
+export const SCHEDULE_TEMPLATES: ScheduleTemplate[] = [
+  BLANK,
+  GENERIC_EPC,
+  HYDRO_EPC,
+];
 
 export function getTemplate(id: string): ScheduleTemplate | null {
   return SCHEDULE_TEMPLATES.find((t) => t.id === id) ?? null;
 }
 
-export { GENERIC_EPC, HYDRO_EPC };
+export { BLANK, GENERIC_EPC, HYDRO_EPC };

@@ -19,7 +19,11 @@ import { z } from "zod";
  *      anyway — never block the user from creating, just signal.
  */
 
-export const ScheduleTemplateIdSchema = z.enum(["generic-epc", "hydro-epc"]);
+export const ScheduleTemplateIdSchema = z.enum([
+  "blank",
+  "generic-epc",
+  "hydro-epc",
+]);
 export type ScheduleTemplateId = z.infer<typeof ScheduleTemplateIdSchema>;
 
 /**

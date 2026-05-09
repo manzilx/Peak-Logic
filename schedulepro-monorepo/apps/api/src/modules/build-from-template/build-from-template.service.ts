@@ -130,6 +130,18 @@ export class BuildFromTemplateService {
       );
     }
 
+    // The "blank" template is a pseudo-template — it has no
+    // built-in activities, so the caller MUST send a non-empty
+    // customActivities payload, otherwise we'd persist nothing.
+    if (
+      input.templateId === "blank" &&
+      (!input.customActivities || input.customActivities.length === 0)
+    ) {
+      throw new BadRequestException(
+        "Blank schedule requires at least one activity. Add activities in the editor (step 5) and click 'Apply edits to preview' before committing."
+      );
+    }
+
     // If the wizard sent inline edits, materialise the schedule
     // from those instead of re-instantiating the template fresh.
     // The template still seeds package metadata for the WBS rows.
