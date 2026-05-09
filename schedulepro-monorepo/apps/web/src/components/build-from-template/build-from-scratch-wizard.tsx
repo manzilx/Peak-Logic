@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 
 import { ApiClient } from "@schedulepro/sdk";
 import type {
+  BuildActivityOverride,
+  BuildDependencyOverride,
   BuildFromTemplateResult,
   ScheduleTemplateId,
   ScheduleTemplateSummary,
@@ -15,9 +17,13 @@ import {
   instantiateTemplate,
   renderDependencyGraph,
   renderWbsTree,
+  type InstantiatedActivity,
+  type InstantiatedDependency,
+  type InstantiatedSchedule,
   type ScheduleTemplate,
 } from "@schedulepro/domain";
 
+import { ActivityEditor } from "./activity-editor";
 import { MermaidDiagram } from "./mermaid-diagram";
 
 const DEV_HEADERS: Record<string, string> = {
@@ -32,14 +38,16 @@ interface BuildFromScratchWizardProps {
 }
 
 type View = "wbs" | "network";
+type StepId = 1 | 2 | 3 | 4 | 5 | 6;
 
-const STEPS = [
+const STEPS: ReadonlyArray<{ id: StepId; label: string }> = [
   { id: 1, label: "Pick Template" },
   { id: 2, label: "Project Info" },
   { id: 3, label: "Preview WBS" },
   { id: 4, label: "Preview Network" },
-  { id: 5, label: "Quality Gate & Commit" },
-] as const;
+  { id: 5, label: "Edit Activities & CPM" },
+  { id: 6, label: "Quality Gate & Commit" },
+];
 
 /**
  * 3-pane wizard: steps on the left, the active step's form in the
@@ -57,7 +65,7 @@ export function BuildFromScratchWizard({
 }: BuildFromScratchWizardProps) {
   const router = useRouter();
 
-  const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
+  const [step, setStep] = useState<StepId>(1);
   const [templateId, setTemplateId] = useState<ScheduleTemplateId | null>(
     null
   );
@@ -67,6 +75,12 @@ export function BuildFromScratchWizard({
     const t = new Date();
     return t.toISOString().slice(0, 10);
   });
+  /** When the user applies edits in step 5, these override what
+   *  the API would otherwise instantiate from the template. */
+  const [editedActivities, setEditedActivities] =
+    useState<InstantiatedActivity[] | null>(null);
+  const [editedDependencies, setEditedDependencies] =
+    useState<InstantiatedDependency[] | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<BuildFromTemplateResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -107,15 +121,47 @@ export function BuildFromScratchWizard({
     };
   }, [apiClient]);
 
-  // Materialise the template once whenever the user picks/changes it.
-  // The Mermaid renderers are pure — fast enough to recompute on every
-  // start-date change too.
-  const schedule = useMemo(() => {
+  // Materialise the template once the user picks one. If they've
+  // applied edits in step 5, those override the template-derived
+  // activities + dependencies but we keep the template's WBS
+  // metadata for nice package labels.
+  const schedule = useMemo<InstantiatedSchedule | null>(() => {
     if (!templateId) return null;
     const tpl = getTemplate(templateId);
     if (!tpl) return null;
-    return instantiateTemplate(tpl, { startDate });
-  }, [templateId, startDate]);
+    const base = instantiateTemplate(tpl, { startDate });
+    if (editedActivities && editedDependencies) {
+      const wbsByPackage: Record<string, string[]> = {};
+      for (const a of editedActivities) {
+        if (!wbsByPackage[a.wbsCode]) wbsByPackage[a.wbsCode] = [];
+        wbsByPackage[a.wbsCode].push(a.code);
+      }
+      const baseMetaByCode = new Map(base.packageMeta.map((p) => [p.code, p]));
+      const seen = new Set<string>();
+      const packageMeta: { code: string; name: string }[] = [];
+      for (const m of base.packageMeta) {
+        if (wbsByPackage[m.code]) {
+          packageMeta.push(m);
+          seen.add(m.code);
+        }
+      }
+      for (const code of Object.keys(wbsByPackage)) {
+        if (!seen.has(code)) {
+          packageMeta.push(
+            baseMetaByCode.get(code) ?? { code, name: code }
+          );
+        }
+      }
+      return {
+        activities: editedActivities,
+        dependencies: editedDependencies,
+        wbsByPackage,
+        packageMeta,
+        projectFinishCode: base.projectFinishCode,
+      };
+    }
+    return base;
+  }, [templateId, startDate, editedActivities, editedDependencies]);
 
   const wbsDiagram = useMemo(() => {
     if (!schedule) return "";
@@ -129,11 +175,14 @@ export function BuildFromScratchWizard({
     return renderDependencyGraph(schedule, { compact: true });
   }, [schedule]);
 
-  const activeView: View = step === 4 ? "network" : "wbs";
+  // Steps 4 and 5 both want the network view; steps 1-3 + 6 want WBS.
+  const activeView: View = step === 4 || step === 5 ? "network" : "wbs";
   const diagramSource = activeView === "network" ? networkDiagram : wbsDiagram;
 
-  const goNext = () => setStep((s) => (s < 5 ? ((s + 1) as 1 | 2 | 3 | 4 | 5) : s));
-  const goBack = () => setStep((s) => (s > 1 ? ((s - 1) as 1 | 2 | 3 | 4 | 5) : s));
+  const goNext = () =>
+    setStep((s) => (s < 6 ? ((s + 1) as StepId) : s));
+  const goBack = () =>
+    setStep((s) => (s > 1 ? ((s - 1) as StepId) : s));
 
   async function handleCommit() {
     if (!templateId) return;
@@ -141,10 +190,32 @@ export function BuildFromScratchWizard({
     setError(null);
     setResult(null);
     try {
+      const customActivities: BuildActivityOverride[] | undefined =
+        editedActivities?.map((a) => ({
+          code: a.code,
+          wbsCode: a.wbsCode,
+          name: a.name,
+          duration: a.duration,
+          activityType: a.activityType,
+          responsibility: a.responsibility,
+          constraintType: a.constraintType,
+          constraintDate: a.constraintDate,
+          description: a.description,
+        }));
+      const customDependencies: BuildDependencyOverride[] | undefined =
+        editedDependencies?.map((d) => ({
+          predecessorCode: d.predecessorCode,
+          successorCode: d.successorCode,
+          type: d.type,
+          lagDays: d.lagDays,
+          description: d.description,
+        }));
       const res = await apiClient.buildFromTemplate({
         projectId,
         templateId,
         startDate,
+        ...(customActivities ? { customActivities } : {}),
+        ...(customDependencies ? { customDependencies } : {}),
       });
       setResult(res);
     } catch (err) {
@@ -158,6 +229,7 @@ export function BuildFromScratchWizard({
   const canProceedStep2 = projectName.trim().length > 0 && /^\d{4}-\d{2}-\d{2}$/.test(startDate);
 
   return (
+    <div style={outerStyle}>
     <div style={layoutStyle}>
       {/* ── Pane 1: Steps ─── */}
       <aside style={stepsPaneStyle}>
@@ -200,14 +272,27 @@ export function BuildFromScratchWizard({
         {step === 3 && schedule && (
           <Step3 schedule={schedule} template={getTemplate(templateId!)!} />
         )}
-        {step === 4 && schedule && (
-          <Step4 schedule={schedule} />
+        {step === 4 && schedule && <Step4 schedule={schedule} />}
+        {step === 5 && schedule && (
+          <Step5Editor
+            schedule={schedule}
+            edited={editedActivities !== null}
+            onApply={(activities, dependencies) => {
+              setEditedActivities(activities);
+              setEditedDependencies(dependencies);
+            }}
+            onResetToTemplate={() => {
+              setEditedActivities(null);
+              setEditedDependencies(null);
+            }}
+          />
         )}
-        {step === 5 && (
-          <Step5
+        {step === 6 && (
+          <Step6Commit
             templateId={templateId}
             projectName={projectName}
             startDate={startDate}
+            edited={editedActivities !== null}
             submitting={submitting}
             result={result}
             error={error}
@@ -216,42 +301,9 @@ export function BuildFromScratchWizard({
             }
           />
         )}
-
-        <div style={navStyle}>
-          <button
-            type="button"
-            onClick={goBack}
-            disabled={step === 1 || submitting}
-            style={btnSecondaryStyle}
-          >
-            Back
-          </button>
-          {step < 5 ? (
-            <button
-              type="button"
-              onClick={goNext}
-              disabled={
-                (step === 1 && !canProceedStep1) ||
-                (step === 2 && !canProceedStep2)
-              }
-              style={btnPrimaryStyle}
-            >
-              Next →
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={handleCommit}
-              disabled={submitting || result !== null}
-              style={btnPrimaryStyle}
-            >
-              {submitting ? "Building…" : result ? "Built" : "Commit & Build"}
-            </button>
-          )}
-        </div>
       </section>
 
-      {/* ── Pane 3: Live Mermaid preview ── */}
+      {/* ── Pane 3: Live Mermaid preview (moved here to keep 3-col grid) ── */}
       <section style={previewPaneStyle}>
         <div style={previewHeaderStyle}>
           <h3 style={paneHeaderStyle}>
@@ -271,6 +323,44 @@ export function BuildFromScratchWizard({
           className="build-mermaid"
         />
       </section>
+    </div>
+
+      {/* ── Sticky bottom nav (always visible, spans full width) ── */}
+      <div style={stickyNavStyle}>
+        <button
+          type="button"
+          onClick={goBack}
+          disabled={step === 1 || submitting}
+          style={btnSecondaryStyle}
+        >
+          ← Back
+        </button>
+        <span style={navStepLabelStyle}>
+          Step {step} of {STEPS.length} · {STEPS[step - 1].label}
+        </span>
+        {step < 6 ? (
+          <button
+            type="button"
+            onClick={goNext}
+            disabled={
+              (step === 1 && !canProceedStep1) ||
+              (step === 2 && !canProceedStep2)
+            }
+            style={btnPrimaryStyle}
+          >
+            Next →
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={handleCommit}
+            disabled={submitting || result !== null}
+            style={btnPrimaryStyle}
+          >
+            {submitting ? "Building…" : result ? "Built" : "Commit & Build"}
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -439,10 +529,56 @@ function Step4({
   );
 }
 
-function Step5({
+function Step5Editor({
+  schedule,
+  edited,
+  onApply,
+  onResetToTemplate,
+}: {
+  schedule: InstantiatedSchedule;
+  edited: boolean;
+  onApply: (
+    activities: InstantiatedActivity[],
+    dependencies: InstantiatedDependency[]
+  ) => void;
+  onResetToTemplate: () => void;
+}) {
+  return (
+    <div>
+      <h2 style={stepHeaderStyle}>Edit activities &amp; live CPM</h2>
+      <p style={stepHelperStyle}>
+        Add, delete, or edit any activity. The right-hand columns
+        (ES / EF / LS / LF / TF / FF) recompute live as you change
+        durations or predecessors. Critical-path activities glow
+        red. Click <strong>Apply edits to preview</strong> to push
+        your changes into the Mermaid pane and the commit step.
+      </p>
+      {edited && (
+        <div style={editedBannerStyle}>
+          <span>You have unsaved edits applied to the preview.</span>
+          <button
+            type="button"
+            onClick={onResetToTemplate}
+            style={btnSecondaryStyle}
+          >
+            Reset to template
+          </button>
+        </div>
+      )}
+      <ActivityEditor
+        initialActivities={schedule.activities}
+        initialDependencies={schedule.dependencies}
+        onApply={onApply}
+      />
+    </div>
+  );
+}
+
+function Step6Commit({
   templateId,
   projectName,
   startDate,
+  edited,
   submitting,
   result,
   error,
@@ -451,6 +587,7 @@ function Step5({
   templateId: string | null;
   projectName: string;
   startDate: string;
+  edited: boolean;
   submitting: boolean;
   result: BuildFromTemplateResult | null;
   error: string | null;
@@ -479,6 +616,12 @@ function Step5({
         <div style={summaryRowStyle}>
           <span>Start date</span>
           <strong>{startDate}</strong>
+        </div>
+        <div style={summaryRowStyle}>
+          <span>Activities</span>
+          <strong>
+            {edited ? "Custom (your edits applied)" : "From template"}
+          </strong>
         </div>
       </div>
 
@@ -541,12 +684,54 @@ function Step5({
 
 // ── Styles ────────────────────────────────────────────────────
 
+const outerStyle: React.CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  minHeight: "calc(100vh - 80px)",
+};
+
 const layoutStyle: React.CSSProperties = {
   display: "grid",
-  gridTemplateColumns: "200px 1fr 1fr",
+  // The form pane (1.4fr) gets more room than the preview (1fr) because
+  // step 5's spreadsheet needs horizontal space for 14 columns.
+  gridTemplateColumns: "180px 1.4fr 1fr",
   gap: "16px",
-  padding: "16px 24px 24px",
-  minHeight: "calc(100vh - 140px)",
+  padding: "16px 24px 80px",
+  flex: 1,
+};
+
+const stickyNavStyle: React.CSSProperties = {
+  position: "sticky",
+  bottom: 0,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 16,
+  padding: "12px 24px",
+  background: "#ffffff",
+  borderTop: "1px solid #e2e8f0",
+  boxShadow: "0 -4px 12px rgba(15, 23, 42, 0.08)",
+  zIndex: 10,
+};
+
+const navStepLabelStyle: React.CSSProperties = {
+  fontSize: "0.85rem",
+  color: "#475569",
+  fontWeight: 500,
+};
+
+const editedBannerStyle: React.CSSProperties = {
+  display: "flex",
+  justifyContent: "space-between",
+  alignItems: "center",
+  gap: 12,
+  padding: "8px 12px",
+  marginBottom: 12,
+  borderRadius: 6,
+  background: "#fef3c7",
+  border: "1px solid #fcd34d",
+  color: "#78350f",
+  fontSize: "0.85rem",
 };
 
 const stepsPaneStyle: React.CSSProperties = {
@@ -774,14 +959,6 @@ const inlineCodeStyle: React.CSSProperties = {
   padding: "1px 6px",
   borderRadius: 4,
   fontSize: "0.8em",
-};
-
-const navStyle: React.CSSProperties = {
-  marginTop: "auto",
-  paddingTop: 16,
-  display: "flex",
-  justifyContent: "space-between",
-  borderTop: "1px solid #e2e8f0",
 };
 
 const btnPrimaryStyle: React.CSSProperties = {

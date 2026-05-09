@@ -26,6 +26,15 @@ export {
   type InstantiatedSchedule,
 } from "./instantiator";
 
+export {
+  computeCpm,
+  computeCpmFromInstantiated,
+  type CpmActivityInput,
+  type CpmActivityResult,
+  type CpmDependencyInput,
+  type CpmResult,
+} from "./cpm";
+
 export { renderWbsTree, renderDependencyGraph } from "./mermaid";
 
 export const SCHEDULE_TEMPLATES: ScheduleTemplate[] = [GENERIC_EPC, HYDRO_EPC];

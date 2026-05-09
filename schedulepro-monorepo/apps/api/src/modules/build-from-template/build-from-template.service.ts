@@ -9,6 +9,8 @@ import {
   BuildFromTemplateRequestSchema,
   BuildFromTemplateResultSchema,
   ScheduleTemplateSummarySchema,
+  type BuildActivityOverride,
+  type BuildDependencyOverride,
   type BuildFromTemplateRequest,
   type BuildFromTemplateResult,
   type ScheduleTemplateSummary,
@@ -21,6 +23,7 @@ import {
   type InstantiatedActivity,
   type InstantiatedDependency,
   type InstantiatedSchedule,
+  type ScheduleTemplate,
 } from "@schedulepro/domain";
 
 import { BuildEngineClient } from "./scheduler-engine.client";
@@ -127,9 +130,21 @@ export class BuildFromTemplateService {
       );
     }
 
-    const schedule = instantiateTemplate(template, {
-      startDate: input.startDate,
-    });
+    // If the wizard sent inline edits, materialise the schedule
+    // from those instead of re-instantiating the template fresh.
+    // The template still seeds package metadata for the WBS rows.
+    let schedule: InstantiatedSchedule;
+    if (input.customActivities && input.customActivities.length > 0) {
+      schedule = this.scheduleFromOverrides(
+        input.customActivities,
+        input.customDependencies ?? [],
+        template
+      );
+    } else {
+      schedule = instantiateTemplate(template, {
+        startDate: input.startDate,
+      });
+    }
 
     // 1. Pin the project's startDate so CPM has an anchor.
     await prisma.project.update({
@@ -226,6 +241,91 @@ export class BuildFromTemplateService {
   }
 
   // ── Internals ─────────────────────────────────────────────
+
+  /**
+   * Build an InstantiatedSchedule from explicit activities +
+   * dependencies (the wizard's edit step). The template is still
+   * used to provide package metadata (display names) for any WBS
+   * codes that match — codes the user introduced themselves get
+   * a default name of the code.
+   */
+  private scheduleFromOverrides(
+    activities: BuildActivityOverride[],
+    dependencies: BuildDependencyOverride[],
+    template: ScheduleTemplate
+  ): InstantiatedSchedule {
+    const wbsByPackage: Record<string, string[]> = {};
+    const packageNameByCode = new Map<string, string>();
+    for (const p of template.packages) packageNameByCode.set(p.code, p.name);
+
+    const instActivities: InstantiatedActivity[] = activities.map((a) => ({
+      code: a.code,
+      wbsCode: a.wbsCode,
+      name: a.name,
+      duration: a.duration,
+      activityType: a.activityType,
+      responsibility: a.responsibility,
+      constraintType: a.constraintType,
+      constraintDate: a.constraintDate,
+      description: a.description,
+    }));
+
+    for (const a of instActivities) {
+      if (!wbsByPackage[a.wbsCode]) wbsByPackage[a.wbsCode] = [];
+      wbsByPackage[a.wbsCode].push(a.code);
+    }
+
+    // Preserve template package order; append any user-introduced
+    // package codes at the end so we don't drop activities that
+    // reference unknown WBS codes.
+    const seenCodes = new Set<string>();
+    const packageMeta: { code: string; name: string }[] = [];
+    for (const p of template.packages) {
+      if (wbsByPackage[p.code]) {
+        packageMeta.push({ code: p.code, name: p.name });
+        seenCodes.add(p.code);
+      }
+    }
+    for (const code of Object.keys(wbsByPackage)) {
+      if (seenCodes.has(code)) continue;
+      packageMeta.push({
+        code,
+        name: packageNameByCode.get(code) ?? code,
+      });
+    }
+
+    const instDependencies: InstantiatedDependency[] = dependencies.map((d) => ({
+      predecessorCode: d.predecessorCode,
+      successorCode: d.successorCode,
+      type: d.type,
+      lagDays: d.lagDays,
+      description: d.description,
+    }));
+
+    // Project finish: prefer the template's named anchor if it
+    // still exists in the activity set; else the activity with no
+    // outgoing dependency that ends latest by name (project-end
+    // milestones live at the end of every sane EPC schedule).
+    let projectFinishCode = template.projectFinishCode;
+    if (!instActivities.some((a) => a.code === projectFinishCode)) {
+      const successors = new Set(
+        instDependencies.map((d) => d.predecessorCode)
+      );
+      const openEnds = instActivities.filter((a) => !successors.has(a.code));
+      projectFinishCode =
+        openEnds[openEnds.length - 1]?.code ??
+        instActivities[instActivities.length - 1]?.code ??
+        template.projectFinishCode;
+    }
+
+    return {
+      activities: instActivities,
+      dependencies: instDependencies,
+      wbsByPackage,
+      packageMeta,
+      projectFinishCode,
+    };
+  }
 
   private async persistSchedule(
     projectId: string,

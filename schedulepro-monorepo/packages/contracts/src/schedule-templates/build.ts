@@ -22,6 +22,34 @@ import { z } from "zod";
 export const ScheduleTemplateIdSchema = z.enum(["generic-epc", "hydro-epc"]);
 export type ScheduleTemplateId = z.infer<typeof ScheduleTemplateIdSchema>;
 
+/**
+ * Inline activity/dependency overrides — the wizard's edit step
+ * sends the user's customised list back to the API instead of
+ * re-instantiating the template fresh. Validated as the same shape
+ * the domain instantiator emits so the service can use it directly.
+ */
+export const BuildActivityOverrideSchema = z.object({
+  code: z.string().min(1),
+  wbsCode: z.string().min(1),
+  name: z.string().min(1),
+  duration: z.number().int().min(0),
+  activityType: z.enum(["task", "milestone", "loe", "summary"]),
+  responsibility: z.enum(["contractor", "employer", "neutral", "by_others"]),
+  constraintType: z
+    .enum(["asap", "alap", "snet", "snlt", "fnet", "fnlt", "mso", "mfo"])
+    .optional(),
+  constraintDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  description: z.string().optional(),
+});
+
+export const BuildDependencyOverrideSchema = z.object({
+  predecessorCode: z.string().min(1),
+  successorCode: z.string().min(1),
+  type: z.enum(["fs", "ss", "ff", "sf"]),
+  lagDays: z.number().int(),
+  description: z.string().optional(),
+});
+
 export const BuildFromTemplateRequestSchema = z.object({
   /** Existing project id to populate. The endpoint refuses to
    *  overwrite if the project already has any activities, so
@@ -30,9 +58,18 @@ export const BuildFromTemplateRequestSchema = z.object({
   templateId: ScheduleTemplateIdSchema,
   /** ISO date 'YYYY-MM-DD'. Hard-constraint anchors resolve against this. */
   startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  /** When present, use these activities instead of instantiating the
+   *  named template. The template's WBS metadata is still used for
+   *  package naming. */
+  customActivities: z.array(BuildActivityOverrideSchema).optional(),
+  customDependencies: z.array(BuildDependencyOverrideSchema).optional(),
 });
 export type BuildFromTemplateRequest = z.infer<
   typeof BuildFromTemplateRequestSchema
+>;
+export type BuildActivityOverride = z.infer<typeof BuildActivityOverrideSchema>;
+export type BuildDependencyOverride = z.infer<
+  typeof BuildDependencyOverrideSchema
 >;
 
 export const BuildFromTemplateResultSchema = z.object({
