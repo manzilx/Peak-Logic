@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { ApiClient } from "@schedulepro/sdk";
@@ -84,6 +84,11 @@ export function BuildFromScratchWizard({
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<BuildFromTemplateResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Critical-path activity codes from the editor's engine CPM —
+   *  used to colour critical nodes red in the dependency network. */
+  const [criticalCodes, setCriticalCodes] = useState<Set<string>>(
+    () => new Set()
+  );
 
   const apiClient = useMemo(
     () => new ApiClient(apiBaseUrl, { headers: DEV_HEADERS }),
@@ -172,12 +177,35 @@ export function BuildFromScratchWizard({
 
   const networkDiagram = useMemo(() => {
     if (!schedule) return "";
-    return renderDependencyGraph(schedule, { compact: true });
-  }, [schedule]);
+    // Step 4 = high-level overview (package collapse, fast).
+    // Step 5 = activity-level so the user sees every linkage they're
+    //          editing, with critical-path codes highlighted red.
+    //          Falls back to compact for very large schedules (>200
+    //          activities) so Mermaid doesn't choke.
+    const detailed = step === 5 && schedule.activities.length <= 200;
+    return renderDependencyGraph(schedule, {
+      compact: !detailed,
+      criticalCodes: detailed ? criticalCodes : undefined,
+    });
+  }, [schedule, step, criticalCodes]);
 
   // Steps 4 and 5 both want the network view; steps 1-3 + 6 want WBS.
   const activeView: View = step === 4 || step === 5 ? "network" : "wbs";
   const diagramSource = activeView === "network" ? networkDiagram : wbsDiagram;
+
+  /**
+   * Click handler for nodes in the dependency / WBS diagram. Scrolls
+   * the activity-editor row matching the clicked code into view and
+   * flashes its background so the user can see what got selected.
+   * No-op when the editor isn't mounted (steps other than 5).
+   */
+  const onNodeClick = useCallback((code: string) => {
+    const row = document.getElementById(`act-row-${code}`);
+    if (!row) return;
+    row.scrollIntoView({ behavior: "smooth", block: "center" });
+    row.classList.add("act-row-flash");
+    window.setTimeout(() => row.classList.remove("act-row-flash"), 1500);
+  }, []);
 
   const goNext = () =>
     setStep((s) => (s < 6 ? ((s + 1) as StepId) : s));
@@ -296,6 +324,7 @@ export function BuildFromScratchWizard({
               setEditedActivities(null);
               setEditedDependencies(null);
             }}
+            onCpmUpdate={setCriticalCodes}
           />
         )}
         {step === 6 && (
@@ -335,6 +364,10 @@ export function BuildFromScratchWizard({
           id={`build-${activeView}`}
           emptyMessage="Pick a template on the left to see the structure"
           className="build-mermaid"
+          title={
+            activeView === "wbs" ? "WBS Tree" : "Dependency Network"
+          }
+          onNodeClick={step === 5 ? onNodeClick : undefined}
         />
       </section>
     </div>
@@ -562,6 +595,7 @@ function Step5Editor({
   startDate,
   onApply,
   onResetToTemplate,
+  onCpmUpdate,
 }: {
   schedule: InstantiatedSchedule;
   edited: boolean;
@@ -572,6 +606,7 @@ function Step5Editor({
     dependencies: InstantiatedDependency[]
   ) => void;
   onResetToTemplate: () => void;
+  onCpmUpdate: (criticalCodes: Set<string>) => void;
 }) {
   return (
     <div>
@@ -580,8 +615,11 @@ function Step5Editor({
         Add, delete, or edit any activity. The right-hand columns
         (ES / EF / LS / LF / TF / FF) recompute live as you change
         durations or predecessors. Critical-path activities glow
-        red. Click <strong>Apply edits to preview</strong> to push
-        your changes into the Mermaid pane and the commit step.
+        red — both here and in the Dependency Network on the right.
+        Click a node in the diagram to jump to its row. Use the{" "}
+        <strong>⤢ expand</strong> button on the diagram to inspect
+        the full network. <strong>Apply edits to preview</strong>{" "}
+        pushes your changes into the commit step.
       </p>
       {edited && (
         <div style={editedBannerStyle}>
@@ -601,6 +639,7 @@ function Step5Editor({
         onApply={onApply}
         apiClient={apiClient}
         startDate={startDate}
+        onCpmUpdate={onCpmUpdate}
       />
     </div>
   );
@@ -752,9 +791,11 @@ const outerStyle: React.CSSProperties = {
 
 const layoutStyle: React.CSSProperties = {
   display: "grid",
-  // The form pane (1.4fr) gets more room than the preview (1fr) because
-  // step 5's spreadsheet needs horizontal space for 14 columns.
-  gridTemplateColumns: "180px 1.4fr 1fr",
+  // Steps panel (180px) + form (1.3fr) + diagram (1fr). Step 5's
+  // spreadsheet still gets the lion's share of horizontal space; the
+  // diagram pane has its own scroll + a fullscreen expand button for
+  // when the user wants to inspect the full network.
+  gridTemplateColumns: "180px 1.3fr 1fr",
   gap: "16px",
   padding: "16px 24px 80px",
   flex: 1,
@@ -809,6 +850,14 @@ const previewPaneStyle: React.CSSProperties = {
   display: "flex",
   flexDirection: "column",
   gap: "8px",
+  // Sticky so the dependency network stays visible while the user
+  // scrolls a long activity table on step 5. Sits below the top
+  // project header (~50px) plus a little breathing room.
+  position: "sticky",
+  top: 64,
+  alignSelf: "flex-start",
+  maxHeight: "calc(100vh - 160px)",
+  overflow: "hidden",
 };
 
 const previewHeaderStyle: React.CSSProperties = {

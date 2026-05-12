@@ -487,3 +487,13 @@ h1, h2, h3, h4 {
 .empty-state p {
   margin: 0.5rem 0 0;
 }
+
+/* Flash highlight for build-from-scratch activity rows when a node
+   in the dependency network is clicked. */
+@keyframes act-row-flash {
+  0%   { background-color: #fde68a; }
+  100% { background-color: transparent; }
+}
+.act-row-flash {
+  animation: act-row-flash 1.5s ease-out;
+}

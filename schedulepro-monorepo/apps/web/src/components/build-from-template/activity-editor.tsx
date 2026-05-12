@@ -56,6 +56,13 @@ export interface ActivityEditorProps {
   apiClient: ApiClient;
   /** Project start date — used as the engine's anchor for ES/EF. */
   startDate: string;
+  /**
+   * Fired after every successful engine CPM call. The wizard uses
+   * this to colour critical activities red in the right-pane
+   * Mermaid diagram so the visualisation stays in sync with the
+   * editor's float computation.
+   */
+  onCpmUpdate?: (criticalCodes: Set<string>) => void;
 }
 
 interface DisplayCpm {
@@ -131,6 +138,7 @@ export function ActivityEditor({
   onApply,
   apiClient,
   startDate,
+  onCpmUpdate,
 }: ActivityEditorProps) {
   const [rows, setRows] = useState<Row[]>(() =>
     rowsFromState(initialActivities, initialDependencies)
@@ -193,6 +201,7 @@ export function ActivityEditor({
       setEngineCpm(new Map());
       setEngineProjectFinish(null);
       setCpmSource("idle");
+      onCpmUpdate?.(new Set());
       return;
     }
 
@@ -248,11 +257,24 @@ export function ActivityEditor({
         setEngineProjectFinish(result.projectFinish);
         setCpmSource("engine");
         setCyclic(false);
+        if (onCpmUpdate) {
+          const critical = new Set<string>();
+          for (const a of result.activities) if (a.isCritical) critical.add(a.id);
+          onCpmUpdate(critical);
+        }
       } catch (err) {
         // AbortError is expected — silent.
         if (err instanceof DOMException && err.name === "AbortError") return;
         setCpmSource("fallback");
         setCyclic(localCpm.cyclic);
+        // Fall back to local CPM's critical-path map.
+        if (onCpmUpdate) {
+          const critical = new Set<string>();
+          for (const [code, r] of localCpm.activities) {
+            if (r.isCritical) critical.add(code);
+          }
+          onCpmUpdate(critical);
+        }
       }
     }, 300);
 
@@ -260,7 +282,7 @@ export function ActivityEditor({
       clearTimeout(handle);
       controller.abort();
     };
-  }, [rows, dependencies, startDate, apiClient, localCpm.cyclic]);
+  }, [rows, dependencies, startDate, apiClient, localCpm, onCpmUpdate]);
 
   // Pick the displayed CPM per row: engine result if we have one,
   // otherwise the local fallback (with ES/EF/LS/LF rendered as
@@ -423,6 +445,8 @@ export function ActivityEditor({
               return (
                 <tr
                   key={r.code}
+                  id={`act-row-${r.code}`}
+                  data-row-code={r.code}
                   style={{
                     ...trStyle,
                     background: critical ? "#fef2f2" : undefined,
