@@ -397,13 +397,14 @@ export function ActivityEditor({
     );
   }
 
-  function addRow() {
-    // Generate a unique code: ACT-NNN starting after the highest
-    // existing ACT-* code (or 1).
+  function nextAutoCode(taken: Set<string>): string {
     let n = 1;
-    const taken = new Set(rows.map((r) => r.code));
     while (taken.has(`ACT-${String(n).padStart(3, "0")}`)) n += 1;
-    const code = `ACT-${String(n).padStart(3, "0")}`;
+    return `ACT-${String(n).padStart(3, "0")}`;
+  }
+
+  function addRow() {
+    const code = nextAutoCode(new Set(rows.map((r) => r.code)));
     const wbsCode = rows[0]?.wbsCode ?? "ACT";
     setRows((prev) => [
       ...prev,
@@ -417,6 +418,135 @@ export function ActivityEditor({
         predecessorsText: "",
       },
     ]);
+  }
+
+  /**
+   * Bulk-add rows from clipboard text. Accepts TSV (Excel paste) or
+   * CSV with columns: code, name, duration, [wbs], [predecessors].
+   * The first row is treated as a header if any column looks like
+   * one ('code', 'name', 'duration', etc.) — otherwise every line
+   * is a data row.
+   *
+   * - Missing columns are filled with sensible defaults.
+   * - Missing or duplicate codes are auto-generated as ACT-NNN.
+   * - Predecessor codes that don't resolve get the same red-border
+   *   treatment as typed ones, so the user can fix them after paste.
+   */
+  function bulkAddFromClipboardText(text: string) {
+    if (!text.trim()) return 0;
+    const lines = text
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (lines.length === 0) return 0;
+    // Detect tab vs comma based on the first line.
+    const delim = lines[0].includes("\t") ? "\t" : ",";
+    const split = (line: string) =>
+      line.split(delim).map((cell) => cell.trim());
+    const header = split(lines[0]).map((s) => s.toLowerCase());
+    const headerLike =
+      header.some((h) => ["code", "name", "duration", "wbs", "pred", "predecessors"].includes(h));
+    const dataLines = headerLike ? lines.slice(1) : lines;
+    // Column index map (defaults assume order: code, name, duration, wbs, preds).
+    const colIdx = headerLike
+      ? {
+          code: header.indexOf("code"),
+          name: header.indexOf("name"),
+          duration: header.indexOf("duration"),
+          wbs: ["wbs", "wbscode"].map((h) => header.indexOf(h)).find((i) => i >= 0) ?? -1,
+          preds:
+            ["preds", "predecessors", "pred"]
+              .map((h) => header.indexOf(h))
+              .find((i) => i >= 0) ?? -1,
+        }
+      : { code: 0, name: 1, duration: 2, wbs: 3, preds: 4 };
+
+    const taken = new Set(rows.map((r) => r.code));
+    const newRows: Row[] = [];
+    for (const line of dataLines) {
+      const cells = split(line);
+      let code = colIdx.code >= 0 ? cells[colIdx.code]?.trim() : "";
+      if (!code || taken.has(code)) {
+        code = nextAutoCode(taken);
+      }
+      taken.add(code);
+      const name =
+        (colIdx.name >= 0 ? cells[colIdx.name]?.trim() : "") || "New activity";
+      const durRaw = colIdx.duration >= 0 ? cells[colIdx.duration]?.trim() : "";
+      const duration = Math.max(0, parseInt(durRaw, 10) || 0);
+      const wbsCode =
+        (colIdx.wbs >= 0 ? cells[colIdx.wbs]?.trim() : "") ||
+        rows[0]?.wbsCode ||
+        "ACT";
+      const predecessorsText =
+        (colIdx.preds >= 0 ? cells[colIdx.preds]?.trim() : "") || "";
+      newRows.push({
+        code,
+        wbsCode,
+        name,
+        duration,
+        activityType: "task",
+        responsibility: "contractor",
+        predecessorsText,
+      });
+    }
+    if (newRows.length > 0) {
+      setRows((prev) => [...prev, ...newRows]);
+    }
+    return newRows.length;
+  }
+
+  async function pasteFromClipboard() {
+    try {
+      const text = await navigator.clipboard.readText();
+      const added = bulkAddFromClipboardText(text);
+      if (added === 0) {
+        window.alert(
+          "Nothing to paste — copy activity rows from Excel or a CSV first."
+        );
+      }
+    } catch {
+      window.alert(
+        "Clipboard read failed. Paste your activities directly into the dialog instead."
+      );
+      const text = window.prompt(
+        "Paste your rows here (TSV or CSV). Columns: code, name, duration, wbs, predecessors. First line can be a header."
+      );
+      if (text) bulkAddFromClipboardText(text);
+    }
+  }
+
+  /**
+   * Chain the currently-selected rows FS+0 in the order they were
+   * selected. Each row after the first picks up the previous as a
+   * predecessor (appended to the existing predecessors text, never
+   * overwritten). No-op for fewer than 2 selections.
+   */
+  function autoLinkSelected() {
+    if (selectedCodes.length < 2) return;
+    setRows((prev) =>
+      prev.map((r) => {
+        const idx = selectedCodes.indexOf(r.code);
+        if (idx <= 0) return r;
+        const predCode = selectedCodes[idx - 1];
+        // Skip if this predecessor is already in the field.
+        const current = r.predecessorsText.trim();
+        if (current.split(/\s*,\s*/).includes(predCode)) return r;
+        const next = current ? `${current}, ${predCode}` : predCode;
+        return { ...r, predecessorsText: next };
+      })
+    );
+  }
+
+  /** Selection tracking for auto-link. Click row checkbox to add. */
+  const [selectedCodes, setSelectedCodes] = useState<string[]>([]);
+  function toggleSelect(code: string) {
+    setSelectedCodes((prev) =>
+      prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]
+    );
+  }
+  function clearSelection() {
+    setSelectedCodes([]);
   }
 
   /**
@@ -485,12 +615,51 @@ export function ActivityEditor({
         <button type="button" onClick={addRow} style={addBtnStyle}>
           + Add Activity
         </button>
+        <button
+          type="button"
+          onClick={pasteFromClipboard}
+          style={addBtnStyle}
+          title="Paste rows from Excel / Google Sheets / CSV (code, name, duration, wbs, predecessors)"
+        >
+          📋 Paste rows
+        </button>
+        <button
+          type="button"
+          onClick={autoLinkSelected}
+          style={
+            selectedCodes.length >= 2
+              ? linkBtnActiveStyle
+              : linkBtnInactiveStyle
+          }
+          disabled={selectedCodes.length < 2}
+          title={
+            selectedCodes.length < 2
+              ? "Select 2+ rows in order, then click to chain them FS+0"
+              : `Chain ${selectedCodes.length} rows FS+0 in selection order`
+          }
+        >
+          ⛓ Link {selectedCodes.length > 0 ? `(${selectedCodes.length})` : "selected"}
+        </button>
+        {selectedCodes.length > 0 && (
+          <button
+            type="button"
+            onClick={clearSelection}
+            style={addBtnStyle}
+            title="Clear the row selection"
+          >
+            Clear
+          </button>
+        )}
       </div>
 
       <div style={tableScrollStyle}>
         <table style={tableStyle}>
           <thead>
             <tr style={theadRowStyle}>
+              <th
+                style={thStyle}
+                title="Select rows to auto-link them FS+0 in order"
+              ></th>
               <th style={thStyle}>Code</th>
               <th style={thStyle}>Name</th>
               <th style={thStyle}>WBS</th>
@@ -511,6 +680,8 @@ export function ActivityEditor({
             {filteredRows.map((r) => {
               const c = lookupCpm(r.code);
               const critical = c?.isCritical ?? false;
+              const selIdx = selectedCodes.indexOf(r.code);
+              const selected = selIdx >= 0;
               return (
                 <tr
                   key={r.code}
@@ -518,9 +689,26 @@ export function ActivityEditor({
                   data-row-code={r.code}
                   style={{
                     ...trStyle,
-                    background: critical ? "#fef2f2" : undefined,
+                    background: selected
+                      ? "#eff6ff"
+                      : critical
+                        ? "#fef2f2"
+                        : undefined,
                   }}
                 >
+                  <td style={tdStyle}>
+                    <label style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                      <input
+                        type="checkbox"
+                        checked={selected}
+                        onChange={() => toggleSelect(r.code)}
+                        title="Select for auto-link"
+                      />
+                      {selected && (
+                        <span style={selOrderBadgeStyle}>{selIdx + 1}</span>
+                      )}
+                    </label>
+                  </td>
                   <td style={tdCodeStyle}>{r.code}</td>
                   <td style={tdStyle}>
                     <input
@@ -639,8 +827,14 @@ export function ActivityEditor({
       <p style={legendStyle}>
         <strong>Predecessor syntax:</strong> comma-separated codes.{" "}
         <code>ENG-01</code> = FS+0, <code>ENG-01+5</code> = FS+5,{" "}
-        <code>ENG-01(SS)</code> = SS+0, <code>ENG-01(FF)+3</code> = FF+3.
-        ES/EF/LS/LF are working-day offsets from project start.
+        <code>ENG-01(SS)</code> = SS+0, <code>ENG-01(FF)+3</code> = FF+3.{" "}
+        ES/EF/LS/LF show real ISO dates when the engine answers
+        (✓ Engine CPM badge), or +Nd working-day offsets otherwise.{" "}
+        <br />
+        <strong>Bulk-add:</strong> paste from Excel / Google Sheets
+        with columns <em>code, name, duration, wbs, predecessors</em>.{" "}
+        <strong>Auto-link:</strong> tick the checkboxes in the order
+        you want them chained, then click ⛓ Link to FS+0-chain them.
       </p>
     </div>
   );
@@ -684,6 +878,31 @@ const addBtnStyle: React.CSSProperties = {
   cursor: "pointer",
   fontWeight: 600,
   fontSize: "0.85rem",
+};
+
+const linkBtnActiveStyle: React.CSSProperties = {
+  ...addBtnStyle,
+  background: "#0f766e",
+  color: "#fff",
+  borderColor: "#0f766e",
+};
+
+const linkBtnInactiveStyle: React.CSSProperties = {
+  ...addBtnStyle,
+  opacity: 0.6,
+  cursor: "not-allowed",
+};
+
+const selOrderBadgeStyle: React.CSSProperties = {
+  display: "inline-block",
+  minWidth: 18,
+  padding: "0 5px",
+  borderRadius: 9,
+  background: "#2563eb",
+  color: "#fff",
+  fontSize: "0.65rem",
+  fontWeight: 700,
+  textAlign: "center",
 };
 
 const tableScrollStyle: React.CSSProperties = {
