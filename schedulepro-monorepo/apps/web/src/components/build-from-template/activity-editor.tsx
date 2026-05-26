@@ -99,27 +99,40 @@ function depsToPredText(
 
 const PRED_RE = /^([A-Za-z0-9_-]+)(?:\(([A-Z]{2})\))?([+-]\d+)?$/;
 
+interface ParsedPredecessors {
+  deps: InstantiatedDependency[];
+  /** Tokens that failed regex parsing OR referenced a non-existent code. */
+  invalidTokens: string[];
+}
+
 function predTextToDeps(
   successorCode: string,
-  text: string
-): InstantiatedDependency[] {
-  if (!text.trim()) return [];
-  return text
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .map((token) => {
-      const m = token.match(PRED_RE);
-      if (!m) return null;
-      const [, code, type, lag] = m;
-      return {
-        predecessorCode: code,
-        successorCode,
-        type: (type?.toLowerCase() ?? "fs") as "fs" | "ss" | "ff" | "sf",
-        lagDays: lag ? parseInt(lag, 10) : 0,
-      };
-    })
-    .filter((d): d is InstantiatedDependency => d !== null);
+  text: string,
+  knownCodes?: Set<string>
+): ParsedPredecessors {
+  const result: ParsedPredecessors = { deps: [], invalidTokens: [] };
+  if (!text.trim()) return result;
+  for (const raw of text.split(",")) {
+    const token = raw.trim();
+    if (!token) continue;
+    const m = token.match(PRED_RE);
+    if (!m) {
+      result.invalidTokens.push(token);
+      continue;
+    }
+    const [, code, type, lag] = m;
+    if (knownCodes && !knownCodes.has(code)) {
+      result.invalidTokens.push(token);
+      continue;
+    }
+    result.deps.push({
+      predecessorCode: code,
+      successorCode,
+      type: (type?.toLowerCase() ?? "fs") as "fs" | "ss" | "ff" | "sf",
+      lagDays: lag ? parseInt(lag, 10) : 0,
+    });
+  }
+  return result;
 }
 
 function rowsFromState(
@@ -162,14 +175,30 @@ export function ActivityEditor({
   const [cyclic, setCyclic] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
+  /** Set of valid activity codes for predecessor validation. */
+  const codeSet = useMemo(() => new Set(rows.map((r) => r.code)), [rows]);
+
+  /** Per-row invalid-predecessor map for red-border feedback in the UI. */
+  const invalidByRow = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const r of rows) {
+      const parsed = predTextToDeps(r.code, r.predecessorsText, codeSet);
+      if (parsed.invalidTokens.length > 0) {
+        map.set(r.code, parsed.invalidTokens);
+      }
+    }
+    return map;
+  }, [rows, codeSet]);
+
   const dependencies = useMemo<InstantiatedDependency[]>(() => {
     const out: InstantiatedDependency[] = [];
     for (const r of rows) {
-      out.push(...predTextToDeps(r.code, r.predecessorsText));
+      const parsed = predTextToDeps(r.code, r.predecessorsText, codeSet);
+      out.push(...parsed.deps);
     }
     out.push(...extraDeps);
     return out;
-  }, [rows, extraDeps]);
+  }, [rows, extraDeps, codeSet]);
 
   // Local fallback CPM — recomputed on every change. Cheap; used to
   // populate the columns immediately while the engine call is in
@@ -233,8 +262,31 @@ export function ActivityEditor({
         projectStart: startDate,
         dataDate: null,
       };
+      // Retry the engine up to 2 times on transient network failure
+      // (cold-start, brief 5xx). 250ms + 750ms backoff. AbortError
+      // breaks out of the loop immediately.
+      async function fetchWithRetry() {
+        let lastErr: unknown = null;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            return await apiClient.runInlineCpm(payload, controller.signal);
+          } catch (err) {
+            if (err instanceof DOMException && err.name === "AbortError") {
+              throw err;
+            }
+            lastErr = err;
+            if (attempt < 2) {
+              await new Promise((resolve) =>
+                setTimeout(resolve, attempt === 0 ? 250 : 750)
+              );
+            }
+          }
+        }
+        throw lastErr;
+      }
+
       try {
-        const result = await apiClient.runInlineCpm(payload, controller.signal);
+        const result = await fetchWithRetry();
         if (controller.signal.aborted) return;
         if (result.status === "failed") {
           setCpmSource("fallback");
@@ -334,7 +386,7 @@ export function ActivityEditor({
         ...r,
         predecessorsText: depsToPredText(
           r.code,
-          predTextToDeps(r.code, r.predecessorsText).filter(
+          predTextToDeps(r.code, r.predecessorsText).deps.filter(
             (d) => d.predecessorCode !== code
           )
         ),
@@ -367,7 +419,13 @@ export function ActivityEditor({
     ]);
   }
 
-  function apply() {
+  /**
+   * Auto-lift edits to the wizard on a 250ms debounce. There's no
+   * "Apply" button anymore — every change you make flows through to
+   * the commit step and the Mermaid preview. The debounce stops a
+   * rapid-typing session from re-rendering the wizard on every key.
+   */
+  useEffect(() => {
     const activitiesOut: InstantiatedActivity[] = rows.map((r) => ({
       code: r.code,
       wbsCode: r.wbsCode,
@@ -379,11 +437,25 @@ export function ActivityEditor({
       constraintDate: r.constraintDate,
       description: r.description,
     }));
-    onApply(activitiesOut, dependencies);
-  }
+    const handle = window.setTimeout(() => {
+      onApply(activitiesOut, dependencies);
+    }, 250);
+    return () => window.clearTimeout(handle);
+  }, [rows, dependencies, onApply]);
+
+  const invalidCount = invalidByRow.size;
 
   return (
     <div style={editorRoot}>
+      {invalidCount > 0 && (
+        <div style={invalidBannerStyle}>
+          <strong>{invalidCount}</strong>{" "}
+          {invalidCount === 1 ? "activity has" : "activities have"} an
+          invalid predecessor reference. Fix the red-bordered cells —
+          the predecessor code must match an existing activity code in
+          this table.
+        </div>
+      )}
       <div style={toolbarStyle}>
         <input
           type="search"
@@ -412,9 +484,6 @@ export function ActivityEditor({
         </span>
         <button type="button" onClick={addRow} style={addBtnStyle}>
           + Add Activity
-        </button>
-        <button type="button" onClick={apply} style={applyBtnStyle}>
-          Apply edits to preview
         </button>
       </div>
 
@@ -514,7 +583,18 @@ export function ActivityEditor({
                         })
                       }
                       placeholder="e.g. ENG-01, PRO-02(SS)+5"
-                      style={{ ...inputStyle, width: 220 }}
+                      style={{
+                        ...inputStyle,
+                        width: 220,
+                        ...(invalidByRow.has(r.code)
+                          ? invalidInputStyle
+                          : {}),
+                      }}
+                      title={
+                        invalidByRow.get(r.code)
+                          ? `Unknown / malformed codes: ${invalidByRow.get(r.code)!.join(", ")}`
+                          : undefined
+                      }
                       spellCheck={false}
                     />
                   </td>
@@ -606,17 +686,6 @@ const addBtnStyle: React.CSSProperties = {
   fontSize: "0.85rem",
 };
 
-const applyBtnStyle: React.CSSProperties = {
-  padding: "8px 14px",
-  borderRadius: 6,
-  background: "#0f766e",
-  color: "#fff",
-  border: "none",
-  cursor: "pointer",
-  fontWeight: 600,
-  fontSize: "0.85rem",
-};
-
 const tableScrollStyle: React.CSSProperties = {
   maxHeight: "calc(100vh - 320px)",
   overflow: "auto",
@@ -684,6 +753,21 @@ const inputStyle: React.CSSProperties = {
   border: "1px solid transparent",
   fontSize: "0.8rem",
   background: "transparent",
+};
+
+const invalidInputStyle: React.CSSProperties = {
+  border: "1px solid #dc2626",
+  background: "#fef2f2",
+};
+
+const invalidBannerStyle: React.CSSProperties = {
+  padding: "8px 12px",
+  borderRadius: 6,
+  background: "#fef2f2",
+  border: "1px solid #fecaca",
+  color: "#991b1b",
+  fontSize: "0.8rem",
+  lineHeight: 1.5,
 };
 
 const critPillStyle: React.CSSProperties = {

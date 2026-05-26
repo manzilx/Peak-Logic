@@ -72,7 +72,22 @@ export class ApiClient {
       body: JSON.stringify(body)
     });
     if (!response.ok) {
-      throw new Error(`POST ${path} failed with ${response.status}`);
+      // NestJS errors return a JSON body like
+      //   { statusCode: 400, message: "Blank schedule requires…", error: "Bad Request" }
+      // Surface the message so the UI can render something useful
+      // instead of a generic "failed with 400".
+      const detail = await response
+        .clone()
+        .json()
+        .then((b: { message?: string | string[]; error?: string }) => {
+          if (Array.isArray(b.message)) return b.message.join("; ");
+          return b.message ?? b.error;
+        })
+        .catch(() => null);
+      const msg = detail
+        ? `${detail} (${response.status})`
+        : `POST ${path} failed with ${response.status}`;
+      throw new Error(msg);
     }
     return (await response.json()) as T;
   }

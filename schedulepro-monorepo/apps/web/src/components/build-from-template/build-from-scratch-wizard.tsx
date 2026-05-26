@@ -59,28 +59,88 @@ const STEPS: ReadonlyArray<{ id: StepId; label: string }> = [
  * pure-domain `instantiateTemplate` so the user sees the structure
  * BEFORE we write to the database — same code path the API runs.
  */
+/**
+ * localStorage key for the wizard's draft state, scoped per project.
+ * Persisting under the projectId means switching projects keeps each
+ * wizard's draft independent and a refresh never loses work.
+ *
+ * Bump the version suffix if the persisted shape ever changes so we
+ * can ignore legacy state safely.
+ */
+const DRAFT_KEY = (projectId: string) => `pl:bfs-draft:v1:${projectId}`;
+
+interface PersistedDraft {
+  step: StepId;
+  templateId: ScheduleTemplateId | null;
+  projectName: string;
+  startDate: string;
+  editedActivities: InstantiatedActivity[] | null;
+  editedDependencies: InstantiatedDependency[] | null;
+}
+
+function loadDraft(projectId: string): Partial<PersistedDraft> | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(DRAFT_KEY(projectId));
+    if (!raw) return null;
+    return JSON.parse(raw) as PersistedDraft;
+  } catch {
+    return null;
+  }
+}
+
+function saveDraft(projectId: string, draft: PersistedDraft) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(DRAFT_KEY(projectId), JSON.stringify(draft));
+  } catch {
+    // Quota exceeded or private browsing — silent fail (draft just won't survive refresh).
+  }
+}
+
+function clearDraft(projectId: string) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(DRAFT_KEY(projectId));
+  } catch {
+    // ignore
+  }
+}
+
 export function BuildFromScratchWizard({
   projectId,
   apiBaseUrl,
 }: BuildFromScratchWizardProps) {
   const router = useRouter();
 
-  const [step, setStep] = useState<StepId>(1);
+  // Hydrate from localStorage on first render so a refresh restores
+  // the draft. `useState` with a function initialiser runs the load
+  // exactly once and the result is the initial state value.
+  const initial = useMemo<Partial<PersistedDraft>>(
+    () => loadDraft(projectId) ?? {},
+    [projectId]
+  );
+
+  const [step, setStep] = useState<StepId>(initial.step ?? 1);
   const [templateId, setTemplateId] = useState<ScheduleTemplateId | null>(
-    null
+    initial.templateId ?? null
   );
   const [templates, setTemplates] = useState<ScheduleTemplateSummary[]>([]);
-  const [projectName, setProjectName] = useState("");
-  const [startDate, setStartDate] = useState(() => {
-    const t = new Date();
-    return t.toISOString().slice(0, 10);
-  });
-  /** When the user applies edits in step 5, these override what
-   *  the API would otherwise instantiate from the template. */
-  const [editedActivities, setEditedActivities] =
-    useState<InstantiatedActivity[] | null>(null);
-  const [editedDependencies, setEditedDependencies] =
-    useState<InstantiatedDependency[] | null>(null);
+  const [projectName, setProjectName] = useState<string>(
+    initial.projectName ?? ""
+  );
+  const [startDate, setStartDate] = useState<string>(
+    initial.startDate ?? new Date().toISOString().slice(0, 10)
+  );
+  /** When the user has edited activities in step 5, these override
+   *  what the API would otherwise instantiate from the template.
+   *  Lifted live from the editor (no "Apply edits" button needed). */
+  const [editedActivities, setEditedActivities] = useState<
+    InstantiatedActivity[] | null
+  >(initial.editedActivities ?? null);
+  const [editedDependencies, setEditedDependencies] = useState<
+    InstantiatedDependency[] | null
+  >(initial.editedDependencies ?? null);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<BuildFromTemplateResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -89,6 +149,40 @@ export function BuildFromScratchWizard({
   const [criticalCodes, setCriticalCodes] = useState<Set<string>>(
     () => new Set()
   );
+  /** Small "Saved" indicator state. Flips back to idle after 1.2s. */
+  const [savedFlash, setSavedFlash] = useState(false);
+  /** Bumped on Reset to force ActivityEditor to remount with fresh
+   *  initial state (its local `rows` is seeded only on mount). */
+  const [editorRevision, setEditorRevision] = useState(0);
+
+  // Debounced autosave to localStorage on any state change. Keeps the
+  // wizard always-recoverable — a refresh or accidental close never
+  // costs the user their work. 400ms debounce so rapid typing in the
+  // editor doesn't thrash the storage write.
+  useEffect(() => {
+    const draft: PersistedDraft = {
+      step,
+      templateId,
+      projectName,
+      startDate,
+      editedActivities,
+      editedDependencies,
+    };
+    const handle = window.setTimeout(() => {
+      saveDraft(projectId, draft);
+      setSavedFlash(true);
+      window.setTimeout(() => setSavedFlash(false), 1200);
+    }, 400);
+    return () => window.clearTimeout(handle);
+  }, [
+    projectId,
+    step,
+    templateId,
+    projectName,
+    startDate,
+    editedActivities,
+    editedDependencies,
+  ]);
 
   const apiClient = useMemo(
     () => new ApiClient(apiBaseUrl, { headers: DEV_HEADERS }),
@@ -207,10 +301,31 @@ export function BuildFromScratchWizard({
     window.setTimeout(() => row.classList.remove("act-row-flash"), 1500);
   }, []);
 
-  const goNext = () =>
-    setStep((s) => (s < 6 ? ((s + 1) as StepId) : s));
-  const goBack = () =>
-    setStep((s) => (s > 1 ? ((s - 1) as StepId) : s));
+  /**
+   * Blank-mode users get steps 3 and 4 skipped — there's nothing to
+   * preview when the schedule starts empty. The transition is 2 → 5
+   * and 5 → 2 for back. Template-mode users get the full 1-6 walk.
+   */
+  const isBlankMode = templateId === "blank";
+  function nextStep(s: StepId): StepId {
+    if (s === 2 && isBlankMode) return 5;
+    return (s < 6 ? s + 1 : s) as StepId;
+  }
+  function prevStep(s: StepId): StepId {
+    if (s === 5 && isBlankMode) return 2;
+    return (s > 1 ? s - 1 : s) as StepId;
+  }
+  const goNext = () => setStep((s) => nextStep(s));
+  const goBack = () => setStep((s) => prevStep(s));
+  /** Click-to-jump from the wizard sidebar. Each step has its own
+   *  precondition — picking a template before step 2, etc — so we
+   *  only allow forward jumps when prior steps are satisfied. */
+  function jumpToStep(target: StepId) {
+    if (target > 1 && !canProceedStep1) return;
+    if (target > 2 && !canProceedStep2) return;
+    if (isBlankMode && (target === 3 || target === 4)) return;
+    setStep(target);
+  }
 
   async function handleCommit() {
     if (!templateId) return;
@@ -246,11 +361,30 @@ export function BuildFromScratchWizard({
         ...(customDependencies ? { customDependencies } : {}),
       });
       setResult(res);
+      // Successful commit — clear the draft so re-opening the
+      // wizard starts fresh. We only do this on success; failed
+      // commits keep the draft so the user can retry without
+      // re-entering everything.
+      clearDraft(projectId);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSubmitting(false);
     }
+  }
+
+  /** Discard all wizard state and start over. */
+  function discardDraft() {
+    if (!window.confirm("Discard all your edits and start over?")) return;
+    clearDraft(projectId);
+    setStep(1);
+    setTemplateId(null);
+    setProjectName("");
+    setStartDate(new Date().toISOString().slice(0, 10));
+    setEditedActivities(null);
+    setEditedDependencies(null);
+    setError(null);
+    setResult(null);
   }
 
   const canProceedStep1 = templateId !== null;
@@ -270,22 +404,57 @@ export function BuildFromScratchWizard({
     <div style={layoutStyle}>
       {/* ── Pane 1: Steps ─── */}
       <aside style={stepsPaneStyle}>
-        <h3 style={paneHeaderStyle}>Wizard</h3>
+        <div style={paneHeaderRowStyle}>
+          <h3 style={paneHeaderStyle}>Wizard</h3>
+          {savedFlash && <span style={savedBadgeStyle}>Saved</span>}
+        </div>
         <ol style={stepsListStyle}>
-          {STEPS.map((s) => (
-            <li
-              key={s.id}
-              style={{
-                ...stepItemStyle,
-                ...(step === s.id ? stepActiveStyle : {}),
-                ...(step > s.id ? stepDoneStyle : {}),
-              }}
-            >
-              <span style={stepNumStyle}>{step > s.id ? "✓" : s.id}</span>
-              {s.label}
-            </li>
-          ))}
+          {STEPS.map((s) => {
+            // A step is reachable if it's the current step, an
+            // already-visited step, or a future step whose prereqs
+            // are satisfied. Blank-mode hides the preview steps.
+            const skippedInBlank =
+              isBlankMode && (s.id === 3 || s.id === 4);
+            const reachable =
+              !skippedInBlank &&
+              (s.id <= step ||
+                (s.id === 2 && canProceedStep1) ||
+                (s.id >= 3 && canProceedStep1 && canProceedStep2));
+            return (
+              <li
+                key={s.id}
+                onClick={() => reachable && jumpToStep(s.id)}
+                style={{
+                  ...stepItemStyle,
+                  ...(step === s.id ? stepActiveStyle : {}),
+                  ...(step > s.id ? stepDoneStyle : {}),
+                  ...(reachable
+                    ? { cursor: "pointer" }
+                    : { opacity: 0.4, cursor: "not-allowed" }),
+                  ...(skippedInBlank ? { textDecoration: "line-through" } : {}),
+                }}
+                title={
+                  skippedInBlank
+                    ? "Skipped in blank mode (nothing to preview)"
+                    : reachable
+                      ? "Jump to this step"
+                      : "Complete earlier steps first"
+                }
+              >
+                <span style={stepNumStyle}>{step > s.id ? "✓" : s.id}</span>
+                {s.label}
+              </li>
+            );
+          })}
         </ol>
+        <button
+          type="button"
+          onClick={discardDraft}
+          style={discardBtnStyle}
+          title="Discard all edits and reset the wizard"
+        >
+          Discard draft
+        </button>
       </aside>
 
       {/* ── Pane 2: Form ── */}
@@ -313,7 +482,7 @@ export function BuildFromScratchWizard({
         {step === 5 && schedule && (
           <Step5Editor
             schedule={schedule}
-            edited={editedActivities !== null}
+            isBlankMode={isBlankMode}
             apiClient={apiClient}
             startDate={startDate}
             onApply={(activities, dependencies) => {
@@ -323,8 +492,10 @@ export function BuildFromScratchWizard({
             onResetToTemplate={() => {
               setEditedActivities(null);
               setEditedDependencies(null);
+              setEditorRevision((v) => v + 1);
             }}
             onCpmUpdate={setCriticalCodes}
+            editorRevision={editorRevision}
           />
         )}
         {step === 6 && (
@@ -342,6 +513,7 @@ export function BuildFromScratchWizard({
               router.push(`/projects/${projectId}/activities`)
             }
             onJumpToEditor={() => setStep(5)}
+            onRetry={handleCommit}
           />
         )}
       </section>
@@ -405,7 +577,7 @@ export function BuildFromScratchWizard({
             style={btnPrimaryStyle}
             title={
               !blankReadyToCommit
-                ? "Blank schedules need at least one activity — go back to step 5, add activities, and click 'Apply edits to preview'."
+                ? "Blank schedules need at least one activity — go back to step 5 and add at least one row."
                 : undefined
             }
           >
@@ -590,15 +762,16 @@ function Step4({
 
 function Step5Editor({
   schedule,
-  edited,
+  isBlankMode,
   apiClient,
   startDate,
   onApply,
   onResetToTemplate,
   onCpmUpdate,
+  editorRevision,
 }: {
   schedule: InstantiatedSchedule;
-  edited: boolean;
+  isBlankMode: boolean;
   apiClient: ApiClient;
   startDate: string;
   onApply: (
@@ -607,6 +780,7 @@ function Step5Editor({
   ) => void;
   onResetToTemplate: () => void;
   onCpmUpdate: (criticalCodes: Set<string>) => void;
+  editorRevision: number;
 }) {
   return (
     <div>
@@ -616,24 +790,26 @@ function Step5Editor({
         (ES / EF / LS / LF / TF / FF) recompute live as you change
         durations or predecessors. Critical-path activities glow
         red — both here and in the Dependency Network on the right.
-        Click a node in the diagram to jump to its row. Use the{" "}
-        <strong>⤢ expand</strong> button on the diagram to inspect
-        the full network. <strong>Apply edits to preview</strong>{" "}
-        pushes your changes into the commit step.
+        Click a node in the diagram to jump to its row. Edits are
+        saved as you type — refresh and they&apos;re still here.
       </p>
-      {edited && (
-        <div style={editedBannerStyle}>
-          <span>You have unsaved edits applied to the preview.</span>
+      {/* Reset-to-template only makes sense when there's a template
+          underneath; blank mode has nothing to reset to. Inline as
+          a small button rather than an alarming yellow banner. */}
+      {!isBlankMode && (
+        <div style={resetRowStyle}>
           <button
             type="button"
             onClick={onResetToTemplate}
             style={btnSecondaryStyle}
+            title="Discard your edits and restore the template's activities"
           >
-            Reset to template
+            ↺ Reset to template
           </button>
         </div>
       )}
       <ActivityEditor
+        key={`editor-${editorRevision}`}
         initialActivities={schedule.activities}
         initialDependencies={schedule.dependencies}
         onApply={onApply}
@@ -657,6 +833,7 @@ function Step6Commit({
   error,
   onGoToActivities,
   onJumpToEditor,
+  onRetry,
 }: {
   templateId: string | null;
   projectName: string;
@@ -669,6 +846,7 @@ function Step6Commit({
   error: string | null;
   onGoToActivities: () => void;
   onJumpToEditor: () => void;
+  onRetry: () => void;
 }) {
   return (
     <div>
@@ -686,8 +864,8 @@ function Step6Commit({
           <strong>Empty schedule</strong>
           <p style={{ margin: "4px 0 8px" }}>
             You picked &ldquo;Start Blank&rdquo; but haven&apos;t added
-            any activities yet. Go to step 5, add activities, and click
-            <strong> Apply edits to preview</strong>.
+            any activities yet. Open the editor and add at least one
+            activity — your edits save as you type.
           </p>
           <button
             type="button"
@@ -734,7 +912,15 @@ function Step6Commit({
       {error && (
         <div style={errorBlockStyle}>
           <strong>Build failed</strong>
-          <p>{error}</p>
+          <p style={{ margin: "4px 0 8px" }}>{error}</p>
+          <button
+            type="button"
+            onClick={onRetry}
+            disabled={submitting}
+            style={btnPrimaryStyle}
+          >
+            {submitting ? "Retrying…" : "Retry"}
+          </button>
         </div>
       )}
 
@@ -821,18 +1007,10 @@ const navStepLabelStyle: React.CSSProperties = {
   fontWeight: 500,
 };
 
-const editedBannerStyle: React.CSSProperties = {
+const resetRowStyle: React.CSSProperties = {
   display: "flex",
-  justifyContent: "space-between",
-  alignItems: "center",
-  gap: 12,
-  padding: "8px 12px",
-  marginBottom: 12,
-  borderRadius: 6,
-  background: "#fef3c7",
-  border: "1px solid #fcd34d",
-  color: "#78350f",
-  fontSize: "0.85rem",
+  justifyContent: "flex-end",
+  marginBottom: 8,
 };
 
 const stepsPaneStyle: React.CSSProperties = {
@@ -877,6 +1055,38 @@ const paneHeaderStyle: React.CSSProperties = {
   textTransform: "uppercase",
   letterSpacing: "0.05em",
   color: "#475569",
+};
+
+const paneHeaderRowStyle: React.CSSProperties = {
+  display: "flex",
+  justifyContent: "space-between",
+  alignItems: "center",
+  gap: 8,
+};
+
+const savedBadgeStyle: React.CSSProperties = {
+  fontSize: "0.65rem",
+  padding: "2px 6px",
+  borderRadius: 10,
+  background: "#d1fae5",
+  color: "#065f46",
+  fontWeight: 700,
+  letterSpacing: "0.04em",
+  textTransform: "uppercase",
+  animation: "fade-out 1.2s ease-out",
+};
+
+const discardBtnStyle: React.CSSProperties = {
+  marginTop: 16,
+  width: "100%",
+  padding: "6px 8px",
+  fontSize: "0.7rem",
+  borderRadius: 6,
+  border: "1px solid #fecaca",
+  background: "#fef2f2",
+  color: "#991b1b",
+  cursor: "pointer",
+  fontWeight: 600,
 };
 
 const stepsListStyle: React.CSSProperties = {
