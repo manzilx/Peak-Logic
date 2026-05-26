@@ -58,11 +58,15 @@ export interface ActivityEditorProps {
   startDate: string;
   /**
    * Fired after every successful engine CPM call. The wizard uses
-   * this to colour critical activities red in the right-pane
-   * Mermaid diagram so the visualisation stays in sync with the
-   * editor's float computation.
+   * this to render rich activity cards in the right-pane network
+   * diagram (React Flow) — ES/EF dates, critical-path styling,
+   * float — all driven from the same engine result the editor
+   * displays.
    */
-  onCpmUpdate?: (criticalCodes: Set<string>) => void;
+  onCpmUpdate?: (
+    criticalCodes: Set<string>,
+    cpmByCode: Map<string, DisplayCpm>
+  ) => void;
 }
 
 interface DisplayCpm {
@@ -230,7 +234,7 @@ export function ActivityEditor({
       setEngineCpm(new Map());
       setEngineProjectFinish(null);
       setCpmSource("idle");
-      onCpmUpdate?.(new Set());
+      onCpmUpdate?.(new Set(), new Map());
       return;
     }
 
@@ -312,20 +316,33 @@ export function ActivityEditor({
         if (onCpmUpdate) {
           const critical = new Set<string>();
           for (const a of result.activities) if (a.isCritical) critical.add(a.id);
-          onCpmUpdate(critical);
+          onCpmUpdate(critical, next);
         }
       } catch (err) {
         // AbortError is expected — silent.
         if (err instanceof DOMException && err.name === "AbortError") return;
         setCpmSource("fallback");
         setCyclic(localCpm.cyclic);
-        // Fall back to local CPM's critical-path map.
+        // Fall back to local CPM's critical-path map. We synthesise
+        // a DisplayCpm-shaped map (with working-day offset strings)
+        // so the right-pane diagram still gets float info even when
+        // the engine is unreachable.
         if (onCpmUpdate) {
           const critical = new Set<string>();
+          const cpm = new Map<string, DisplayCpm>();
           for (const [code, r] of localCpm.activities) {
             if (r.isCritical) critical.add(code);
+            cpm.set(code, {
+              earlyStart: `+${r.earlyStart}d`,
+              earlyFinish: `+${r.earlyFinish}d`,
+              lateStart: `+${r.lateStart}d`,
+              lateFinish: `+${r.lateFinish}d`,
+              totalFloat: r.totalFloat,
+              freeFloat: r.freeFloat,
+              isCritical: r.isCritical,
+            });
           }
-          onCpmUpdate(critical);
+          onCpmUpdate(critical, cpm);
         }
       }
     }, 300);

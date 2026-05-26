@@ -24,6 +24,7 @@ import {
 } from "@schedulepro/domain";
 
 import { ActivityEditor } from "./activity-editor";
+import { ActivityFlow, type FlowActivityCpm } from "./activity-flow";
 import { MermaidDiagram } from "./mermaid-diagram";
 
 const DEV_HEADERS: Record<string, string> = {
@@ -148,6 +149,11 @@ export function BuildFromScratchWizard({
    *  used to colour critical nodes red in the dependency network. */
   const [criticalCodes, setCriticalCodes] = useState<Set<string>>(
     () => new Set()
+  );
+  /** Full CPM map (code → ES/EF/LS/LF/TF/FF/critical) lifted from the
+   *  editor so the React Flow graph can render rich activity cards. */
+  const [cpmByCode, setCpmByCode] = useState<Map<string, FlowActivityCpm>>(
+    () => new Map()
   );
   /** Small "Saved" indicator state. Flips back to idle after 1.2s. */
   const [savedFlash, setSavedFlash] = useState(false);
@@ -494,7 +500,10 @@ export function BuildFromScratchWizard({
               setEditedDependencies(null);
               setEditorRevision((v) => v + 1);
             }}
-            onCpmUpdate={setCriticalCodes}
+            onCpmUpdate={(critical, full) => {
+              setCriticalCodes(critical);
+              setCpmByCode(full);
+            }}
             editorRevision={editorRevision}
           />
         )}
@@ -518,7 +527,10 @@ export function BuildFromScratchWizard({
         )}
       </section>
 
-      {/* ── Pane 3: Live Mermaid preview (moved here to keep 3-col grid) ── */}
+      {/* ── Pane 3: Live preview ──
+          Step 5 → React Flow (rich, interactive activity cards from
+          the engine CPM data). Other steps → Mermaid WBS or compact
+          network preview. */}
       <section style={previewPaneStyle}>
         <div style={previewHeaderStyle}>
           <h3 style={paneHeaderStyle}>
@@ -531,16 +543,30 @@ export function BuildFromScratchWizard({
             </span>
           )}
         </div>
-        <MermaidDiagram
-          source={diagramSource}
-          id={`build-${activeView}`}
-          emptyMessage="Pick a template on the left to see the structure"
-          className="build-mermaid"
-          title={
-            activeView === "wbs" ? "WBS Tree" : "Dependency Network"
-          }
-          onNodeClick={step === 5 ? onNodeClick : undefined}
-        />
+        {step === 5 && schedule ? (
+          <FullscreenWrapper title="Dependency Network">
+            {(fullscreen) => (
+              <ActivityFlow
+                activities={schedule.activities}
+                dependencies={schedule.dependencies}
+                cpmByCode={cpmByCode}
+                onNodeClick={onNodeClick}
+                fullscreen={fullscreen}
+              />
+            )}
+          </FullscreenWrapper>
+        ) : (
+          <MermaidDiagram
+            source={diagramSource}
+            id={`build-${activeView}`}
+            emptyMessage="Pick a template on the left to see the structure"
+            className="build-mermaid"
+            title={
+              activeView === "wbs" ? "WBS Tree" : "Dependency Network"
+            }
+            onNodeClick={step === 5 ? onNodeClick : undefined}
+          />
+        )}
       </section>
     </div>
 
@@ -779,7 +805,10 @@ function Step5Editor({
     dependencies: InstantiatedDependency[]
   ) => void;
   onResetToTemplate: () => void;
-  onCpmUpdate: (criticalCodes: Set<string>) => void;
+  onCpmUpdate: (
+    criticalCodes: Set<string>,
+    cpmByCode: Map<string, FlowActivityCpm>
+  ) => void;
   editorRevision: number;
 }) {
   return (
@@ -818,6 +847,71 @@ function Step5Editor({
         onCpmUpdate={onCpmUpdate}
       />
     </div>
+  );
+}
+
+/**
+ * Generic wrapper that adds a ⤢ expand button to any child render
+ * function and opens its content in a near-fullscreen overlay when
+ * clicked. Used to give ActivityFlow the same fullscreen UX
+ * MermaidDiagram has built-in.
+ */
+function FullscreenWrapper({
+  title,
+  children,
+}: {
+  title: string;
+  children: (fullscreen: boolean) => React.ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setExpanded(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [expanded]);
+
+  return (
+    <>
+      <div style={fullscreenWrapStyle}>
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          style={expandBtnStyle}
+          title="Open fullscreen"
+          aria-label="Open fullscreen"
+        >
+          ⤢
+        </button>
+        {children(false)}
+      </div>
+      {expanded && (
+        <div
+          style={overlayBackdropStyle}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setExpanded(false);
+          }}
+        >
+          <div style={overlayPanelStyle}>
+            <header style={overlayHeaderStyle}>
+              <strong>{title}</strong>
+              <button
+                type="button"
+                onClick={() => setExpanded(false)}
+                style={closeBtnStyle}
+                aria-label="Close fullscreen"
+              >
+                ×
+              </button>
+            </header>
+            <div style={overlayBodyStyle}>{children(true)}</div>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -985,6 +1079,74 @@ const layoutStyle: React.CSSProperties = {
   gap: "16px",
   padding: "16px 24px 80px",
   flex: 1,
+};
+
+// Fullscreen overlay styles — shared by FullscreenWrapper.
+const fullscreenWrapStyle: React.CSSProperties = {
+  position: "relative",
+  width: "100%",
+};
+
+const expandBtnStyle: React.CSSProperties = {
+  position: "absolute",
+  top: 8,
+  right: 8,
+  zIndex: 2,
+  width: 28,
+  height: 28,
+  borderRadius: 6,
+  border: "1px solid #cbd5e1",
+  background: "#ffffff",
+  color: "#0f172a",
+  fontSize: 14,
+  fontWeight: 700,
+  cursor: "pointer",
+  boxShadow: "0 1px 4px rgba(15, 23, 42, 0.08)",
+};
+
+const overlayBackdropStyle: React.CSSProperties = {
+  position: "fixed",
+  inset: 0,
+  background: "rgba(15, 23, 42, 0.55)",
+  zIndex: 1000,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  padding: "20px",
+};
+
+const overlayPanelStyle: React.CSSProperties = {
+  width: "min(96vw, 1600px)",
+  height: "min(94vh, 1000px)",
+  background: "#ffffff",
+  borderRadius: 12,
+  boxShadow: "0 24px 64px rgba(15, 23, 42, 0.4)",
+  display: "flex",
+  flexDirection: "column",
+};
+
+const overlayHeaderStyle: React.CSSProperties = {
+  display: "flex",
+  justifyContent: "space-between",
+  alignItems: "center",
+  padding: "12px 16px",
+  borderBottom: "1px solid #e2e8f0",
+};
+
+const overlayBodyStyle: React.CSSProperties = {
+  flex: 1,
+  minHeight: 0,
+  display: "flex",
+};
+
+const closeBtnStyle: React.CSSProperties = {
+  width: 32,
+  height: 32,
+  borderRadius: 6,
+  border: "1px solid #cbd5e1",
+  background: "#ffffff",
+  fontSize: 20,
+  cursor: "pointer",
 };
 
 const stickyNavStyle: React.CSSProperties = {
