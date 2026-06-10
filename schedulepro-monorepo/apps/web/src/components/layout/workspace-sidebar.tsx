@@ -36,7 +36,7 @@ export function WorkspaceSidebar({
       </Link>
 
       <div className="sidebar-section">Build</div>
-      <Link href={`${base}/whiteboard`} className={linkClass(`${base}/whiteboard`)}>
+      <Link href={`${base}/generate`} className={linkClass(`${base}/generate`)}>
         Generate with AI
       </Link>
       <Link
@@ -44,6 +44,9 @@ export function WorkspaceSidebar({
         className={linkClass(`${base}/build-from-scratch`)}
       >
         Build from Scratch
+      </Link>
+      <Link href={`${base}/whiteboard`} className={linkClass(`${base}/whiteboard`)}>
+        Whiteboard
       </Link>
 
       <div className="sidebar-section">Monitor</div>

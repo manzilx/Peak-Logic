@@ -497,3 +497,12 @@ h1, h2, h3, h4 {
 .act-row-flash {
   animation: act-row-flash 1.5s ease-out;
 }
+
+/* Generator Studio animations */
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}

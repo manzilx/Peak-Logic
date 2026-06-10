@@ -18,6 +18,8 @@ import {
   BaseEdge,
   getSmoothStepPath,
   useReactFlow,
+  useNodesState,
+  useEdgesState,
 } from "@xyflow/react";
 import dagre from "@dagrejs/dagre";
 
@@ -349,6 +351,7 @@ function layoutGraph(
 
   const nodes: ActivityNode[] = activities.map((a) => {
     const dagreNode = g.node(a.code);
+    const height = a.activityType === "milestone" ? 64 : NODE_HEIGHT;
     return {
       id: a.code,
       type: "activity",
@@ -356,6 +359,30 @@ function layoutGraph(
         x: (dagreNode?.x ?? 0) - NODE_WIDTH / 2,
         y: (dagreNode?.y ?? 0) - NODE_HEIGHT / 2,
       },
+      // Declare dimensions AND handle positions statically so React
+      // Flow can render edges on first paint without waiting for DOM
+      // measurement (ResizeObserver) — the same contract the v12 SSR
+      // guide uses. The cards are fixed-size, so this is exact.
+      width: NODE_WIDTH,
+      height,
+      handles: [
+        {
+          type: "target" as const,
+          position: Position.Left,
+          x: 0,
+          y: height / 2,
+          width: 8,
+          height: 8,
+        },
+        {
+          type: "source" as const,
+          position: Position.Right,
+          x: NODE_WIDTH,
+          y: height / 2,
+          width: 8,
+          height: 8,
+        },
+      ],
       data: {
         code: a.code,
         name: a.name,
@@ -366,8 +393,6 @@ function layoutGraph(
         cpm: cpmByCode.get(a.code),
         packageColor: colourFor(a.wbsCode),
       },
-      // Disable drag-handle so the whole card is draggable; users
-      // expect to be able to click anywhere on the card.
       draggable: true,
     };
   });
@@ -431,12 +456,22 @@ function ActivityFlowInner({
   onNodeClick,
   fullscreen,
 }: ActivityFlowProps) {
-  const cpmMap = cpmByCode ?? new Map<string, FlowActivityCpm>();
-
-  const { nodes, edges } = useMemo(
-    () => layoutGraph(activities, dependencies, cpmMap),
-    [activities, dependencies, cpmMap]
+  const cpmMap = useMemo(
+    () => cpmByCode ?? new Map<string, FlowActivityCpm>(),
+    [cpmByCode]
   );
+
+  // Nodes/edges live in React Flow state so user drags actually
+  // move cards; the dagre layout is re-applied whenever the
+  // schedule or CPM data changes shape.
+  const [nodes, setNodes, onNodesChange] = useNodesState<ActivityNode>([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState<DependencyEdge>([]);
+
+  useEffect(() => {
+    const laidOut = layoutGraph(activities, dependencies, cpmMap);
+    setNodes(laidOut.nodes);
+    setEdges(laidOut.edges);
+  }, [activities, dependencies, cpmMap, setNodes, setEdges]);
 
   const flow = useReactFlow();
 
@@ -470,12 +505,19 @@ function ActivityFlowInner({
     <div
       style={{
         ...containerStyle,
-        height: fullscreen ? "100%" : 480,
+        // In fullscreen/fill mode size via flex so the canvas always
+        // has a concrete height even mid-layout (React Flow error
+        // #004 fires if the parent is momentarily 0-height).
+        ...(fullscreen
+          ? { flex: 1, minHeight: 320, height: "auto" }
+          : { height: 480 }),
       }}
     >
       <ReactFlow
         nodes={nodes}
         edges={edges}
+        onNodesChange={onNodesChange}
+        onEdgesChange={onEdgesChange}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         onNodeClick={handleNodeClick}
