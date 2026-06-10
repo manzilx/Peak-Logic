@@ -405,10 +405,21 @@ function layoutGraph(
     if (cpm.isCritical) criticalCodes.add(code);
   }
 
+  // Dedupe by pred→succ pair: duplicate dependencies are legal in
+  // the data (template chain + explicit link can overlap) but
+  // meaningless visually, and duplicate React keys corrupt the
+  // edge layer.
+  const seenPairs = new Set<string>();
   const edges: DependencyEdge[] = dependencies
-    .filter(
-      (d) => codes.has(d.predecessorCode) && codes.has(d.successorCode)
-    )
+    .filter((d) => {
+      if (!codes.has(d.predecessorCode) || !codes.has(d.successorCode)) {
+        return false;
+      }
+      const key = `${d.predecessorCode}->${d.successorCode}`;
+      if (seenPairs.has(key)) return false;
+      seenPairs.add(key);
+      return true;
+    })
     .map((d) => ({
       id: `${d.predecessorCode}->${d.successorCode}`,
       source: d.predecessorCode,

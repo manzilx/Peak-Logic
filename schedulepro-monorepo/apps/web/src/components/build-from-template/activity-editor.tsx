@@ -65,7 +65,8 @@ export interface ActivityEditorProps {
    */
   onCpmUpdate?: (
     criticalCodes: Set<string>,
-    cpmByCode: Map<string, DisplayCpm>
+    cpmByCode: Map<string, DisplayCpm>,
+    source: "engine" | "fallback"
   ) => void;
 }
 
@@ -234,7 +235,7 @@ export function ActivityEditor({
       setEngineCpm(new Map());
       setEngineProjectFinish(null);
       setCpmSource("idle");
-      onCpmUpdate?.(new Set(), new Map());
+      onCpmUpdate?.(new Set(), new Map(), "engine");
       return;
     }
 
@@ -316,7 +317,7 @@ export function ActivityEditor({
         if (onCpmUpdate) {
           const critical = new Set<string>();
           for (const a of result.activities) if (a.isCritical) critical.add(a.id);
-          onCpmUpdate(critical, next);
+          onCpmUpdate(critical, next, "engine");
         }
       } catch (err) {
         // AbortError is expected — silent.
@@ -342,7 +343,7 @@ export function ActivityEditor({
               isCritical: r.isCritical,
             });
           }
-          onCpmUpdate(critical, cpm);
+          onCpmUpdate(critical, cpm, "fallback");
         }
       }
     }, 300);

@@ -1,5 +1,5 @@
 import { getBrowserApiBaseUrl } from "../../../../../lib/api/client";
-import { BuildFromScratchWizard } from "../../../../../components/build-from-template/build-from-scratch-wizard";
+import { BuildStudio } from "../../../../../components/build-from-template/build-studio";
 
 interface Props {
   params: Promise<{ projectId: string }>;
@@ -14,14 +14,10 @@ export default async function BuildFromScratchPage({ params }: Props) {
       <div className="page-header">
         <h1>Build from Scratch</h1>
         <span className="muted">
-          DCMA-compliant Schedule Builder &middot; pick a template &middot; preview Mermaid &middot; commit when grade A
+          Graph-first schedule builder &middot; live CPM &middot; DCMA-14 gate &middot; AI refinement
         </span>
       </div>
-
-      <BuildFromScratchWizard
-        projectId={projectId}
-        apiBaseUrl={apiBaseUrl}
-      />
+      <BuildStudio projectId={projectId} apiBaseUrl={apiBaseUrl} />
     </>
   );
 }
