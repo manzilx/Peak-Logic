@@ -128,8 +128,28 @@ function ActivityCardNode({ data, selected }: NodeProps<ActivityNode>) {
   const cpm = data.cpm;
   const critical = cpm?.isCritical ?? false;
   const milestone = data.activityType === "milestone";
+  // Full inspection details on hover — the card only has room for the
+  // code, name and ES/EF, but every CPM field is available. A native
+  // title tooltip keeps this dependency-free (no overlay/positioning)
+  // and works in the fullscreen overlay too.
+  const tooltip = [
+    `${data.code} — ${data.name}`,
+    `Package: ${data.packageCode}`,
+    `${milestone ? "Milestone" : "Task"} · Duration: ${data.duration}d`,
+    cpm
+      ? `Early:  ES ${cpm.earlyStart ?? "—"}   EF ${cpm.earlyFinish ?? "—"}`
+      : "CPM: pending…",
+    cpm ? `Late:   LS ${cpm.lateStart ?? "—"}   LF ${cpm.lateFinish ?? "—"}` : "",
+    cpm
+      ? `Total float ${cpm.totalFloat}d · Free float ${cpm.freeFloat}d`
+      : "",
+    critical ? "● On the critical path" : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
   return (
     <div
+      title={tooltip}
       style={{
         position: "relative",
         width: NODE_WIDTH,
