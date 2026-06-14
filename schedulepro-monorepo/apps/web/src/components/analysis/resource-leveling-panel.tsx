@@ -111,7 +111,17 @@ function analyzeResourceOverallocations(resources: ResourceWithAssignments[]): O
         resource: res,
         peakDemand,
         capacity: res.maxUnits,
-        overallocationPct: Math.round(((peakDemand - res.maxUnits) / res.maxUnits) * 100),
+        // Guard against zero/negative capacity: dividing by res.maxUnits
+        // when it's 0 yields Math.round(Infinity) and renders as
+        // "+Infinity% over capacity". A resource with no capacity but
+        // active demand is maximally over-allocated; represent that as a
+        // finite peakDemand×100 so it still sorts to the top. Every
+        // positive capacity (including fractional) uses the exact original
+        // formula, so normal results are unchanged.
+        overallocationPct:
+          res.maxUnits > 0
+            ? Math.round(((peakDemand - res.maxUnits) / res.maxUnits) * 100)
+            : Math.round(peakDemand * 100),
         peakDate: peakDay,
         conflictingActivities: peakActivities,
       });
