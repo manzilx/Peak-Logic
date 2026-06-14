@@ -74,8 +74,18 @@ def run_cpm_inline(payload: RunInlineCpmRequest) -> RunInlineCpmResponse:
         {
             "id": c.id,
             "workDays": c.work_days,
-            "holidays": c.holidays,
-            "extraWorkDays": c.extra_work_days,
+            # The in-memory engine reads calendar exceptions from a single
+            # ``exceptions`` list of {date, isWorking} entries — it does NOT
+            # look at ``holidays`` / ``extraWorkDays``. Translate the
+            # request's two lists into that shape; without this the engine
+            # silently ignored both, so the inline preview skipped no
+            # holidays and diverged from the calendar-aware Postgres engine.
+            "exceptions": [
+                {"date": h, "isWorking": False} for h in c.holidays
+            ]
+            + [
+                {"date": e, "isWorking": True} for e in c.extra_work_days
+            ],
         }
         for c in payload.calendars
     ]
