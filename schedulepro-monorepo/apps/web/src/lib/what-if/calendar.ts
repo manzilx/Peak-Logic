@@ -94,8 +94,16 @@ export function compileCalendar(cal: WorkCalendar): CompiledCalendar {
 
 export function isWorkingDay(d: Date, cc: CompiledCalendar): boolean {
   const iso = isoDate(d);
-  if (cc.holidays.has(iso)) return false;
+  // Precedence must match the authoritative Python engine
+  // (postgres_cpm_service / inmemory_cpm `_is_working_day`): an explicit
+  // extra-work-day wins over a holiday on the same date, which in turn
+  // overrides the weekly bitmask. Checking holidays first (the prior
+  // order) disagreed with the backend whenever a date landed in both
+  // exception sets — which compileCalendar can produce from duplicate or
+  // conflicting exceptions — silently breaking the preview/commit parity
+  // this module exists to guarantee.
   if (cc.extraWorkDays.has(iso)) return true;
+  if (cc.holidays.has(iso)) return false;
   return cc.workingDows.has(dowOf(d));
 }
 
