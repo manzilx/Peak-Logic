@@ -214,6 +214,21 @@ def run_inmemory_cpm(
     Optional:
       percentComplete (float 0.0–1.0)
 
+    Scheduling anchors — IMPORTANT:
+      ``plannedStart`` is the ONLY user constraint this engine enforces:
+      it acts as a Start-Not-Earlier-Than (SNET) anchor (see the forward
+      pass). ``constraintType`` / ``constraintDate`` are accepted for
+      payload compatibility but are NOT applied here — mirroring
+      postgres_cpm_service, which also derives early dates from
+      predecessor logic + plannedStart only. Hard constraints
+      (MSO/MFO/SNET/SNLT/FNET/FNLT) are therefore NOT honoured by the
+      Python backend; only the in-browser preview engine
+      (packages/domain/.../cpm.ts) currently implements them. Any future
+      backend constraint support must land in BOTH CPM engines together
+      to keep TIA, the inline preview and the committed schedule in
+      agreement. See tests/parity/test_constraint_behavior.py, which pins
+      this behaviour so the gap can't be closed by accident.
+
     Each dependency dict must have keys:
       predecessorId, successorId, type (FS/SS/FF/SF), lagDays
 
