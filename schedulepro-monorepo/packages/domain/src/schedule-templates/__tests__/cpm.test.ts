@@ -104,3 +104,58 @@ describe("computeCpm — cycles", () => {
     assert.equal(result.activities.size, 0);
   });
 });
+
+describe("computeCpm — free float with SS + lag", () => {
+  // A feeds B via SS+5 (B can't start until 5 days after A starts).
+  // B is also driven FS by M (dur 10), so B.ES = 10, not 5. A can
+  // therefore slip up to 5 days before its SS edge would push B.
+  // Correct free float on A = 5. (The old FS-only formula reported 8.)
+  const result = computeCpm(
+    [
+      { code: "A", duration: 2 },
+      { code: "M", duration: 10 },
+      { code: "B", duration: 3 },
+      { code: "END", duration: 0 },
+    ],
+    [
+      { predecessorCode: "A", successorCode: "B", type: "ss", lagDays: 5 },
+      { predecessorCode: "M", successorCode: "B", type: "fs", lagDays: 0 },
+      { predecessorCode: "B", successorCode: "END", type: "fs", lagDays: 0 },
+    ]
+  );
+
+  it("B is driven by the longer FS predecessor (ES = 10)", () => {
+    assert.equal(result.activities.get("B")?.earlyStart, 10);
+  });
+
+  it("A's free float accounts for the SS lag (= 5, not the FS-only 8)", () => {
+    assert.equal(result.activities.get("A")?.freeFloat, 5);
+  });
+});
+
+describe("computeCpm — free float with FF + lag", () => {
+  // A feeds B via FF+2 (B must finish at least 2 days after A finishes).
+  // B is independently driven to finish at 10 by its own FS chain, so A
+  // (EF = 4) can slip up to 4 days before pushing B's finish.
+  // Correct free float on A = 4. (The old FS-only formula reported 0.)
+  const result = computeCpm(
+    [
+      { code: "S", duration: 0 },
+      { code: "A", duration: 4 },
+      { code: "B", duration: 10 },
+    ],
+    [
+      { predecessorCode: "S", successorCode: "A", type: "fs", lagDays: 0 },
+      { predecessorCode: "S", successorCode: "B", type: "fs", lagDays: 0 },
+      { predecessorCode: "A", successorCode: "B", type: "ff", lagDays: 2 },
+    ]
+  );
+
+  it("B finishes at 10 from its own FS chain", () => {
+    assert.equal(result.activities.get("B")?.earlyFinish, 10);
+  });
+
+  it("A's free float accounts for the FF lag (= 4, not the FS-only 0)", () => {
+    assert.equal(result.activities.get("A")?.freeFloat, 4);
+  });
+});

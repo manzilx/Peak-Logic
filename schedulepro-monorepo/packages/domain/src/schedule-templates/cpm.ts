@@ -230,25 +230,39 @@ export function computeCpm(
     const ls = LS.get(c)!;
     const lf = LF.get(c)!;
     const tf = ls - es;
-    // Free float: max start of successors - this EF.
-    let ff = projectFinish - ef;
+    // Free float = how long this activity can slip before it pushes the
+    // early start/finish of ANY successor. Account for dependency type
+    // AND lag (not just FS), so SS/FF/SF and lagged links report the
+    // right FF — matching the Python engine's per-successor slack.
+    // Day offsets use the exclusive-end convention (EF = ES + duration),
+    // so there is no off-by-one term as in the calendar-aware engine.
+    let ff = tf; // no successors → free float equals total float
     const succsHere = succs.get(c)!;
     if (succsHere.length > 0) {
       ff = Number.POSITIVE_INFINITY;
       for (const d of succsHere) {
         const sES = ES.get(d.successorCode) ?? projectFinish;
-        let earliestSuccStart = sES;
-        // For FS, successor must start at >= pred EF + lag, so the
-        // slack on this activity before it pushes the successor is
-        // (succ ES - lag) - this EF.
+        const sEF = EF.get(d.successorCode) ?? projectFinish;
+        let slack: number;
         switch (d.type) {
-          case "fs":
-            earliestSuccStart = sES - d.lagDays;
+          case "ss":
+            // succ.ES >= pred.ES + lag
+            slack = sES - es - d.lagDays;
             break;
+          case "ff":
+            // succ.EF >= pred.EF + lag
+            slack = sEF - ef - d.lagDays;
+            break;
+          case "sf":
+            // succ.EF >= pred.ES + lag
+            slack = sEF - es - d.lagDays;
+            break;
+          case "fs":
           default:
-            earliestSuccStart = sES;
+            // succ.ES >= pred.EF + lag
+            slack = sES - ef - d.lagDays;
+            break;
         }
-        const slack = earliestSuccStart - ef;
         if (slack < ff) ff = slack;
       }
       if (!Number.isFinite(ff)) ff = 0;
