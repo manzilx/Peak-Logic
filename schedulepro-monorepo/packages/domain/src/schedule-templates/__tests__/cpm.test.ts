@@ -159,3 +159,149 @@ describe("computeCpm — free float with FF + lag", () => {
     assert.equal(result.activities.get("A")?.freeFloat, 4);
   });
 });
+
+// ── Constraint handling ────────────────────────────────────
+//
+// The preview engine applies hard constraints as anchors (see the
+// header doc in cpm.ts). These characterization tests lock in the
+// current, intended behaviour for each constraint type so a future
+// refactor can't silently change schedule math. Day offsets use the
+// exclusive-end convention (EF = ES + duration), constraintDay is a
+// working-day offset from project start (day 0).
+
+describe("computeCpm — MSO (Must Start On) pins the start", () => {
+  const result = computeCpm(
+    [{ code: "A", duration: 5, constraintType: "mso", constraintDay: 3 }],
+    []
+  );
+  it("starts exactly on the constraint day with zero float", () => {
+    const a = result.activities.get("A");
+    assert.equal(a?.earlyStart, 3);
+    assert.equal(a?.earlyFinish, 8);
+    assert.equal(a?.lateStart, 3);
+    assert.equal(a?.lateFinish, 8);
+    assert.equal(a?.totalFloat, 0);
+    assert.ok(a?.isCritical);
+  });
+});
+
+describe("computeCpm — MFO (Must Finish On) pins the finish", () => {
+  const result = computeCpm(
+    [{ code: "A", duration: 4, constraintType: "mfo", constraintDay: 10 }],
+    []
+  );
+  it("finishes exactly on the constraint day", () => {
+    const a = result.activities.get("A");
+    assert.equal(a?.earlyStart, 6); // 10 - duration
+    assert.equal(a?.earlyFinish, 10);
+    assert.equal(a?.totalFloat, 0);
+  });
+});
+
+describe("computeCpm — SNET (Start Not Earlier Than) is a floor", () => {
+  // B is driven FS by A (finishes day 2) but SNET pushes it to day 10.
+  const pushed = computeCpm(
+    [
+      { code: "A", duration: 2 },
+      { code: "B", duration: 3, constraintType: "snet", constraintDay: 10 },
+    ],
+    [{ predecessorCode: "A", successorCode: "B", type: "fs", lagDays: 0 }]
+  );
+  it("delays the start to the constraint when later than logic", () => {
+    assert.equal(pushed.activities.get("B")?.earlyStart, 10);
+    assert.equal(pushed.activities.get("B")?.earlyFinish, 13);
+  });
+
+  // When the predecessor already forces a later start, SNET is inert —
+  // it is a floor, never a pin that pulls the activity earlier.
+  const inert = computeCpm(
+    [
+      { code: "A", duration: 12 },
+      { code: "B", duration: 3, constraintType: "snet", constraintDay: 5 },
+    ],
+    [{ predecessorCode: "A", successorCode: "B", type: "fs", lagDays: 0 }]
+  );
+  it("does not pull the start earlier than predecessor logic", () => {
+    assert.equal(inert.activities.get("B")?.earlyStart, 12);
+  });
+});
+
+describe("computeCpm — FNET (Finish Not Earlier Than) is a finish floor", () => {
+  const result = computeCpm(
+    [{ code: "A", duration: 3, constraintType: "fnet", constraintDay: 8 }],
+    []
+  );
+  it("pushes the start so the finish reaches the constraint", () => {
+    assert.equal(result.activities.get("A")?.earlyStart, 5); // 8 - duration
+    assert.equal(result.activities.get("A")?.earlyFinish, 8);
+  });
+});
+
+describe("computeCpm — FNLT (Finish Not Later Than) can drive negative float", () => {
+  // A → B (FS). B is forced to start at day 4 (after A) but must finish
+  // no later than day 7 while needing 6 days — it cannot, so it carries
+  // negative float and is critical. The deficit propagates back to A.
+  const result = computeCpm(
+    [
+      { code: "A", duration: 4 },
+      { code: "B", duration: 6, constraintType: "fnlt", constraintDay: 7 },
+    ],
+    [{ predecessorCode: "A", successorCode: "B", type: "fs", lagDays: 0 }]
+  );
+  it("reports negative total float and flags criticality", () => {
+    const b = result.activities.get("B");
+    assert.equal(b?.earlyFinish, 10); // logic-driven early finish
+    assert.equal(b?.lateFinish, 7); // capped by FNLT
+    assert.equal(b?.totalFloat, -3);
+    assert.ok(b?.isCritical);
+    assert.equal(result.activities.get("A")?.totalFloat, -3); // propagates
+  });
+});
+
+describe("computeCpm — SNLT (Start Not Later Than) caps the late start", () => {
+  // A has float (parallel long activity C sets a 20-day project), but
+  // SNLT caps its late start at day 3, trimming its total float.
+  const result = computeCpm(
+    [
+      { code: "A", duration: 2, constraintType: "snlt", constraintDay: 3 },
+      { code: "B", duration: 2 },
+      { code: "C", duration: 20 },
+    ],
+    [{ predecessorCode: "A", successorCode: "B", type: "fs", lagDays: 0 }]
+  );
+  it("bounds the late start to the constraint day", () => {
+    const a = result.activities.get("A");
+    assert.equal(a?.lateStart, 3);
+    assert.equal(a?.lateFinish, 5);
+    assert.equal(a?.totalFloat, 3); // would be 18 without the SNLT cap
+  });
+});
+
+describe("computeCpm — ALAP is not yet implemented (documents the gap)", () => {
+  // KNOWN GAP: the "alap" constraint type is declared in CpmActivityInput
+  // but has no case in either pass, so it currently schedules identically
+  // to ASAP. This test pins that behaviour deliberately — if ALAP is
+  // implemented later (ES = LS), this assertion must be updated as a
+  // visible, intentional change rather than slipping through unnoticed.
+  const alap = computeCpm(
+    [
+      { code: "A", duration: 3 },
+      { code: "B", duration: 4, constraintType: "alap", constraintDay: 1 },
+    ],
+    [{ predecessorCode: "A", successorCode: "B", type: "fs", lagDays: 0 }]
+  );
+  const asap = computeCpm(
+    [
+      { code: "A", duration: 3 },
+      { code: "B", duration: 4 },
+    ],
+    [{ predecessorCode: "A", successorCode: "B", type: "fs", lagDays: 0 }]
+  );
+  it("currently behaves like ASAP (no-op)", () => {
+    assert.equal(
+      alap.activities.get("B")?.earlyStart,
+      asap.activities.get("B")?.earlyStart
+    );
+    assert.equal(alap.activities.get("B")?.earlyStart, 3);
+  });
+});
