@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -346,39 +346,31 @@ interface LaidOutGraph {
   edges: DependencyEdge[];
 }
 
-function layoutGraph(
+/**
+ * Build the React Flow nodes + edges (data, styling, handles) WITHOUT
+ * computing positions. This is the cheap part of the graph and depends
+ * on every label/CPM field, so it re-runs on any data change. Positions
+ * are assigned separately by {@link layoutGraph} (dagre) only when the
+ * graph *topology* changes — see {@link topologyKey}. Keeping the two
+ * apart lets a CPM recompute refresh dates/criticality in place without
+ * a relayout that would discard the user's manual drags.
+ */
+function buildGraphData(
   activities: InstantiatedActivity[],
   dependencies: InstantiatedDependency[],
   cpmByCode: Map<string, FlowActivityCpm>
 ): LaidOutGraph {
-  const g = new dagre.graphlib.Graph();
-  g.setDefaultEdgeLabel(() => ({}));
-  // ranksep / nodesep give breathing room; rankdir LR matches the
-  // P6 convention of time flowing left-to-right.
-  g.setGraph({ rankdir: "LR", ranksep: 80, nodesep: 30, edgesep: 10 });
-
-  for (const a of activities) {
-    g.setNode(a.code, { width: NODE_WIDTH, height: NODE_HEIGHT });
-  }
   const codes = new Set(activities.map((a) => a.code));
-  for (const d of dependencies) {
-    if (codes.has(d.predecessorCode) && codes.has(d.successorCode)) {
-      g.setEdge(d.predecessorCode, d.successorCode);
-    }
-  }
-
-  dagre.layout(g);
 
   const nodes: ActivityNode[] = activities.map((a) => {
-    const dagreNode = g.node(a.code);
     const height = a.activityType === "milestone" ? 64 : NODE_HEIGHT;
     return {
       id: a.code,
       type: "activity",
-      position: {
-        x: (dagreNode?.x ?? 0) - NODE_WIDTH / 2,
-        y: (dagreNode?.y ?? 0) - NODE_HEIGHT / 2,
-      },
+      // Placeholder; layoutGraph overwrites this with the dagre position.
+      // On a data-only refresh the caller preserves the live position
+      // (including drags) instead of using this.
+      position: { x: 0, y: 0 },
       // Declare dimensions AND handle positions statically so React
       // Flow can render edges on first paint without waiting for DOM
       // measurement (ResizeObserver) — the same contract the v12 SSR
@@ -470,6 +462,77 @@ function layoutGraph(
   return { nodes, edges };
 }
 
+/**
+ * Build the graph data and assign dagre positions. Run only when the
+ * graph topology changes (new/removed activities or dependencies, or a
+ * task↔milestone toggle) — a full relayout resets node positions, which
+ * is correct on a structural change but would clobber manual drags if it
+ * ran on every CPM recompute.
+ */
+function layoutGraph(
+  activities: InstantiatedActivity[],
+  dependencies: InstantiatedDependency[],
+  cpmByCode: Map<string, FlowActivityCpm>
+): LaidOutGraph {
+  const { nodes, edges } = buildGraphData(activities, dependencies, cpmByCode);
+
+  const g = new dagre.graphlib.Graph();
+  g.setDefaultEdgeLabel(() => ({}));
+  // ranksep / nodesep give breathing room; rankdir LR matches the
+  // P6 convention of time flowing left-to-right.
+  g.setGraph({ rankdir: "LR", ranksep: 80, nodesep: 30, edgesep: 10 });
+
+  for (const n of nodes) {
+    g.setNode(n.id, { width: NODE_WIDTH, height: NODE_HEIGHT });
+  }
+  // Use the already-deduped edge list; dagre.setEdge is idempotent for a
+  // repeated (source, target) pair, so this matches the prior layout.
+  for (const e of edges) {
+    g.setEdge(e.source, e.target);
+  }
+
+  dagre.layout(g);
+
+  for (const n of nodes) {
+    const dagreNode = g.node(n.id);
+    n.position = {
+      x: (dagreNode?.x ?? 0) - NODE_WIDTH / 2,
+      y: (dagreNode?.y ?? 0) - NODE_HEIGHT / 2,
+    };
+  }
+
+  return { nodes, edges };
+}
+
+/**
+ * A stable string identifying everything dagre uses to place nodes: the
+ * ordered set of activity codes (with their task/milestone flag, which
+ * drives node height) and the deduped predecessor→successor pairs. When
+ * this is unchanged, positions cannot have changed, so we skip the
+ * relayout and refresh node data in place — preserving drags and the
+ * expensive dagre pass. Value-based (not identity-based), so it is immune
+ * to parents that hand us fresh array/Map references each render.
+ */
+function topologyKey(
+  activities: InstantiatedActivity[],
+  dependencies: InstantiatedDependency[]
+): string {
+  const codes = new Set(activities.map((a) => a.code));
+  const nodePart = activities
+    .map((a) => `${a.code}:${a.activityType === "milestone" ? 1 : 0}`)
+    .join(",");
+  const seen = new Set<string>();
+  const edgeParts: string[] = [];
+  for (const d of dependencies) {
+    if (!codes.has(d.predecessorCode) || !codes.has(d.successorCode)) continue;
+    const key = `${d.predecessorCode}>${d.successorCode}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    edgeParts.push(key);
+  }
+  return `${nodePart}||${edgeParts.join(",")}`;
+}
+
 // ── Outer component ───────────────────────────────────────
 
 export function ActivityFlow(props: ActivityFlowProps) {
@@ -498,11 +561,42 @@ function ActivityFlowInner({
   const [nodes, setNodes, onNodesChange] = useNodesState<ActivityNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<DependencyEdge>([]);
 
+  // Recompute a value-based topology fingerprint. It changes only when
+  // the graph's shape changes — not when CPM dates, criticality, labels,
+  // or array/Map identities churn.
+  const topoKey = useMemo(
+    () => topologyKey(activities, dependencies),
+    [activities, dependencies]
+  );
+  const prevTopoKey = useRef<string | null>(null);
+
   useEffect(() => {
-    const laidOut = layoutGraph(activities, dependencies, cpmMap);
-    setNodes(laidOut.nodes);
-    setEdges(laidOut.edges);
-  }, [activities, dependencies, cpmMap, setNodes, setEdges]);
+    if (prevTopoKey.current !== topoKey) {
+      // Topology changed → full dagre relayout (positions reset, which is
+      // the correct moment to do so).
+      prevTopoKey.current = topoKey;
+      const laidOut = layoutGraph(activities, dependencies, cpmMap);
+      setNodes(laidOut.nodes);
+      setEdges(laidOut.edges);
+    } else {
+      // Only data changed (CPM dates/criticality, labels). Refresh node
+      // data and edge styling in place, keeping each node's live position
+      // so manual drags survive, and skipping the expensive dagre pass.
+      const { nodes: fresh, edges: freshEdges } = buildGraphData(
+        activities,
+        dependencies,
+        cpmMap
+      );
+      const dataByCode = new Map(fresh.map((n) => [n.id, n.data] as const));
+      setNodes((prev) =>
+        prev.map((n) => {
+          const data = dataByCode.get(n.id);
+          return data ? { ...n, data } : n;
+        })
+      );
+      setEdges(freshEdges);
+    }
+  }, [activities, dependencies, cpmMap, topoKey, setNodes, setEdges]);
 
   const flow = useReactFlow();
 
