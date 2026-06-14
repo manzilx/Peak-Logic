@@ -54,13 +54,39 @@ export class ApiClient {
 
   // ── Helpers ───────────────────────────────────
 
+  /**
+   * Build an Error message for a failed response. NestJS errors return a
+   * JSON body like
+   *   { statusCode: 400, message: "Blank schedule requires…", error: "Bad Request" }
+   * Surface that message so the UI can render the actual reason instead of
+   * a generic "failed with 400". Falls back to the method/path/status line
+   * when there is no JSON body (e.g. a proxy 502 with an HTML body).
+   */
+  private async failureMessage(
+    response: Response,
+    method: string,
+    path: string
+  ): Promise<string> {
+    const detail = await response
+      .clone()
+      .json()
+      .then((b: { message?: string | string[]; error?: string }) => {
+        if (Array.isArray(b.message)) return b.message.join("; ");
+        return b.message ?? b.error;
+      })
+      .catch(() => null);
+    return detail
+      ? `${detail} (${response.status})`
+      : `${method} ${path} failed with ${response.status}`;
+  }
+
   private async get<T>(path: string): Promise<T> {
     const response = await fetch(`${this.baseUrl}${path}`, {
       cache: "no-store",
       headers: { ...this.headers }
     });
     if (!response.ok) {
-      throw new Error(`GET ${path} failed with ${response.status}`);
+      throw new Error(await this.failureMessage(response, "GET", path));
     }
     return (await response.json()) as T;
   }
@@ -72,22 +98,7 @@ export class ApiClient {
       body: JSON.stringify(body)
     });
     if (!response.ok) {
-      // NestJS errors return a JSON body like
-      //   { statusCode: 400, message: "Blank schedule requires…", error: "Bad Request" }
-      // Surface the message so the UI can render something useful
-      // instead of a generic "failed with 400".
-      const detail = await response
-        .clone()
-        .json()
-        .then((b: { message?: string | string[]; error?: string }) => {
-          if (Array.isArray(b.message)) return b.message.join("; ");
-          return b.message ?? b.error;
-        })
-        .catch(() => null);
-      const msg = detail
-        ? `${detail} (${response.status})`
-        : `POST ${path} failed with ${response.status}`;
-      throw new Error(msg);
+      throw new Error(await this.failureMessage(response, "POST", path));
     }
     return (await response.json()) as T;
   }
@@ -99,7 +110,7 @@ export class ApiClient {
       body: JSON.stringify(body)
     });
     if (!response.ok) {
-      throw new Error(`PATCH ${path} failed with ${response.status}`);
+      throw new Error(await this.failureMessage(response, "PATCH", path));
     }
     return (await response.json()) as T;
   }
@@ -110,7 +121,7 @@ export class ApiClient {
       headers: { ...this.headers }
     });
     if (!response.ok) {
-      throw new Error(`DELETE ${path} failed with ${response.status}`);
+      throw new Error(await this.failureMessage(response, "DELETE", path));
     }
   }
 
