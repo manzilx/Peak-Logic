@@ -174,6 +174,7 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
     () => new Map()
   );
   const [cpmSource, setCpmSource] = useState<"engine" | "fallback">("engine");
+  const [projectFinish, setProjectFinish] = useState<string | null>(null);
   const [quality, setQuality] = useState<ScheduleQualityReport | null>(null);
 
   const [chat, setChat] = useState<ChatMessage[]>(initial.chat ?? []);
@@ -292,10 +293,12 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
     (
       _critical: Set<string>,
       cpm: Map<string, FlowActivityCpm>,
-      source: "engine" | "fallback"
+      source: "engine" | "fallback",
+      finish: string | null
     ) => {
       setCpmByCode(cpm);
       setCpmSource(source);
+      setProjectFinish(finish);
     },
     []
   );
@@ -449,6 +452,9 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
             <span style={metaChipStyle}>
               {activities.length} activities · {(dependencies ?? []).length} links
             </span>
+          )}
+          {seeded && cpmSource === "engine" && projectFinish && (
+            <span style={finishChipStyle}>Finish {projectFinish}</span>
           )}
           {seeded && cpmSource === "fallback" && (
             <span style={offlineChipStyle}>⚠ engine offline</span>
@@ -821,6 +827,15 @@ const seedChipStyle: React.CSSProperties = {
 const metaChipStyle: React.CSSProperties = {
   fontSize: "0.75rem",
   color: "#475569",
+};
+
+const finishChipStyle: React.CSSProperties = {
+  fontSize: "0.75rem",
+  fontFamily: "ui-monospace, SF Mono, monospace",
+  color: "#0f172a",
+  background: "#f1f5f9",
+  padding: "3px 8px",
+  borderRadius: 6,
 };
 
 const offlineChipStyle: React.CSSProperties = {
