@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import logging
 import statistics
-from typing import List
+from datetime import date
+from typing import Dict, List, Optional
 
 from app.adapters.postgres_runtime import postgres_session_factory
 from app.schemas.diagnostics import (
@@ -69,6 +70,54 @@ def _build_float_buckets(floats: List[int]) -> List[FloatBucket]:
         else:
             buckets[6].count += 1
     return buckets
+
+
+def _detect_open_ends(
+    activities: List[dict],
+    dependencies: List[dict],
+    completed_ids: set,
+    early_finish: Dict[str, date],
+    total_float: Dict[str, int],
+    project_finish: Optional[date],
+) -> List[OpenEndActivity]:
+    """Find activities with no successor link toward the project finish.
+
+    An open end inherits the project finish as its late finish, inflating
+    its float by years and absorbing every delay applied to it — so the
+    check is purely forward-looking. Two classes of activity are therefore
+    NOT open ends:
+
+      - Completed work (actuals pinned, float == 0 by definition): it
+        cannot absorb any future delay, so flagging it as an open end is a
+        false positive. This mirrors how the float-distribution and
+        critical-coverage stats already exclude completed activities; the
+        open-ends check previously missed that exclusion and over-counted.
+      - The natural terminal activity — the one whose early finish equals
+        the project finish AND whose float is zero (it IS the critical
+        end). Every other successor-less, non-completed activity is suspect.
+
+    Returned largest-float-first (the worst offenders lead).
+    """
+    has_successor = {d["predecessorId"] for d in dependencies}
+    open_ends: List[OpenEndActivity] = []
+    for act in activities:
+        if act["id"] in has_successor or act["id"] in completed_ids:
+            continue
+        tf = total_float.get(act["id"], 0)
+        ef = early_finish.get(act["id"])
+        if ef == project_finish and tf == 0:
+            continue
+        open_ends.append(
+            OpenEndActivity(
+                id=act["id"],
+                code=act.get("code") or act["id"],
+                name=act.get("name") or "",
+                early_finish=ef.isoformat() if ef else None,
+                total_float_days=tf,
+            )
+        )
+    open_ends.sort(key=lambda o: o.total_float_days, reverse=True)
+    return open_ends
 
 
 def run_schedule_quality(payload: ScheduleQualityRequest) -> ScheduleQualityResponse:
@@ -129,35 +178,17 @@ def run_schedule_quality(payload: ScheduleQualityRequest) -> ScheduleQualityResp
         )
 
         # ── Open ends: activities with no outgoing dependency ──
-        has_successor = {d["predecessorId"] for d in data["dependencies"]}
-        no_successor_acts = [a for a in data["activities"] if a["id"] not in has_successor]
-
-        # The project legitimately needs ONE terminal activity (the final
-        # milestone). Anything else with no successor and meaningful float
-        # is an open end. We count open-ends separately from the float
-        # threshold so a fully-linked schedule still scores zero open ends
-        # even if its terminal milestone has high float (it shouldn't, but
-        # P6 sometimes does this).
-        open_ends: List[OpenEndActivity] = []
-        for act in no_successor_acts:
-            tf = cpm.total_float.get(act["id"], 0)
-            ef = cpm.early_finish.get(act["id"])
-            # Skip the natural terminal activity — defined as the one whose
-            # EF equals the project finish AND whose float is 0 (it IS the
-            # critical end). Everything else without a successor is suspect.
-            if ef == cpm.project_finish and tf == 0:
-                continue
-            open_ends.append(
-                OpenEndActivity(
-                    id=act["id"],
-                    code=act.get("code") or act["id"],
-                    name=act.get("name") or "",
-                    early_finish=ef.isoformat() if ef else None,
-                    total_float_days=tf,
-                )
-            )
-        # Sort largest-float-first — those are the worst offenders.
-        open_ends.sort(key=lambda o: o.total_float_days, reverse=True)
+        # Forward-looking only — completed work is excluded (it's pinned and
+        # can't absorb future delay), consistent with the float-distribution
+        # and critical-coverage stats below. See _detect_open_ends.
+        open_ends = _detect_open_ends(
+            data["activities"],
+            data["dependencies"],
+            completed_ids,
+            cpm.early_finish,
+            cpm.total_float,
+            cpm.project_finish,
+        )
         open_end_count = len(open_ends)
         open_ends_capped = open_ends[:OPEN_END_RESPONSE_CAP]
 
