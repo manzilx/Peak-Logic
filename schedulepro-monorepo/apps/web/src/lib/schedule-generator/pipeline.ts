@@ -220,13 +220,28 @@ export function validateAndRepair(
     }
   }
 
-  // 2. Dedupe activity codes (model occasionally repeats one).
+  // 2. Dedupe activity codes (model occasionally repeats one). The
+  //    renamed code must not collide with another original code or one
+  //    already emitted — otherwise a rename can recreate a duplicate
+  //    (e.g. ["A","A","A-2"] would naively produce two "A-2"), which
+  //    silently corrupts every dependency that targets that code.
+  const originalCodes = new Set(input.activities.map((a) => a.code));
+  const usedCodes = new Set<string>();
   const seen = new Map<string, number>();
   const activities: GenActivity[] = input.activities.map((a) => {
     const count = seen.get(a.code) ?? 0;
     seen.set(a.code, count + 1);
-    if (count === 0) return a;
-    const newCode = `${a.code}-${count + 1}`;
+    if (count === 0) {
+      usedCodes.add(a.code);
+      return a;
+    }
+    let suffix = count + 1;
+    let newCode = `${a.code}-${suffix}`;
+    while (originalCodes.has(newCode) || usedCodes.has(newCode)) {
+      suffix += 1;
+      newCode = `${a.code}-${suffix}`;
+    }
+    usedCodes.add(newCode);
     repairs.push({
       kind: "duplicate_code",
       detail: `${a.code} duplicated — renamed to ${newCode}`,
