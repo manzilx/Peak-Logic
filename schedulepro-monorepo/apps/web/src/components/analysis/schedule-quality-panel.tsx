@@ -589,10 +589,25 @@ function OpenEndsList({
           {examples.map((e) => (
             <tr
               key={e.activityId}
+              role={onJumpToActivity ? "button" : undefined}
+              tabIndex={onJumpToActivity ? 0 : undefined}
+              aria-label={
+                onJumpToActivity ? `Jump to activity ${e.code}` : undefined
+              }
               style={{
                 cursor: onJumpToActivity ? "pointer" : undefined,
               }}
               onClick={() => onJumpToActivity?.(e.activityId)}
+              onKeyDown={
+                onJumpToActivity
+                  ? (ev) => {
+                      if (ev.key === "Enter" || ev.key === " ") {
+                        ev.preventDefault();
+                        onJumpToActivity(e.activityId);
+                      }
+                    }
+                  : undefined
+              }
             >
               <td style={td}>
                 <code style={{ fontFamily: "ui-monospace, monospace" }}>
@@ -618,11 +633,19 @@ function OpenEndsList({
 
 // ── Helpers ──────────────────────────────────────────────────────
 
+function plural(n: number, one: string, many: string): string {
+  return n === 1 ? one : many;
+}
+
 function summaryLine(report: ScheduleQualityReport): string {
   const m = report.metrics;
   const parts: string[] = [];
   parts.push(
-    `${m.remainingActivities} activities remaining (${m.completeActivities} complete)`
+    `${m.remainingActivities} ${plural(
+      m.remainingActivities,
+      "activity",
+      "activities"
+    )} remaining (${m.completeActivities} complete)`
   );
   if (m.criticalActivities > 0) {
     parts.push(
@@ -630,7 +653,9 @@ function summaryLine(report: ScheduleQualityReport): string {
     );
   }
   if (m.openFinishCount > 0) {
-    parts.push(`${m.openFinishCount} open-end`);
+    parts.push(
+      `${m.openFinishCount} ${plural(m.openFinishCount, "open-end", "open-ends")}`
+    );
   }
   return parts.join(" · ");
 }
