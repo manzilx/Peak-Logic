@@ -25,7 +25,18 @@ function safeId(code: string): string {
   return code.replace(/[^A-Za-z0-9_-]/g, "_");
 }
 function safeLabel(text: string): string {
-  return text.replace(/"/g, "&quot;").replace(/\n/g, " ");
+  // Full HTML-entity escaping for user/AI-supplied text. The renderers
+  // wrap this output in `["..."]` and add their own structural <br/> /
+  // <small> tags OUTSIDE this call, so any <, >, & or " in a name or
+  // code is data that must be neutralised — otherwise a name like
+  // "Pour >C40 concrete" or "R&D" breaks or corrupts the Mermaid label.
+  // Escape & FIRST so the entities introduced below aren't double-escaped.
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/\n/g, " ");
 }
 
 /**
