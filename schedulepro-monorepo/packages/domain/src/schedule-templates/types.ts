@@ -42,11 +42,15 @@ export type Responsibility = "contractor" | "employer" | "neutral" | "by_others"
  * One activity in a template. The instantiator turns each into a
  * Postgres `Activity` row with code = `<wbsCode>-<localCode>`.
  *
- * `localCode` is package-relative (e.g. "ENG-01"); the final
- * activity_code becomes "EM-ENG-01" after the WBS prefix is added.
+ * `localCode` is the package-relative sequence (e.g. "01" or "001");
+ * combined with package code "ENG" it yields the final activity code
+ * "ENG-01". Keep localCode HYPHEN-FREE: dependency absolutization treats
+ * any code containing "-" as already package-qualified, so a hyphenated
+ * localCode referenced via shorthand in an internalDependency would NOT
+ * receive its package prefix and would dangle.
  */
 export interface ActivityTemplate {
-  /** Local code (sequence within the package), e.g. "ENG-01". */
+  /** Package-relative sequence code, e.g. "01" or "001" (no hyphen). */
   localCode: string;
   /** Display name. */
   name: string;
