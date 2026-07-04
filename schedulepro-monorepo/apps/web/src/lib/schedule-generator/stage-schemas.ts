@@ -168,6 +168,18 @@ export const RefineRequestSchema = z.object({
     activities: z.array(GenActivitySchema),
     dependencies: z.array(GenDependencySchema),
   }),
+  /** Optional project context (name, target duration, start date,
+   *  site notes) rendered into the refine prompt. Fully backward
+   *  compatible — requests without it parse exactly as before. */
+  context: z
+    .object({
+      projectName: z.string(),
+      durationMonths: z.number().int().positive(),
+      startDate: z.string(),
+      notes: z.string(),
+    })
+    .partial()
+    .optional(),
 });
 export type RefineRequest = z.infer<typeof RefineRequestSchema>;
 

@@ -69,6 +69,9 @@ interface PersistedDraft {
   activities: InstantiatedActivity[] | null;
   dependencies: InstantiatedDependency[] | null;
   chat: CopilotChatMessage[];
+  /** Optional refine context — absent in older drafts. */
+  durationMonths?: number;
+  notes?: string;
 }
 
 function loadDraft(projectId: string): Partial<PersistedDraft> | null {
@@ -155,6 +158,10 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
   const [startDate, setStartDate] = useState(
     initial.startDate ?? new Date().toISOString().slice(0, 10)
   );
+  const [durationMonths, setDurationMonths] = useState<number | undefined>(
+    initial.durationMonths
+  );
+  const [notes, setNotes] = useState(initial.notes ?? "");
   const [activities, setActivities] = useState<InstantiatedActivity[] | null>(
     initial.activities ?? null
   );
@@ -214,6 +221,8 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
             activities,
             dependencies,
             chat,
+            durationMonths,
+            notes,
           } satisfies PersistedDraft)
         );
       } catch {
@@ -221,7 +230,7 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
       }
     }, 400);
     return () => window.clearTimeout(handle);
-  }, [projectId, templateId, projectName, startDate, activities, dependencies, chat]);
+  }, [projectId, templateId, projectName, startDate, activities, dependencies, chat, durationMonths, notes]);
 
   // ── Quality recompute whenever CPM or activities change ──
   useEffect(() => {
@@ -582,6 +591,12 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
               chat={chat}
               onChatChange={setChat}
               onApply={handleRefineApply}
+              context={{
+                projectName: projectName || undefined,
+                durationMonths,
+                startDate,
+                notes: notes || undefined,
+              }}
               placeholder='e.g. "add a switchyard package with 6 activities"'
               disabledPlaceholder="Seed a schedule first…"
               emptyStateText="Pick a starting point on the right to begin."
@@ -621,6 +636,33 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
               <p style={{ fontSize: "0.72rem", color: "#64748b", margin: "4px 0" }}>
                 CPM dates and constraint anchors resolve against the start
                 date.
+              </p>
+              <label style={fieldLabelStyle}>
+                Target duration (months, optional)
+                <input
+                  type="number"
+                  min={1}
+                  max={240}
+                  value={durationMonths ?? ""}
+                  onChange={(e) => {
+                    const v = parseInt(e.target.value, 10);
+                    setDurationMonths(Number.isNaN(v) ? undefined : Math.max(1, v));
+                  }}
+                  style={fieldInputStyle}
+                />
+              </label>
+              <label style={fieldLabelStyle}>
+                Notes for the copilot (optional)
+                <textarea
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Site constraints, monsoon windows, client hold points…"
+                  style={{ ...fieldInputStyle, minHeight: 60, resize: "vertical" }}
+                />
+              </label>
+              <p style={{ fontSize: "0.72rem", color: "#64748b", margin: "4px 0" }}>
+                Duration and notes are sent with every Refine request so the
+                copilot's suggestions respect your constraints.
               </p>
               {seeded && (
                 <button type="button" onClick={handleReset} style={resetBtnStyle}>

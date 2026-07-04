@@ -137,10 +137,24 @@ export function buildRefinePrompt(input: RefineRequest): string {
     .map((w) => `${w.code}${w.parentCode ? `<${w.parentCode}` : ""}:${w.name}`)
     .join(", ");
 
+  const ctx = input.context;
+  const ctxLines = ctx
+    ? [
+        ctx.projectName ? `Project: ${ctx.projectName}` : null,
+        ctx.durationMonths
+          ? `Target duration: ${ctx.durationMonths} months`
+          : null,
+        ctx.startDate ? `Start date: ${ctx.startDate}` : null,
+        ctx.notes?.trim() ? `Notes: ${ctx.notes.trim()}` : null,
+      ].filter((l): l is string => l !== null)
+    : [];
+  const contextBlock =
+    ctxLines.length > 0 ? `\nPROJECT CONTEXT:\n${ctxLines.join("\n")}\n` : "";
+
   return `${SCHEDULER_PERSONA}
 
 You are EDITING an existing schedule via patch operations. Apply the user's instruction with the SMALLEST set of changes — do not regenerate or restructure anything they didn't ask about.
-
+${contextBlock}
 CURRENT WBS: ${wbs}
 
 CURRENT ACTIVITIES (code|wbs|duration|M/T|name):

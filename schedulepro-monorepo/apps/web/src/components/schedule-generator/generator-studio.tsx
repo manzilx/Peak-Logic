@@ -67,6 +67,9 @@ interface PersistedGenDraft {
   chat: CopilotChatMessage[];
   projectName: string;
   startDate: string;
+  /** Optional — absent in older drafts. */
+  durationMonths?: number;
+  notes?: string;
 }
 
 function loadDraft(projectId: string): Partial<PersistedGenDraft> | null {
@@ -105,11 +108,13 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
     Record<string, { included: boolean; customerScope: boolean }>
   >({});
   const [projectName, setProjectName] = useState(initial.projectName ?? "");
-  const [durationMonths, setDurationMonths] = useState(36);
+  const [durationMonths, setDurationMonths] = useState(
+    initial.durationMonths ?? 36
+  );
   const [startDate, setStartDate] = useState(
     initial.startDate ?? new Date().toISOString().slice(0, 10)
   );
-  const [notes, setNotes] = useState("");
+  const [notes, setNotes] = useState(initial.notes ?? "");
 
   // ── Generation state ──
   const [progress, setProgress] = useState<PipelineProgress | null>(null);
@@ -156,6 +161,8 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
             chat,
             projectName,
             startDate,
+            durationMonths,
+            notes,
           } satisfies PersistedGenDraft)
         );
       } catch {
@@ -163,7 +170,7 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
       }
     }, 400);
     return () => window.clearTimeout(handle);
-  }, [projectId, schedule, chat, projectName, startDate]);
+  }, [projectId, schedule, chat, projectName, startDate, durationMonths, notes]);
 
   // ── Inline CPM + DCMA grade on every schedule change ──
   useEffect(() => {
@@ -559,6 +566,12 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
                 chat={chat}
                 onChatChange={setChat}
                 onApply={handleRefineApply}
+                context={{
+                  projectName: projectName || undefined,
+                  durationMonths,
+                  startDate,
+                  notes: notes || undefined,
+                }}
                 placeholder='e.g. "compress commissioning to 60 days" — click a node to reference it'
               />
             </div>

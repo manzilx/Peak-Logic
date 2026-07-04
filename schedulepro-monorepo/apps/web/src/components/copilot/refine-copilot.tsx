@@ -88,6 +88,14 @@ export interface CopilotChatMessage {
   text: string;
 }
 
+/** Optional project context serialized into the refine prompt. */
+export interface RefineContext {
+  projectName?: string;
+  durationMonths?: number;
+  startDate?: string;
+  notes?: string;
+}
+
 export interface RefineApplyPayload {
   /** Post applyRefineOps + validateAndRepair. */
   schedule: GeneratedSchedule;
@@ -118,6 +126,8 @@ interface RefineCopilotProps {
   emptyStateText?: string;
   /** Preset chips above the input; [] hides the row. */
   quickActions?: QuickAction[];
+  /** Optional project context sent with every refine request. */
+  context?: RefineContext;
 }
 
 export const RefineCopilot = forwardRef<RefineCopilotHandle, RefineCopilotProps>(
@@ -131,6 +141,7 @@ export const RefineCopilot = forwardRef<RefineCopilotHandle, RefineCopilotProps>
       disabledPlaceholder = "Seed a schedule first…",
       emptyStateText,
       quickActions = DEFAULT_QUICK_ACTIONS,
+      context,
     },
     ref
   ) {
@@ -146,6 +157,8 @@ export const RefineCopilot = forwardRef<RefineCopilotHandle, RefineCopilotProps>
     scheduleRef.current = schedule;
     const busyRef = useRef(busy);
     busyRef.current = busy;
+    const contextRef = useRef(context);
+    contextRef.current = context;
     // Handlers read pending via a ref and NEVER do work inside a
     // setPending updater — updaters must stay pure (StrictMode runs
     // them twice, which would double-fire onApply/chat messages).
@@ -203,7 +216,11 @@ export const RefineCopilot = forwardRef<RefineCopilotHandle, RefineCopilotProps>
           const res = await fetch("/api/generate-schedule/refine", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ instruction, schedule: current }),
+            body: JSON.stringify({
+              instruction,
+              schedule: current,
+              context: contextRef.current,
+            }),
           });
           if (!res.ok) {
             const payload = (await res.json().catch(() => null)) as {
