@@ -24,6 +24,7 @@ import type {
   RefineResponse,
 } from "../../lib/schedule-generator/stage-schemas";
 import { PendingChangeCard } from "./pending-change-card";
+import { DEFAULT_QUICK_ACTIONS, type QuickAction } from "./quick-actions";
 
 /**
  * RefineCopilot — the shared refine-chat used by Build Studio and
@@ -115,6 +116,8 @@ interface RefineCopilotProps {
   disabledPlaceholder?: string;
   /** Shown at the top of the transcript while schedule is null. */
   emptyStateText?: string;
+  /** Preset chips above the input; [] hides the row. */
+  quickActions?: QuickAction[];
 }
 
 export const RefineCopilot = forwardRef<RefineCopilotHandle, RefineCopilotProps>(
@@ -127,6 +130,7 @@ export const RefineCopilot = forwardRef<RefineCopilotHandle, RefineCopilotProps>
       placeholder = 'e.g. "compress commissioning to 60 days"',
       disabledPlaceholder = "Seed a schedule first…",
       emptyStateText,
+      quickActions = DEFAULT_QUICK_ACTIONS,
     },
     ref
   ) {
@@ -317,7 +321,34 @@ export const RefineCopilot = forwardRef<RefineCopilotHandle, RefineCopilotProps>
           )}
           <div ref={chatEndRef} />
         </div>
-        <div style={chatInputRowStyle}>
+        {enabled && quickActions.length > 0 && (
+          <div style={chipRowStyle}>
+            {quickActions.map((qa) => (
+              <button
+                key={qa.id}
+                type="button"
+                onClick={() => {
+                  setChatInput(qa.instruction);
+                  textareaRef.current?.focus();
+                }}
+                disabled={busy}
+                style={actionChipStyle}
+                title={qa.instruction}
+              >
+                {qa.label}
+              </button>
+            ))}
+          </div>
+        )}
+        <div
+          style={{
+            ...chatInputRowStyle,
+            borderTop:
+              enabled && quickActions.length > 0
+                ? "none"
+                : "1px solid #e2e8f0",
+          }}
+        >
           <textarea
             ref={textareaRef}
             value={chatInput}
@@ -387,11 +418,29 @@ const chatAssistantStyle: React.CSSProperties = {
   lineHeight: 1.4,
 };
 
+const chipRowStyle: React.CSSProperties = {
+  display: "flex",
+  gap: 6,
+  flexWrap: "wrap",
+  padding: "8px 12px 0",
+  borderTop: "1px solid #e2e8f0",
+};
+
+const actionChipStyle: React.CSSProperties = {
+  fontSize: "0.7rem",
+  fontWeight: 600,
+  padding: "3px 10px",
+  borderRadius: 12,
+  border: "1px solid #cbd5e1",
+  background: "#f8fafc",
+  color: "#475569",
+  cursor: "pointer",
+};
+
 const chatInputRowStyle: React.CSSProperties = {
   display: "flex",
   gap: 8,
   padding: 12,
-  borderTop: "1px solid #e2e8f0",
 };
 
 const chatTextareaStyle: React.CSSProperties = {

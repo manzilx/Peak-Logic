@@ -25,6 +25,7 @@ import {
   type RefineCopilotHandle,
 } from "../copilot/refine-copilot";
 import { IssuesPanel } from "../copilot/issues-panel";
+import { buildFixInstruction } from "../copilot/quick-actions";
 import { useScheduleHistory } from "../copilot/use-schedule-history";
 import { ActivityEditor } from "./activity-editor";
 import { ActivityFlow, type FlowActivityCpm } from "./activity-flow";
@@ -587,7 +588,15 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
             />
           </div>
 
-          {leftTab === "issues" && <IssuesPanel quality={quality} />}
+          {leftTab === "issues" && (
+            <IssuesPanel
+              quality={quality}
+              onFixIssue={(issue) => {
+                setLeftTab("refine");
+                copilotRef.current?.sendInstruction(buildFixInstruction(issue));
+              }}
+            />
+          )}
 
           {leftTab === "setup" && (
             <div style={issuesScrollStyle}>

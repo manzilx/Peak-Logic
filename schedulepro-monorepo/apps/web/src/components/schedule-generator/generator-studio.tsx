@@ -32,6 +32,7 @@ import {
   type RefineCopilotHandle,
 } from "../copilot/refine-copilot";
 import { IssuesPanel } from "../copilot/issues-panel";
+import { buildFixInstruction } from "../copilot/quick-actions";
 import { useScheduleHistory } from "../copilot/use-schedule-history";
 import { ActivityFlow, type FlowActivityCpm } from "../build-from-template/activity-flow";
 
@@ -569,6 +570,10 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
               repairs={repairs}
               criticalCount={criticalCount}
               emptyText="Quality check runs after CPM…"
+              onFixIssue={(issue) => {
+                setLeftTab("refine");
+                copilotRef.current?.sendInstruction(buildFixInstruction(issue));
+              }}
             />
           )}
         </aside>
