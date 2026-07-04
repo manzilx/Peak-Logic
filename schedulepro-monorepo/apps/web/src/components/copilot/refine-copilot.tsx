@@ -15,7 +15,15 @@ import {
   type GeneratedSchedule,
   type RepairLogEntry,
 } from "../../lib/schedule-generator/pipeline";
-import type { RefineResponse } from "../../lib/schedule-generator/stage-schemas";
+import {
+  diffSchedules,
+  type ScheduleDiff,
+} from "../../lib/schedule-generator/schedule-diff";
+import type {
+  RefineOp,
+  RefineResponse,
+} from "../../lib/schedule-generator/stage-schemas";
+import { PendingChangeCard } from "./pending-change-card";
 
 /**
  * RefineCopilot — the shared refine-chat used by Build Studio and
@@ -25,14 +33,54 @@ import type { RefineResponse } from "../../lib/schedule-generator/stage-schemas"
  * Contract:
  *   - The STUDIO owns the chat transcript (persisted in its
  *     localStorage draft); the component owns only input/busy state.
- *   - onApply fires with the applied+repaired schedule; the studio
- *     maps it into its own state (Gen* directly, or via its
- *     Instantiated* bridges).
+ *   - Refine responses become a PENDING PROPOSAL (diff preview card)
+ *     — nothing touches the schedule until the user clicks Apply.
+ *     onApply then fires with the precomputed applied+repaired
+ *     schedule; the studio maps it into its own state (Gen*
+ *     directly, or via its Instantiated* bridges).
+ *   - If the schedule changes while a proposal is pending (table
+ *     edit, undo), the proposal is recomputed against the new
+ *     schedule from its stored ops, so the card always previews
+ *     exactly what Apply will produce.
+ *   - Pending proposals are NOT persisted: a reload drops them
+ *     (safe default — never half-applied).
  *   - Keep the component MOUNTED (hidden) when its tab is inactive:
  *     input text and in-flight refine requests must survive tab
  *     switches, exactly as they did when this state lived in the
  *     studios.
  */
+
+interface PendingRefine {
+  summary: string;
+  ops: RefineOp[];
+  /** Schedule reference the proposal was computed against. */
+  baseSchedule: GeneratedSchedule;
+  /** Precomputed applyRefineOps + validateAndRepair result. */
+  next: GeneratedSchedule;
+  diff: ScheduleDiff;
+  applied: number;
+  skipped: string[];
+  repairs: RepairLogEntry[];
+}
+
+function computePending(
+  schedule: GeneratedSchedule,
+  ops: RefineOp[],
+  summary: string
+): PendingRefine {
+  const appliedResult = applyRefineOps(schedule, ops);
+  const repaired = validateAndRepair(appliedResult.schedule);
+  return {
+    summary,
+    ops,
+    baseSchedule: schedule,
+    next: repaired.schedule,
+    diff: diffSchedules(schedule, repaired.schedule),
+    applied: appliedResult.applied,
+    skipped: appliedResult.skipped,
+    repairs: repaired.repairs,
+  };
+}
 
 export interface CopilotChatMessage {
   role: "user" | "assistant";
@@ -84,6 +132,7 @@ export const RefineCopilot = forwardRef<RefineCopilotHandle, RefineCopilotProps>
   ) {
     const [chatInput, setChatInput] = useState("");
     const [busy, setBusy] = useState(false);
+    const [pending, setPending] = useState<PendingRefine | null>(null);
     const chatEndRef = useRef<HTMLDivElement>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -93,10 +142,38 @@ export const RefineCopilot = forwardRef<RefineCopilotHandle, RefineCopilotProps>
     scheduleRef.current = schedule;
     const busyRef = useRef(busy);
     busyRef.current = busy;
+    // Handlers read pending via a ref and NEVER do work inside a
+    // setPending updater — updaters must stay pure (StrictMode runs
+    // them twice, which would double-fire onApply/chat messages).
+    const pendingRef = useRef(pending);
+    pendingRef.current = pending;
 
     useEffect(() => {
       chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-    }, [chat]);
+    }, [chat, pending]);
+
+    // Staleness guard: if the schedule changed under a pending
+    // proposal (table edit, undo/redo), recompute it from the stored
+    // ops so Apply lands on the CURRENT state. applyRefineOps is
+    // defensive, so ops referencing now-missing codes just become
+    // skipped; if nothing survives, auto-discard with a note.
+    useEffect(() => {
+      const prev = pendingRef.current;
+      if (!prev || !schedule || schedule === prev.baseSchedule) return;
+      const next = computePending(schedule, prev.ops, prev.summary);
+      if (next.applied === 0 && next.diff.isEmpty) {
+        setPending(null);
+        onChatChange((msgs) => [
+          ...msgs,
+          {
+            role: "assistant",
+            text: `Discarded proposal "${prev.summary}" — the schedule changed and none of the proposed edits still apply.`,
+          },
+        ]);
+      } else {
+        setPending(next);
+      }
+    }, [schedule, onChatChange]);
 
     const send = useCallback(
       async (raw: string) => {
@@ -104,6 +181,18 @@ export const RefineCopilot = forwardRef<RefineCopilotHandle, RefineCopilotProps>
         const current = scheduleRef.current;
         if (!instruction || !current || busyRef.current) return;
         setChatInput("");
+        // A new instruction supersedes any unresolved proposal.
+        const superseded = pendingRef.current;
+        if (superseded) {
+          setPending(null);
+          onChatChange((msgs) => [
+            ...msgs,
+            {
+              role: "assistant",
+              text: `Discarded the earlier proposal "${superseded.summary}" — superseded by your new instruction.`,
+            },
+          ]);
+        }
         onChatChange((prev) => [...prev, { role: "user", text: instruction }]);
         setBusy(true);
         try {
@@ -126,26 +215,10 @@ export const RefineCopilot = forwardRef<RefineCopilotHandle, RefineCopilotProps>
             ]);
             return;
           }
-          const appliedResult = applyRefineOps(current, refine.ops);
-          const repaired = validateAndRepair(appliedResult.schedule);
-          onApply({
-            schedule: repaired.schedule,
-            repairs: repaired.repairs,
-            applied: appliedResult.applied,
-            skipped: appliedResult.skipped,
-            summary: refine.summary,
-          });
-          const skippedNote =
-            appliedResult.skipped.length > 0
-              ? ` (${appliedResult.skipped.length} ops skipped: ${appliedResult.skipped[0]}${appliedResult.skipped.length > 1 ? "…" : ""})`
-              : "";
-          onChatChange((prev) => [
-            ...prev,
-            {
-              role: "assistant",
-              text: `${refine.summary} — ${appliedResult.applied} change(s) applied${skippedNote}.`,
-            },
-          ]);
+          // Preview, don't apply: compute against the LATEST schedule
+          // (it may have changed while the model was thinking).
+          const base = scheduleRef.current ?? current;
+          setPending(computePending(base, refine.ops, refine.summary));
         } catch (e) {
           onChatChange((prev) => [
             ...prev,
@@ -158,8 +231,42 @@ export const RefineCopilot = forwardRef<RefineCopilotHandle, RefineCopilotProps>
           setBusy(false);
         }
       },
-      [onApply, onChatChange]
+      [onChatChange]
     );
+
+    const handleApply = useCallback(() => {
+      const prev = pendingRef.current;
+      if (!prev) return;
+      setPending(null);
+      onApply({
+        schedule: prev.next,
+        repairs: prev.repairs,
+        applied: prev.applied,
+        skipped: prev.skipped,
+        summary: prev.summary,
+      });
+      const skippedNote =
+        prev.skipped.length > 0
+          ? ` (${prev.skipped.length} ops skipped: ${prev.skipped[0]}${prev.skipped.length > 1 ? "…" : ""})`
+          : "";
+      onChatChange((msgs) => [
+        ...msgs,
+        {
+          role: "assistant",
+          text: `${prev.summary} — ${prev.applied} change(s) applied${skippedNote}.`,
+        },
+      ]);
+    }, [onApply, onChatChange]);
+
+    const handleDiscard = useCallback(() => {
+      const prev = pendingRef.current;
+      if (!prev) return;
+      setPending(null);
+      onChatChange((msgs) => [
+        ...msgs,
+        { role: "assistant", text: `Discarded proposal: ${prev.summary}` },
+      ]);
+    }, [onChatChange]);
 
     useImperativeHandle(
       ref,
@@ -197,6 +304,17 @@ export const RefineCopilot = forwardRef<RefineCopilotHandle, RefineCopilotProps>
             </div>
           ))}
           {busy && <div style={chatAssistantStyle}>Thinking…</div>}
+          {pending && (
+            <PendingChangeCard
+              summary={pending.summary}
+              diff={pending.diff}
+              skipped={pending.skipped}
+              repairs={pending.repairs}
+              onApply={handleApply}
+              onDiscard={handleDiscard}
+              busy={busy}
+            />
+          )}
           <div ref={chatEndRef} />
         </div>
         <div style={chatInputRowStyle}>
