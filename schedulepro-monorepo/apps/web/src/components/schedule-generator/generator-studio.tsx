@@ -193,8 +193,10 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
           actualStart: null,
           actualFinish: null,
           plannedStart: null,
-          constraintType: null,
-          constraintDate: null,
+          // Pass set_constraint results through so the live finish
+          // preview reflects them (enums match InlineActivitySchema).
+          constraintType: a.constraintType ?? null,
+          constraintDate: a.constraintDate ?? null,
           status: "not_started",
           percentComplete: null,
         })),
@@ -349,6 +351,9 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
             wbsCode: a.wbsCode,
             duration: a.duration,
             activityType: a.activityType,
+            description: a.description,
+            constraintType: a.constraintType ?? undefined,
+            constraintDate: a.constraintDate ?? undefined,
           })),
           dependencies: schedule.dependencies.map((d) => ({
             predecessorCode: d.predecessorCode,
@@ -408,7 +413,10 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
       name: a.name,
       duration: a.duration,
       activityType: a.activityType,
-      responsibility: "contractor" as const,
+      responsibility: a.responsibility ?? ("contractor" as const),
+      constraintType: a.constraintType ?? undefined,
+      constraintDate: a.constraintDate ?? undefined,
+      description: a.description,
     }));
   }, [schedule]);
 

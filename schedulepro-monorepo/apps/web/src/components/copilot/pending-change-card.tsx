@@ -37,12 +37,10 @@ function depLabel(d: GenDependency): string {
 
 function fieldDelta(c: ActivityChange): string {
   if (!c.before || !c.after || !c.changedFields) return "";
+  const show = (v: unknown, f: string) =>
+    v === undefined || v === null ? "—" : f === "duration" ? `${v}d` : String(v);
   return c.changedFields
-    .map((f) => {
-      const b = f === "duration" ? `${c.before![f]}d` : String(c.before![f]);
-      const a = f === "duration" ? `${c.after![f]}d` : String(c.after![f]);
-      return `${f} ${b} → ${a}`;
-    })
+    .map((f) => `${f} ${show(c.before![f], f)} → ${show(c.after![f], f)}`)
     .join(", ");
 }
 

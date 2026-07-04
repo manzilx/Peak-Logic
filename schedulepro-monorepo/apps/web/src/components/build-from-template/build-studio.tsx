@@ -17,7 +17,10 @@ import {
   type ScheduleQualityReport,
 } from "@schedulepro/domain";
 
-import type { GeneratedSchedule } from "../../lib/schedule-generator/pipeline";
+import {
+  fromGenSchedule,
+  toGenSchedule,
+} from "../../lib/schedule-generator/gen-bridge";
 import {
   RefineCopilot,
   type CopilotChatMessage,
@@ -82,62 +85,6 @@ function loadDraft(projectId: string): Partial<PersistedDraft> | null {
   } catch {
     return null;
   }
-}
-
-// ── Type bridges: studio (Instantiated*) ⇄ pipeline (Gen*) ──
-
-function toGenSchedule(
-  activities: InstantiatedActivity[],
-  dependencies: InstantiatedDependency[]
-): GeneratedSchedule {
-  const wbsCodes = [...new Set(activities.map((a) => a.wbsCode))];
-  return {
-    wbs: wbsCodes.map((code) => ({ code, name: code, parentCode: null })),
-    activities: activities.map((a) => ({
-      code: a.code,
-      name: a.name,
-      wbsCode: a.wbsCode,
-      duration: a.duration,
-      // Refine schema only knows task|milestone; LOE/summary are
-      // treated as tasks for the chat round-trip (rare in templates).
-      activityType: a.activityType === "milestone" ? "milestone" : "task",
-    })),
-    dependencies: dependencies.map((d) => ({
-      predecessorCode: d.predecessorCode,
-      successorCode: d.successorCode,
-      depType: d.type.toUpperCase() as "FS" | "SS" | "FF" | "SF",
-      lag: d.lagDays,
-    })),
-  };
-}
-
-function fromGenSchedule(
-  g: GeneratedSchedule,
-  previous: InstantiatedActivity[]
-): { activities: InstantiatedActivity[]; dependencies: InstantiatedDependency[] } {
-  const prevByCode = new Map(previous.map((a) => [a.code, a]));
-  return {
-    activities: g.activities.map((a) => {
-      const prev = prevByCode.get(a.code);
-      return {
-        code: a.code,
-        wbsCode: a.wbsCode,
-        name: a.name,
-        duration: a.duration,
-        activityType: a.activityType,
-        responsibility: prev?.responsibility ?? "contractor",
-        constraintType: prev?.constraintType,
-        constraintDate: prev?.constraintDate,
-        description: prev?.description,
-      };
-    }),
-    dependencies: g.dependencies.map((d) => ({
-      predecessorCode: d.predecessorCode,
-      successorCode: d.successorCode,
-      type: d.depType.toLowerCase() as "fs" | "ss" | "ff" | "sf",
-      lagDays: d.lag,
-    })),
-  };
 }
 
 type LeftTab = "refine" | "issues" | "setup";

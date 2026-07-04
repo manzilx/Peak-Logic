@@ -66,6 +66,34 @@ describe("diffSchedules — activities", () => {
   });
 });
 
+describe("diffSchedules — rich fields", () => {
+  it("a pure set_responsibility/set_constraint change is a visible diff", () => {
+    const before = sched([a("X")]);
+    const after = sched([
+      {
+        ...a("X"),
+        responsibility: "by_others",
+        constraintType: "snet",
+        constraintDate: "2026-09-01",
+      },
+    ]);
+    const diff = diffSchedules(before, after);
+    assert.equal(diff.counts.actModified, 1);
+    assert.deepEqual(diff.activities[0].changedFields?.sort(), [
+      "constraintDate",
+      "constraintType",
+      "responsibility",
+    ]);
+  });
+
+  it("treats null and undefined as the same unset state (no phantom diffs)", () => {
+    const before = sched([{ ...a("X"), constraintType: undefined }]);
+    const after = sched([{ ...a("X"), constraintType: null, constraintDate: null }]);
+    const diff = diffSchedules(before, after);
+    assert.equal(diff.isEmpty, true);
+  });
+});
+
 describe("diffSchedules — dependencies", () => {
   it("reports a lag change on the same pair as modified", () => {
     const before = sched([a("X"), a("Y")], [d("X", "Y", 0)]);

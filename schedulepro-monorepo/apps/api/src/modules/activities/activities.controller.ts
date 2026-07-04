@@ -65,6 +65,9 @@ export class ActivitiesController {
         wbsCode: string;
         duration: number;
         activityType?: string;
+        description?: string;
+        constraintType?: string;
+        constraintDate?: string;
       }>;
       dependencies: Array<{
         predecessorCode: string;

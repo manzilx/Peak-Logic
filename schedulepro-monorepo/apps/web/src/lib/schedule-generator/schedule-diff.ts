@@ -10,7 +10,15 @@ import type { GenActivity, GenDependency, GenWbsNode } from "./stage-schemas";
  * must show exactly what Apply will produce.
  */
 
-export type ActivityField = "name" | "duration" | "wbsCode" | "activityType";
+export type ActivityField =
+  | "name"
+  | "duration"
+  | "wbsCode"
+  | "activityType"
+  | "responsibility"
+  | "constraintType"
+  | "constraintDate"
+  | "description";
 
 export interface ActivityChange {
   kind: "added" | "removed" | "modified";
@@ -49,7 +57,19 @@ const ACTIVITY_FIELDS: ActivityField[] = [
   "duration",
   "wbsCode",
   "activityType",
+  "responsibility",
+  "constraintType",
+  "constraintDate",
+  "description",
 ];
+
+/** Treat null and undefined as the same "unset" state when diffing
+ *  optional rich fields — a round-trip must not read as a change. */
+function fieldChanged(b: GenActivity, a: GenActivity, f: ActivityField): boolean {
+  const bv = b[f] ?? undefined;
+  const av = a[f] ?? undefined;
+  return bv !== av;
+}
 
 function depKey(d: GenDependency): string {
   return `${d.predecessorCode}→${d.successorCode}`;
@@ -69,7 +89,7 @@ export function diffSchedules(
       activities.push({ kind: "removed", code, before: b });
       continue;
     }
-    const changedFields = ACTIVITY_FIELDS.filter((f) => b[f] !== a[f]);
+    const changedFields = ACTIVITY_FIELDS.filter((f) => fieldChanged(b, a, f));
     if (changedFields.length > 0) {
       activities.push({ kind: "modified", code, before: b, after: a, changedFields });
     }
