@@ -25,6 +25,7 @@ import {
   type RefineCopilotHandle,
 } from "../copilot/refine-copilot";
 import { IssuesPanel } from "../copilot/issues-panel";
+import { useScheduleHistory } from "../copilot/use-schedule-history";
 import { ActivityEditor } from "./activity-editor";
 import { ActivityFlow, type FlowActivityCpm } from "./activity-flow";
 
@@ -177,6 +178,15 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
   const [chat, setChat] = useState<CopilotChatMessage[]>(initial.chat ?? []);
   const copilotRef = useRef<RefineCopilotHandle>(null);
 
+  /** Undo/redo over refine-applies. Snapshots the INSTANTIATED form
+   *  so responsibility/constraints/description survive undo exactly.
+   *  Manual table edits don't push entries; the two-way swap keeps
+   *  them recoverable across an undo→redo round trip. */
+  const history = useScheduleHistory<{
+    activities: InstantiatedActivity[];
+    dependencies: InstantiatedDependency[];
+  }>();
+
   const [building, setBuilding] = useState(false);
   const [buildResult, setBuildResult] = useState<BuildFromTemplateResult | null>(
     null
@@ -256,6 +266,7 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
         setDependencies(schedule.dependencies);
       }
       setRevision((r) => r + 1);
+      history.clear();
       setChat([
         {
           role: "assistant",
@@ -267,7 +278,7 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
       ]);
       setBuildResult(null);
     },
-    [projectName, startDate]
+    [projectName, startDate, history]
   );
 
   /** Editor lifts every edit (debounced) — keep studio state in sync. */
@@ -303,14 +314,42 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
   /** Copilot applied+repaired a refine — map back to Instantiated form. */
   const handleRefineApply = useCallback(
     (payload: RefineApplyPayload) => {
+      history.record(payload.summary.slice(0, 60), {
+        activities: activities ?? [],
+        dependencies: dependencies ?? [],
+      });
       const mapped = fromGenSchedule(payload.schedule, activities ?? []);
       setActivities(mapped.activities);
       setDependencies(mapped.dependencies);
       setRevision((r) => r + 1); // external change → remount editor
       setBuildResult(null);
     },
-    [activities]
+    [activities, dependencies, history]
   );
+
+  const handleUndo = useCallback(() => {
+    const snap = history.undo({
+      activities: activities ?? [],
+      dependencies: dependencies ?? [],
+    });
+    if (!snap) return;
+    setActivities(snap.activities);
+    setDependencies(snap.dependencies);
+    setRevision((r) => r + 1); // external change → remount editor
+    setBuildResult(null);
+  }, [activities, dependencies, history]);
+
+  const handleRedo = useCallback(() => {
+    const snap = history.redo({
+      activities: activities ?? [],
+      dependencies: dependencies ?? [],
+    });
+    if (!snap) return;
+    setActivities(snap.activities);
+    setDependencies(snap.dependencies);
+    setRevision((r) => r + 1);
+    setBuildResult(null);
+  }, [activities, dependencies, history]);
 
   const handleBuild = useCallback(async () => {
     if (!activities || activities.length === 0 || !templateId) return;
@@ -351,6 +390,7 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
         })),
       });
       setBuildResult(res);
+      history.clear();
       try {
         window.localStorage.removeItem(DRAFT_KEY(projectId));
       } catch {
@@ -361,7 +401,7 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
     } finally {
       setBuilding(false);
     }
-  }, [activities, dependencies, templateId, quality, apiClient, projectId, startDate]);
+  }, [activities, dependencies, templateId, quality, apiClient, projectId, startDate, history]);
 
   const handleReset = useCallback(() => {
     if (!window.confirm("Discard this draft and start over?")) return;
@@ -377,7 +417,8 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
     setQuality(null);
     setBuildResult(null);
     setRevision((r) => r + 1);
-  }, [projectId]);
+    history.clear();
+  }, [projectId, history]);
 
   /** Graph node click → open the table drawer + flash the row. */
   const handleNodeClick = useCallback(
@@ -415,6 +456,28 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
           )}
         </div>
         <div style={headerRightStyle}>
+          {seeded && (
+            <>
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={!history.canUndo}
+                style={undoBtnStyle(!history.canUndo)}
+                title={history.canUndo ? `Undo: ${history.undoLabel}` : "Nothing to undo"}
+              >
+                ↩ Undo
+              </button>
+              <button
+                type="button"
+                onClick={handleRedo}
+                disabled={!history.canRedo}
+                style={undoBtnStyle(!history.canRedo)}
+                title={history.canRedo ? `Redo: ${history.redoLabel}` : "Nothing to redo"}
+              >
+                ↪ Redo
+              </button>
+            </>
+          )}
           {quality && (
             <button
               type="button"
@@ -756,6 +819,19 @@ function gradeColor(grade: string): string {
     default:
       return "#dc2626";
   }
+}
+
+function undoBtnStyle(disabled: boolean): React.CSSProperties {
+  return {
+    padding: "5px 10px",
+    fontSize: "0.75rem",
+    fontWeight: 600,
+    borderRadius: 6,
+    border: "1px solid #cbd5e1",
+    background: "#ffffff",
+    color: disabled ? "#cbd5e1" : "#475569",
+    cursor: disabled ? "default" : "pointer",
+  };
 }
 
 const buildBtnStyle: React.CSSProperties = {

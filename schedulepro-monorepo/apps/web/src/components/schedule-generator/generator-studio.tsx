@@ -32,6 +32,7 @@ import {
   type RefineCopilotHandle,
 } from "../copilot/refine-copilot";
 import { IssuesPanel } from "../copilot/issues-panel";
+import { useScheduleHistory } from "../copilot/use-schedule-history";
 import { ActivityFlow, type FlowActivityCpm } from "../build-from-template/activity-flow";
 
 /**
@@ -130,6 +131,9 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
   // ── Chat state ──
   const [chat, setChat] = useState<CopilotChatMessage[]>(initial.chat ?? []);
   const copilotRef = useRef<RefineCopilotHandle>(null);
+
+  /** Undo/redo over refine-applies (snapshot per applied step). */
+  const history = useScheduleHistory<GeneratedSchedule>();
 
   // ── Export state ──
   const [exporting, setExporting] = useState(false);
@@ -268,6 +272,7 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
       );
       setSchedule(result.schedule);
       setRepairs(result.repairs);
+      history.clear();
       setPhase("ready");
       setLeftTab("refine");
       setChat([
@@ -281,14 +286,34 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
       setError(e instanceof Error ? e.message : "Generation failed");
       setPhase(schedule ? "ready" : "configure");
     }
-  }, [selectedType, projectName, durationMonths, scopeStates, notes, schedule]);
+  }, [selectedType, projectName, durationMonths, scopeStates, notes, schedule, history]);
 
   /** Copilot applied+repaired a refine — adopt the new schedule. */
-  const handleRefineApply = useCallback((payload: RefineApplyPayload) => {
-    setSchedule(payload.schedule);
-    setRepairs(payload.repairs);
+  const handleRefineApply = useCallback(
+    (payload: RefineApplyPayload) => {
+      if (schedule) history.record(payload.summary.slice(0, 60), schedule);
+      setSchedule(payload.schedule);
+      setRepairs(payload.repairs);
+      setExportDone(false);
+    },
+    [schedule, history]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (!schedule) return;
+    const snap = history.undo(schedule);
+    if (!snap) return;
+    setSchedule(snap);
     setExportDone(false);
-  }, []);
+  }, [schedule, history]);
+
+  const handleRedo = useCallback(() => {
+    if (!schedule) return;
+    const snap = history.redo(schedule);
+    if (!snap) return;
+    setSchedule(snap);
+    setExportDone(false);
+  }, [schedule, history]);
 
   const handleExport = useCallback(async () => {
     if (!schedule) return;
@@ -335,12 +360,13 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
       // from Compute Jobs); the export itself already succeeded.
       await runCpmOnWhiteboardAction(projectId).catch(() => null);
       setExportDone(true);
+      history.clear();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Export failed");
     } finally {
       setExporting(false);
     }
-  }, [schedule, quality, apiBaseUrl, projectId]);
+  }, [schedule, quality, apiBaseUrl, projectId, history]);
 
   const handleDiscard = useCallback(() => {
     if (!window.confirm("Discard the generated schedule and start over?")) return;
@@ -356,7 +382,8 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
     setPhase("configure");
     setLeftTab("config");
     setExportDone(false);
-  }, [projectId]);
+    history.clear();
+  }, [projectId, history]);
 
   /** Clicking a node drops its code into the chat input for easy reference. */
   const handleNodeClick = useCallback((code: string) => {
@@ -399,6 +426,28 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
       <div style={stripStyle}>
         <StageStrip phase={phase} progress={progress} />
         <div style={stripRightStyle}>
+          {schedule && (
+            <>
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={!history.canUndo}
+                style={undoBtnStyle(!history.canUndo)}
+                title={history.canUndo ? `Undo: ${history.undoLabel}` : "Nothing to undo"}
+              >
+                ↩ Undo
+              </button>
+              <button
+                type="button"
+                onClick={handleRedo}
+                disabled={!history.canRedo}
+                style={undoBtnStyle(!history.canRedo)}
+                title={history.canRedo ? `Redo: ${history.redoLabel}` : "Nothing to redo"}
+              >
+                ↪ Redo
+              </button>
+            </>
+          )}
           {cpmStatus === "engine" && projectFinish && (
             <span style={finishChipStyle}>Finish {projectFinish}</span>
           )}
@@ -936,6 +985,19 @@ function gradeColor(grade: string): string {
     default:
       return "#dc2626";
   }
+}
+
+function undoBtnStyle(disabled: boolean): React.CSSProperties {
+  return {
+    padding: "5px 10px",
+    fontSize: "0.75rem",
+    fontWeight: 600,
+    borderRadius: 6,
+    border: "1px solid #cbd5e1",
+    background: "#ffffff",
+    color: disabled ? "#cbd5e1" : "#475569",
+    cursor: disabled ? "default" : "pointer",
+  };
 }
 
 const exportBtnStyle: React.CSSProperties = {
