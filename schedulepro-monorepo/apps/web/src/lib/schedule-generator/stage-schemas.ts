@@ -27,12 +27,42 @@ export const GenWbsNodeSchema = z.object({
 });
 export type GenWbsNode = z.infer<typeof GenWbsNodeSchema>;
 
+/** Matches the CPM engine's InlineActivitySchema and the domain
+ *  ConstraintType — lowercase on the wire. */
+export const GenConstraintTypeSchema = z.enum([
+  "asap",
+  "alap",
+  "snet",
+  "snlt",
+  "fnet",
+  "fnlt",
+  "mso",
+  "mfo",
+]);
+export type GenConstraintType = z.infer<typeof GenConstraintTypeSchema>;
+
+export const GenResponsibilitySchema = z.enum([
+  "contractor",
+  "employer",
+  "neutral",
+  "by_others",
+]);
+export type GenResponsibility = z.infer<typeof GenResponsibilitySchema>;
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
 export const GenActivitySchema = z.object({
   code: z.string().min(1),
   name: z.string().min(1),
   wbsCode: z.string().min(1),
   duration: z.number().int().min(0),
   activityType: z.enum(["task", "milestone"]),
+  // Rich fields — optional so every pre-existing payload still
+  // parses. Written by the dedicated set_* ops, not update_activity.
+  responsibility: GenResponsibilitySchema.optional(),
+  constraintType: GenConstraintTypeSchema.nullable().optional(),
+  constraintDate: z.string().regex(ISO_DATE).nullable().optional(),
+  description: z.string().optional(),
 });
 export type GenActivity = z.infer<typeof GenActivitySchema>;
 
@@ -157,6 +187,54 @@ export const RefineOpSchema = z.discriminatedUnion("op", [
     successorCode: z.string(),
   }),
   z.object({ op: z.literal("add_wbs"), wbs: GenWbsNodeSchema }),
+  // ── Extended ops (additive — older responses parse unchanged) ──
+  z.object({
+    op: z.literal("update_dependency"),
+    predecessorCode: z.string(),
+    successorCode: z.string(),
+    patch: z.object({
+      depType: z.enum(["FS", "SS", "FF", "SF"]).optional(),
+      lag: z.number().int().optional(),
+    }),
+  }),
+  z.object({
+    op: z.literal("update_wbs"),
+    code: z.string(),
+    // Rename only — parentCode moves risk WBS cycles.
+    patch: z.object({ name: z.string().min(1) }),
+  }),
+  z.object({
+    op: z.literal("delete_wbs"),
+    code: z.string(),
+    /** Required when the node still has activities; they move here. */
+    reassignTo: z.string().optional(),
+  }),
+  z.object({
+    op: z.literal("set_constraint"),
+    code: z.string(),
+    /** null clears the constraint (and its date). */
+    constraintType: GenConstraintTypeSchema.nullable(),
+    constraintDate: z.string().regex(ISO_DATE).nullable().optional(),
+  }),
+  z.object({
+    op: z.literal("set_responsibility"),
+    code: z.string(),
+    responsibility: GenResponsibilitySchema,
+  }),
+  z.object({
+    op: z.literal("set_description"),
+    code: z.string(),
+    description: z.string(),
+  }),
+  z.object({
+    op: z.literal("scale_durations"),
+    /** Exactly one selector: explicit codes OR a WBS subtree. */
+    codes: z.array(z.string()).optional(),
+    wbsCode: z.string().optional(),
+    /** Exactly one of factor|delta. Delta in working days. */
+    factor: z.number().min(0.1).max(10).optional(),
+    delta: z.number().int().optional(),
+  }),
 ]);
 export type RefineOp = z.infer<typeof RefineOpSchema>;
 

@@ -61,6 +61,7 @@ interface PendingRefine {
   diff: ScheduleDiff;
   applied: number;
   skipped: string[];
+  warnings: string[];
   repairs: RepairLogEntry[];
 }
 
@@ -79,6 +80,7 @@ function computePending(
     diff: diffSchedules(schedule, repaired.schedule),
     applied: appliedResult.applied,
     skipped: appliedResult.skipped,
+    warnings: appliedResult.warnings,
     repairs: repaired.repairs,
   };
 }
@@ -330,6 +332,7 @@ export const RefineCopilot = forwardRef<RefineCopilotHandle, RefineCopilotProps>
               summary={pending.summary}
               diff={pending.diff}
               skipped={pending.skipped}
+              warnings={pending.warnings}
               repairs={pending.repairs}
               onApply={handleApply}
               onDiscard={handleDiscard}

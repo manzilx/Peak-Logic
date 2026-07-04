@@ -21,6 +21,7 @@ interface PendingChangeCardProps {
   summary: string;
   diff: ScheduleDiff;
   skipped: string[];
+  warnings: string[];
   repairs: RepairLogEntry[];
   onApply(): void;
   onDiscard(): void;
@@ -67,6 +68,7 @@ export function PendingChangeCard({
   summary,
   diff,
   skipped,
+  warnings,
   repairs,
   onApply,
   onDiscard,
@@ -90,7 +92,7 @@ export function PendingChangeCard({
   if (diff.counts.depRemoved) chips.push(`−${diff.counts.depRemoved} links`);
   if (diff.wbsAdded.length) chips.push(`+${diff.wbsAdded.length} WBS`);
 
-  const notes = skipped.length + repairs.length;
+  const notes = skipped.length + warnings.length + repairs.length;
 
   return (
     <div style={cardStyle}>
@@ -171,14 +173,17 @@ export function PendingChangeCard({
           onClick={() => setDetailsOpen((o) => !o)}
           style={detailsToggleStyle}
         >
-          {detailsOpen ? "▾" : "▸"} {skipped.length} skipped · {repairs.length}{" "}
-          auto-repairs
+          {detailsOpen ? "▾" : "▸"} {skipped.length} skipped ·{" "}
+          {warnings.length} warnings · {repairs.length} auto-repairs
         </button>
       )}
       {detailsOpen && notes > 0 && (
         <div style={detailsStyle}>
           {skipped.map((s, i) => (
             <div key={`s-${i}`}>· skipped: {s}</div>
+          ))}
+          {warnings.map((w, i) => (
+            <div key={`w-${i}`}>· warning: {w}</div>
           ))}
           {repairs.map((r, i) => (
             <div key={`rp-${i}`}>· repair: {r.detail}</div>
