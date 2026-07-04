@@ -17,12 +17,14 @@ import {
   type ScheduleQualityReport,
 } from "@schedulepro/domain";
 
+import type { GeneratedSchedule } from "../../lib/schedule-generator/pipeline";
 import {
-  applyRefineOps,
-  validateAndRepair,
-  type GeneratedSchedule,
-} from "../../lib/schedule-generator/pipeline";
-import type { RefineResponse } from "../../lib/schedule-generator/stage-schemas";
+  RefineCopilot,
+  type CopilotChatMessage,
+  type RefineApplyPayload,
+  type RefineCopilotHandle,
+} from "../copilot/refine-copilot";
+import { IssuesPanel } from "../copilot/issues-panel";
 import { ActivityEditor } from "./activity-editor";
 import { ActivityFlow, type FlowActivityCpm } from "./activity-flow";
 
@@ -58,18 +60,13 @@ const DEV_HEADERS: Record<string, string> = {
 
 const DRAFT_KEY = (projectId: string) => `pl:bfs-studio:v1:${projectId}`;
 
-interface ChatMessage {
-  role: "user" | "assistant";
-  text: string;
-}
-
 interface PersistedDraft {
   templateId: string | null;
   projectName: string;
   startDate: string;
   activities: InstantiatedActivity[] | null;
   dependencies: InstantiatedDependency[] | null;
-  chat: ChatMessage[];
+  chat: CopilotChatMessage[];
 }
 
 function loadDraft(projectId: string): Partial<PersistedDraft> | null {
@@ -177,10 +174,8 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
   const [projectFinish, setProjectFinish] = useState<string | null>(null);
   const [quality, setQuality] = useState<ScheduleQualityReport | null>(null);
 
-  const [chat, setChat] = useState<ChatMessage[]>(initial.chat ?? []);
-  const [chatInput, setChatInput] = useState("");
-  const [chatBusy, setChatBusy] = useState(false);
-  const chatEndRef = useRef<HTMLDivElement>(null);
+  const [chat, setChat] = useState<CopilotChatMessage[]>(initial.chat ?? []);
+  const copilotRef = useRef<RefineCopilotHandle>(null);
 
   const [building, setBuilding] = useState(false);
   const [buildResult, setBuildResult] = useState<BuildFromTemplateResult | null>(
@@ -244,10 +239,6 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
     setQuality(assessScheduleQuality(acts, deps));
   }, [activities, dependencies, cpmByCode]);
 
-  useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [chat]);
-
   // ── Handlers ──
 
   const handleSeed = useCallback(
@@ -303,60 +294,23 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
     []
   );
 
-  const handleRefine = useCallback(async () => {
-    const instruction = chatInput.trim();
-    if (!instruction || !activities || chatBusy) return;
-    setChatInput("");
-    setChat((prev) => [...prev, { role: "user", text: instruction }]);
-    setChatBusy(true);
-    try {
-      const genSchedule = toGenSchedule(activities, dependencies ?? []);
-      const res = await fetch("/api/generate-schedule/refine", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ instruction, schedule: genSchedule }),
-      });
-      if (!res.ok) {
-        const payload = (await res.json().catch(() => null)) as {
-          error?: string;
-        } | null;
-        throw new Error(payload?.error ?? `refine failed (${res.status})`);
-      }
-      const refine = (await res.json()) as RefineResponse;
-      if (refine.ops.length === 0) {
-        setChat((prev) => [...prev, { role: "assistant", text: refine.summary }]);
-        return;
-      }
-      const appliedResult = applyRefineOps(genSchedule, refine.ops);
-      const repaired = validateAndRepair(appliedResult.schedule);
-      const mapped = fromGenSchedule(repaired.schedule, activities);
+  /** Current schedule in Gen form for the copilot (null until seeded). */
+  const genSchedule = useMemo(
+    () => (activities ? toGenSchedule(activities, dependencies ?? []) : null),
+    [activities, dependencies]
+  );
+
+  /** Copilot applied+repaired a refine — map back to Instantiated form. */
+  const handleRefineApply = useCallback(
+    (payload: RefineApplyPayload) => {
+      const mapped = fromGenSchedule(payload.schedule, activities ?? []);
       setActivities(mapped.activities);
       setDependencies(mapped.dependencies);
       setRevision((r) => r + 1); // external change → remount editor
       setBuildResult(null);
-      const skippedNote =
-        appliedResult.skipped.length > 0
-          ? ` (${appliedResult.skipped.length} skipped)`
-          : "";
-      setChat((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          text: `${refine.summary} — ${appliedResult.applied} change(s) applied${skippedNote}.`,
-        },
-      ]);
-    } catch (e) {
-      setChat((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          text: `Couldn't apply that: ${e instanceof Error ? e.message : "unknown error"}. Try rephrasing.`,
-        },
-      ]);
-    } finally {
-      setChatBusy(false);
-    }
-  }, [chatInput, activities, dependencies, chatBusy]);
+    },
+    [activities]
+  );
 
   const handleBuild = useCallback(async () => {
     if (!activities || activities.length === 0 || !templateId) return;
@@ -548,98 +502,29 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
             ))}
           </div>
 
-          {leftTab === "refine" && (
-            <div style={chatPaneStyle}>
-              <div style={chatScrollStyle}>
-                {!seeded && (
-                  <div style={chatAssistantStyle}>
-                    Pick a starting point on the right to begin.
-                  </div>
-                )}
-                {chat.map((m, i) => (
-                  <div
-                    key={i}
-                    style={m.role === "user" ? chatUserStyle : chatAssistantStyle}
-                  >
-                    {m.text}
-                  </div>
-                ))}
-                {chatBusy && <div style={chatAssistantStyle}>Thinking…</div>}
-                <div ref={chatEndRef} />
-              </div>
-              <div style={chatInputRowStyle}>
-                <textarea
-                  value={chatInput}
-                  onChange={(e) => setChatInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void handleRefine();
-                    }
-                  }}
-                  placeholder={
-                    seeded
-                      ? 'e.g. "add a switchyard package with 6 activities"'
-                      : "Seed a schedule first…"
-                  }
-                  style={chatTextareaStyle}
-                  rows={2}
-                  disabled={chatBusy || !seeded}
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleRefine()}
-                  disabled={chatBusy || !chatInput.trim() || !seeded}
-                  style={chatSendBtnStyle}
-                >
-                  ➤
-                </button>
-              </div>
-            </div>
-          )}
+          {/* Copilot stays MOUNTED (hidden) on other tabs so input
+              text and in-flight refines survive tab switches. */}
+          <div
+            style={{
+              display: leftTab === "refine" ? "flex" : "none",
+              flexDirection: "column",
+              flex: 1,
+              minHeight: 0,
+            }}
+          >
+            <RefineCopilot
+              ref={copilotRef}
+              schedule={genSchedule}
+              chat={chat}
+              onChatChange={setChat}
+              onApply={handleRefineApply}
+              placeholder='e.g. "add a switchyard package with 6 activities"'
+              disabledPlaceholder="Seed a schedule first…"
+              emptyStateText="Pick a starting point on the right to begin."
+            />
+          </div>
 
-          {leftTab === "issues" && (
-            <div style={issuesScrollStyle}>
-              {!quality && (
-                <p style={{ color: "#64748b", fontSize: "0.8rem" }}>
-                  Quality grading starts once the schedule has activities.
-                </p>
-              )}
-              {quality && (
-                <>
-                  <div style={qualitySummaryStyle}>
-                    <span
-                      style={{ ...bigGradeStyle, color: gradeColor(quality.grade) }}
-                    >
-                      {quality.grade}
-                    </span>
-                    <div>
-                      <div style={{ fontWeight: 700 }}>{quality.score}/100</div>
-                      <div style={{ fontSize: "0.72rem", color: "#64748b" }}>
-                        {quality.tiaReliable
-                          ? "TIA-reliable"
-                          : "not TIA-reliable yet"}
-                      </div>
-                    </div>
-                  </div>
-                  {quality.issues.length === 0 && (
-                    <p style={{ color: "#059669", fontSize: "0.82rem" }}>
-                      No issues — passes the DCMA-14 gate.
-                    </p>
-                  )}
-                  {quality.issues.map((issue) => (
-                    <div key={issue.code} style={issueCardStyle(issue.severity)}>
-                      <strong style={{ fontSize: "0.78rem" }}>{issue.title}</strong>
-                      <p style={issueTextStyle}>{issue.message}</p>
-                      <p style={{ ...issueTextStyle, color: "#0f766e" }}>
-                        Fix: {issue.fixSuggestion}
-                      </p>
-                    </div>
-                  ))}
-                </>
-              )}
-            </div>
-          )}
+          {leftTab === "issues" && <IssuesPanel quality={quality} />}
 
           {leftTab === "setup" && (
             <div style={issuesScrollStyle}>
@@ -953,71 +838,6 @@ const tabActiveStyle: React.CSSProperties = {
   borderBottom: "2px solid #2563eb",
 };
 
-const chatPaneStyle: React.CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  flex: 1,
-  minHeight: 0,
-};
-
-const chatScrollStyle: React.CSSProperties = {
-  flex: 1,
-  overflow: "auto",
-  padding: 12,
-  display: "flex",
-  flexDirection: "column",
-  gap: 8,
-};
-
-const chatUserStyle: React.CSSProperties = {
-  alignSelf: "flex-end",
-  maxWidth: "85%",
-  background: "#2563eb",
-  color: "#fff",
-  padding: "8px 12px",
-  borderRadius: "12px 12px 2px 12px",
-  fontSize: "0.82rem",
-  lineHeight: 1.4,
-};
-
-const chatAssistantStyle: React.CSSProperties = {
-  alignSelf: "flex-start",
-  maxWidth: "90%",
-  background: "#f1f5f9",
-  color: "#0f172a",
-  padding: "8px 12px",
-  borderRadius: "12px 12px 12px 2px",
-  fontSize: "0.82rem",
-  lineHeight: 1.4,
-};
-
-const chatInputRowStyle: React.CSSProperties = {
-  display: "flex",
-  gap: 8,
-  padding: 12,
-  borderTop: "1px solid #e2e8f0",
-};
-
-const chatTextareaStyle: React.CSSProperties = {
-  flex: 1,
-  padding: "8px 10px",
-  borderRadius: 8,
-  border: "1px solid #cbd5e1",
-  fontSize: "0.82rem",
-  resize: "none",
-  fontFamily: "inherit",
-};
-
-const chatSendBtnStyle: React.CSSProperties = {
-  width: 40,
-  borderRadius: 8,
-  border: "none",
-  background: "#2563eb",
-  color: "#fff",
-  fontSize: 16,
-  cursor: "pointer",
-};
-
 const issuesScrollStyle: React.CSSProperties = {
   overflow: "auto",
   padding: 12,
@@ -1025,46 +845,6 @@ const issuesScrollStyle: React.CSSProperties = {
   flexDirection: "column",
   gap: 8,
   minHeight: 0,
-};
-
-const qualitySummaryStyle: React.CSSProperties = {
-  display: "flex",
-  gap: 12,
-  alignItems: "center",
-  padding: 12,
-  borderRadius: 8,
-  background: "#f8fafc",
-  border: "1px solid #e2e8f0",
-};
-
-const bigGradeStyle: React.CSSProperties = {
-  fontSize: "2rem",
-  fontWeight: 800,
-};
-
-function issueCardStyle(severity: string): React.CSSProperties {
-  const colours: Record<string, { bg: string; border: string }> = {
-    critical: { bg: "#fef2f2", border: "#fecaca" },
-    warning: { bg: "#fffbeb", border: "#fde68a" },
-    info: { bg: "#eff6ff", border: "#bfdbfe" },
-  };
-  const c = colours[severity] ?? colours.info;
-  return {
-    padding: 10,
-    borderRadius: 8,
-    background: c.bg,
-    border: `1px solid ${c.border}`,
-    display: "flex",
-    flexDirection: "column",
-    gap: 4,
-  };
-}
-
-const issueTextStyle: React.CSSProperties = {
-  margin: 0,
-  fontSize: "0.74rem",
-  color: "#334155",
-  lineHeight: 1.4,
 };
 
 const fieldLabelStyle: React.CSSProperties = {
