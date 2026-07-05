@@ -1,6 +1,6 @@
 /**
  * TypeScript port of the Python _build_prompt from generate_schedule.py.
- * Constructs the Grok prompt for CPM schedule generation.
+ * Constructs the LLM prompt for CPM schedule generation.
  */
 
 interface ScopePackageInput {

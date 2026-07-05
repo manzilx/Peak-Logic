@@ -403,6 +403,107 @@ export interface ApplyOpsResult {
   schedule: GeneratedSchedule;
   applied: number;
   skipped: string[];
+  /** Non-fatal adjustments (clamps, exclusions) worth surfacing. */
+  warnings: string[];
+}
+
+/** All wbs codes in the subtree rooted at `root` (inclusive). */
+function wbsSubtree(wbs: GenWbsNode[], root: string): Set<string> {
+  const children = new Map<string, string[]>();
+  for (const w of wbs) {
+    if (!w.parentCode) continue;
+    const list = children.get(w.parentCode) ?? [];
+    list.push(w.code);
+    children.set(w.parentCode, list);
+  }
+  const out = new Set<string>([root]);
+  const queue = [root];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (const child of children.get(cur) ?? []) {
+      if (!out.has(child)) {
+        out.add(child);
+        queue.push(child);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Expand bulk ops into concrete per-activity ops so the diff preview
+ * and skip-reporting get a per-activity audit trail. Non-bulk ops
+ * pass through untouched. Pure; runs as step 0 of applyRefineOps.
+ */
+export function expandRefineOps(
+  schedule: GeneratedSchedule,
+  ops: RefineOp[]
+): { ops: RefineOp[]; skipped: string[]; warnings: string[] } {
+  const out: RefineOp[] = [];
+  const skipped: string[] = [];
+  const warnings: string[] = [];
+
+  for (const op of ops) {
+    if (op.op !== "scale_durations") {
+      out.push(op);
+      continue;
+    }
+    const hasCodes = op.codes !== undefined && op.codes.length > 0;
+    const hasWbs = op.wbsCode !== undefined;
+    if (hasCodes === hasWbs) {
+      skipped.push(
+        "scale_durations: needs exactly one selector (codes or wbsCode)"
+      );
+      continue;
+    }
+    const hasFactor = op.factor !== undefined;
+    const hasDelta = op.delta !== undefined;
+    if (hasFactor === hasDelta) {
+      skipped.push(
+        "scale_durations: needs exactly one of factor or delta"
+      );
+      continue;
+    }
+
+    let targets: GenActivity[];
+    if (hasCodes) {
+      const wanted = new Set(op.codes);
+      targets = schedule.activities.filter((a) => wanted.has(a.code));
+      const found = new Set(targets.map((a) => a.code));
+      for (const c of op.codes!) {
+        if (!found.has(c)) warnings.push(`scale_durations: ${c} not found`);
+      }
+    } else {
+      const subtree = wbsSubtree(schedule.wbs, op.wbsCode!);
+      targets = schedule.activities.filter((a) => subtree.has(a.wbsCode));
+    }
+    if (targets.length === 0) {
+      skipped.push("scale_durations: selector matched no activities");
+      continue;
+    }
+
+    for (const a of [...targets].sort((x, y) => x.code.localeCompare(y.code))) {
+      if (a.activityType === "milestone") {
+        warnings.push(`scale_durations: ${a.code} is a milestone — unchanged`);
+        continue;
+      }
+      let next = hasFactor
+        ? Math.round(a.duration * op.factor!)
+        : a.duration + op.delta!;
+      if (next < 1) {
+        // Never 0: a zero-duration task becomes a milestone on export.
+        warnings.push(
+          `scale_durations: ${a.code} clamped to 1d (was heading to ${next})`
+        );
+        next = 1;
+      }
+      if (next !== a.duration) {
+        out.push({ op: "update_activity", code: a.code, patch: { duration: next } });
+      }
+    }
+  }
+
+  return { ops: out, skipped, warnings };
 }
 
 /**
@@ -412,12 +513,15 @@ export interface ApplyOpsResult {
  */
 export function applyRefineOps(
   schedule: GeneratedSchedule,
-  ops: RefineOp[]
+  rawOps: RefineOp[]
 ): ApplyOpsResult {
+  const expanded = expandRefineOps(schedule, rawOps);
+  const ops = expanded.ops;
   const wbs = [...schedule.wbs];
   let activities = [...schedule.activities];
   let dependencies = [...schedule.dependencies];
-  const skipped: string[] = [];
+  const skipped: string[] = [...expanded.skipped];
+  const warnings: string[] = [...expanded.warnings];
   let applied = 0;
 
   for (const op of ops) {
@@ -491,8 +595,131 @@ export function applyRefineOps(
         applied += 1;
         break;
       }
+      case "update_dependency": {
+        const idx = dependencies.findIndex(
+          (d) =>
+            d.predecessorCode === op.predecessorCode &&
+            d.successorCode === op.successorCode
+        );
+        if (idx === -1) {
+          skipped.push(
+            `update_dependency ${op.predecessorCode}→${op.successorCode}: not found`
+          );
+          break;
+        }
+        // Endpoints never change here, so cycle safety is unaffected.
+        dependencies[idx] = { ...dependencies[idx], ...op.patch };
+        applied += 1;
+        break;
+      }
+      case "update_wbs": {
+        const idx = wbs.findIndex((w) => w.code === op.code);
+        if (idx === -1) {
+          skipped.push(`update_wbs ${op.code}: not found`);
+          break;
+        }
+        wbs[idx] = { ...wbs[idx], name: op.patch.name };
+        applied += 1;
+        break;
+      }
+      case "delete_wbs": {
+        const idx = wbs.findIndex((w) => w.code === op.code);
+        if (idx === -1) {
+          skipped.push(`delete_wbs ${op.code}: not found`);
+          break;
+        }
+        const hasActivities = activities.some((a) => a.wbsCode === op.code);
+        if (hasActivities) {
+          if (!op.reassignTo) {
+            skipped.push(
+              `delete_wbs ${op.code}: package has activities — reassignTo required`
+            );
+            break;
+          }
+          if (op.reassignTo === op.code || !wbs.some((w) => w.code === op.reassignTo)) {
+            skipped.push(
+              `delete_wbs ${op.code}: reassignTo ${op.reassignTo} is invalid`
+            );
+            break;
+          }
+          activities = activities.map((a) =>
+            a.wbsCode === op.code ? { ...a, wbsCode: op.reassignTo! } : a
+          );
+        }
+        const parent = wbs[idx].parentCode;
+        wbs.splice(idx, 1);
+        // Re-parent children onto the deleted node's parent.
+        for (let i = 0; i < wbs.length; i += 1) {
+          if (wbs[i].parentCode === op.code) {
+            wbs[i] = { ...wbs[i], parentCode: parent };
+          }
+        }
+        applied += 1;
+        break;
+      }
+      case "set_constraint": {
+        const idx = activities.findIndex((a) => a.code === op.code);
+        if (idx === -1) {
+          skipped.push(`set_constraint ${op.code}: not found`);
+          break;
+        }
+        if (op.constraintType === null) {
+          activities[idx] = {
+            ...activities[idx],
+            constraintType: null,
+            constraintDate: null,
+          };
+          applied += 1;
+          break;
+        }
+        const needsDate = op.constraintType !== "asap" && op.constraintType !== "alap";
+        if (needsDate && !op.constraintDate) {
+          // Never invent dates for date-anchored constraints.
+          skipped.push(
+            `set_constraint ${op.code}: ${op.constraintType} requires constraintDate (YYYY-MM-DD)`
+          );
+          break;
+        }
+        activities[idx] = {
+          ...activities[idx],
+          constraintType: op.constraintType,
+          constraintDate: needsDate ? op.constraintDate! : null,
+        };
+        applied += 1;
+        break;
+      }
+      case "set_responsibility": {
+        const idx = activities.findIndex((a) => a.code === op.code);
+        if (idx === -1) {
+          skipped.push(`set_responsibility ${op.code}: not found`);
+          break;
+        }
+        activities[idx] = { ...activities[idx], responsibility: op.responsibility };
+        applied += 1;
+        break;
+      }
+      case "set_description": {
+        const idx = activities.findIndex((a) => a.code === op.code);
+        if (idx === -1) {
+          skipped.push(`set_description ${op.code}: not found`);
+          break;
+        }
+        activities[idx] = { ...activities[idx], description: op.description };
+        applied += 1;
+        break;
+      }
+      case "scale_durations": {
+        // Unreachable: expandRefineOps rewrites these into
+        // update_activity ops (or skips them with a reason).
+        break;
+      }
     }
   }
 
-  return { schedule: { wbs, activities, dependencies }, applied, skipped };
+  return {
+    schedule: { wbs, activities, dependencies },
+    applied,
+    skipped,
+    warnings,
+  };
 }

@@ -1,4 +1,4 @@
-"""AI-powered schedule generation endpoint using Grok."""
+"""AI-powered schedule generation endpoint using DeepSeek."""
 
 from __future__ import annotations
 
@@ -11,14 +11,14 @@ from app.schemas.generate_schedule import (
     GenerateScheduleRequest,
     GenerateScheduleResponse,
 )
-from app.services.rag_service import _get_xai, GROK_GENERATION_MODEL
+from app.services.rag_service import _get_deepseek, DEEPSEEK_GENERATION_MODEL
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
 def _build_prompt(req: GenerateScheduleRequest) -> str:
-    """Build the Grok prompt for schedule generation."""
+    """Build the LLM prompt for schedule generation."""
 
     scope_lines = ""
     if req.scope_packages:
@@ -99,18 +99,21 @@ Generate a COMPLETE, realistic schedule now."""
 
 @router.post("/generate-schedule", response_model=GenerateScheduleResponse)
 def generate_schedule_endpoint(payload: GenerateScheduleRequest):
-    """Use Grok AI to generate a full CPM schedule from project type and scope."""
+    """Use DeepSeek AI to generate a full CPM schedule from project type and scope."""
     try:
         prompt = _build_prompt(payload)
 
-        xai = _get_xai()
-        logger.info("Generating schedule with model=%s", GROK_GENERATION_MODEL)
-        response = xai.chat.completions.create(
-            model=GROK_GENERATION_MODEL,
+        deepseek = _get_deepseek()
+        logger.info("Generating schedule with model=%s", DEEPSEEK_GENERATION_MODEL)
+        response = deepseek.chat.completions.create(
+            model=DEEPSEEK_GENERATION_MODEL,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.3,
             max_tokens=16000,
             response_format={"type": "json_object"},
+            # Structured JSON output — thinking would burn the budget
+            # and truncate it (see rag_service.py module docstring).
+            extra_body={"thinking": {"type": "disabled"}},
         )
 
         result_text = response.choices[0].message.content
@@ -130,7 +133,7 @@ def generate_schedule_endpoint(payload: GenerateScheduleRequest):
             total_dependencies=len(dependencies),
         )
     except json.JSONDecodeError as e:
-        logger.error("Failed to parse Grok response: %s", e)
+        logger.error("Failed to parse DeepSeek response: %s", e)
         raise HTTPException(
             status_code=502, detail="AI returned invalid JSON"
         ) from e

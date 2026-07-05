@@ -18,11 +18,18 @@ import {
 } from "@schedulepro/domain";
 
 import {
-  applyRefineOps,
-  validateAndRepair,
-  type GeneratedSchedule,
-} from "../../lib/schedule-generator/pipeline";
-import type { RefineResponse } from "../../lib/schedule-generator/stage-schemas";
+  fromGenSchedule,
+  toGenSchedule,
+} from "../../lib/schedule-generator/gen-bridge";
+import {
+  RefineCopilot,
+  type CopilotChatMessage,
+  type RefineApplyPayload,
+  type RefineCopilotHandle,
+} from "../copilot/refine-copilot";
+import { IssuesPanel } from "../copilot/issues-panel";
+import { buildFixInstruction } from "../copilot/quick-actions";
+import { useScheduleHistory } from "../copilot/use-schedule-history";
 import { ActivityEditor } from "./activity-editor";
 import { ActivityFlow, type FlowActivityCpm } from "./activity-flow";
 
@@ -58,18 +65,16 @@ const DEV_HEADERS: Record<string, string> = {
 
 const DRAFT_KEY = (projectId: string) => `pl:bfs-studio:v1:${projectId}`;
 
-interface ChatMessage {
-  role: "user" | "assistant";
-  text: string;
-}
-
 interface PersistedDraft {
   templateId: string | null;
   projectName: string;
   startDate: string;
   activities: InstantiatedActivity[] | null;
   dependencies: InstantiatedDependency[] | null;
-  chat: ChatMessage[];
+  chat: CopilotChatMessage[];
+  /** Optional refine context — absent in older drafts. */
+  durationMonths?: number;
+  notes?: string;
 }
 
 function loadDraft(projectId: string): Partial<PersistedDraft> | null {
@@ -80,62 +85,6 @@ function loadDraft(projectId: string): Partial<PersistedDraft> | null {
   } catch {
     return null;
   }
-}
-
-// ── Type bridges: studio (Instantiated*) ⇄ pipeline (Gen*) ──
-
-function toGenSchedule(
-  activities: InstantiatedActivity[],
-  dependencies: InstantiatedDependency[]
-): GeneratedSchedule {
-  const wbsCodes = [...new Set(activities.map((a) => a.wbsCode))];
-  return {
-    wbs: wbsCodes.map((code) => ({ code, name: code, parentCode: null })),
-    activities: activities.map((a) => ({
-      code: a.code,
-      name: a.name,
-      wbsCode: a.wbsCode,
-      duration: a.duration,
-      // Refine schema only knows task|milestone; LOE/summary are
-      // treated as tasks for the chat round-trip (rare in templates).
-      activityType: a.activityType === "milestone" ? "milestone" : "task",
-    })),
-    dependencies: dependencies.map((d) => ({
-      predecessorCode: d.predecessorCode,
-      successorCode: d.successorCode,
-      depType: d.type.toUpperCase() as "FS" | "SS" | "FF" | "SF",
-      lag: d.lagDays,
-    })),
-  };
-}
-
-function fromGenSchedule(
-  g: GeneratedSchedule,
-  previous: InstantiatedActivity[]
-): { activities: InstantiatedActivity[]; dependencies: InstantiatedDependency[] } {
-  const prevByCode = new Map(previous.map((a) => [a.code, a]));
-  return {
-    activities: g.activities.map((a) => {
-      const prev = prevByCode.get(a.code);
-      return {
-        code: a.code,
-        wbsCode: a.wbsCode,
-        name: a.name,
-        duration: a.duration,
-        activityType: a.activityType,
-        responsibility: prev?.responsibility ?? "contractor",
-        constraintType: prev?.constraintType,
-        constraintDate: prev?.constraintDate,
-        description: prev?.description,
-      };
-    }),
-    dependencies: g.dependencies.map((d) => ({
-      predecessorCode: d.predecessorCode,
-      successorCode: d.successorCode,
-      type: d.depType.toLowerCase() as "fs" | "ss" | "ff" | "sf",
-      lagDays: d.lag,
-    })),
-  };
 }
 
 type LeftTab = "refine" | "issues" | "setup";
@@ -156,6 +105,10 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
   const [startDate, setStartDate] = useState(
     initial.startDate ?? new Date().toISOString().slice(0, 10)
   );
+  const [durationMonths, setDurationMonths] = useState<number | undefined>(
+    initial.durationMonths
+  );
+  const [notes, setNotes] = useState(initial.notes ?? "");
   const [activities, setActivities] = useState<InstantiatedActivity[] | null>(
     initial.activities ?? null
   );
@@ -177,10 +130,17 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
   const [projectFinish, setProjectFinish] = useState<string | null>(null);
   const [quality, setQuality] = useState<ScheduleQualityReport | null>(null);
 
-  const [chat, setChat] = useState<ChatMessage[]>(initial.chat ?? []);
-  const [chatInput, setChatInput] = useState("");
-  const [chatBusy, setChatBusy] = useState(false);
-  const chatEndRef = useRef<HTMLDivElement>(null);
+  const [chat, setChat] = useState<CopilotChatMessage[]>(initial.chat ?? []);
+  const copilotRef = useRef<RefineCopilotHandle>(null);
+
+  /** Undo/redo over refine-applies. Snapshots the INSTANTIATED form
+   *  so responsibility/constraints/description survive undo exactly.
+   *  Manual table edits don't push entries; the two-way swap keeps
+   *  them recoverable across an undo→redo round trip. */
+  const history = useScheduleHistory<{
+    activities: InstantiatedActivity[];
+    dependencies: InstantiatedDependency[];
+  }>();
 
   const [building, setBuilding] = useState(false);
   const [buildResult, setBuildResult] = useState<BuildFromTemplateResult | null>(
@@ -208,6 +168,8 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
             activities,
             dependencies,
             chat,
+            durationMonths,
+            notes,
           } satisfies PersistedDraft)
         );
       } catch {
@@ -215,7 +177,7 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
       }
     }, 400);
     return () => window.clearTimeout(handle);
-  }, [projectId, templateId, projectName, startDate, activities, dependencies, chat]);
+  }, [projectId, templateId, projectName, startDate, activities, dependencies, chat, durationMonths, notes]);
 
   // ── Quality recompute whenever CPM or activities change ──
   useEffect(() => {
@@ -244,10 +206,6 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
     setQuality(assessScheduleQuality(acts, deps));
   }, [activities, dependencies, cpmByCode]);
 
-  useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [chat]);
-
   // ── Handlers ──
 
   const handleSeed = useCallback(
@@ -265,6 +223,7 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
         setDependencies(schedule.dependencies);
       }
       setRevision((r) => r + 1);
+      history.clear();
       setChat([
         {
           role: "assistant",
@@ -276,7 +235,7 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
       ]);
       setBuildResult(null);
     },
-    [projectName, startDate]
+    [projectName, startDate, history]
   );
 
   /** Editor lifts every edit (debounced) — keep studio state in sync. */
@@ -303,60 +262,51 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
     []
   );
 
-  const handleRefine = useCallback(async () => {
-    const instruction = chatInput.trim();
-    if (!instruction || !activities || chatBusy) return;
-    setChatInput("");
-    setChat((prev) => [...prev, { role: "user", text: instruction }]);
-    setChatBusy(true);
-    try {
-      const genSchedule = toGenSchedule(activities, dependencies ?? []);
-      const res = await fetch("/api/generate-schedule/refine", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ instruction, schedule: genSchedule }),
+  /** Current schedule in Gen form for the copilot (null until seeded). */
+  const genSchedule = useMemo(
+    () => (activities ? toGenSchedule(activities, dependencies ?? []) : null),
+    [activities, dependencies]
+  );
+
+  /** Copilot applied+repaired a refine — map back to Instantiated form. */
+  const handleRefineApply = useCallback(
+    (payload: RefineApplyPayload) => {
+      history.record(payload.summary.slice(0, 60), {
+        activities: activities ?? [],
+        dependencies: dependencies ?? [],
       });
-      if (!res.ok) {
-        const payload = (await res.json().catch(() => null)) as {
-          error?: string;
-        } | null;
-        throw new Error(payload?.error ?? `refine failed (${res.status})`);
-      }
-      const refine = (await res.json()) as RefineResponse;
-      if (refine.ops.length === 0) {
-        setChat((prev) => [...prev, { role: "assistant", text: refine.summary }]);
-        return;
-      }
-      const appliedResult = applyRefineOps(genSchedule, refine.ops);
-      const repaired = validateAndRepair(appliedResult.schedule);
-      const mapped = fromGenSchedule(repaired.schedule, activities);
+      const mapped = fromGenSchedule(payload.schedule, activities ?? []);
       setActivities(mapped.activities);
       setDependencies(mapped.dependencies);
       setRevision((r) => r + 1); // external change → remount editor
       setBuildResult(null);
-      const skippedNote =
-        appliedResult.skipped.length > 0
-          ? ` (${appliedResult.skipped.length} skipped)`
-          : "";
-      setChat((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          text: `${refine.summary} — ${appliedResult.applied} change(s) applied${skippedNote}.`,
-        },
-      ]);
-    } catch (e) {
-      setChat((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          text: `Couldn't apply that: ${e instanceof Error ? e.message : "unknown error"}. Try rephrasing.`,
-        },
-      ]);
-    } finally {
-      setChatBusy(false);
-    }
-  }, [chatInput, activities, dependencies, chatBusy]);
+    },
+    [activities, dependencies, history]
+  );
+
+  const handleUndo = useCallback(() => {
+    const snap = history.undo({
+      activities: activities ?? [],
+      dependencies: dependencies ?? [],
+    });
+    if (!snap) return;
+    setActivities(snap.activities);
+    setDependencies(snap.dependencies);
+    setRevision((r) => r + 1); // external change → remount editor
+    setBuildResult(null);
+  }, [activities, dependencies, history]);
+
+  const handleRedo = useCallback(() => {
+    const snap = history.redo({
+      activities: activities ?? [],
+      dependencies: dependencies ?? [],
+    });
+    if (!snap) return;
+    setActivities(snap.activities);
+    setDependencies(snap.dependencies);
+    setRevision((r) => r + 1);
+    setBuildResult(null);
+  }, [activities, dependencies, history]);
 
   const handleBuild = useCallback(async () => {
     if (!activities || activities.length === 0 || !templateId) return;
@@ -397,6 +347,7 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
         })),
       });
       setBuildResult(res);
+      history.clear();
       try {
         window.localStorage.removeItem(DRAFT_KEY(projectId));
       } catch {
@@ -407,7 +358,7 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
     } finally {
       setBuilding(false);
     }
-  }, [activities, dependencies, templateId, quality, apiClient, projectId, startDate]);
+  }, [activities, dependencies, templateId, quality, apiClient, projectId, startDate, history]);
 
   const handleReset = useCallback(() => {
     if (!window.confirm("Discard this draft and start over?")) return;
@@ -423,7 +374,8 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
     setQuality(null);
     setBuildResult(null);
     setRevision((r) => r + 1);
-  }, [projectId]);
+    history.clear();
+  }, [projectId, history]);
 
   /** Graph node click → open the table drawer + flash the row. */
   const handleNodeClick = useCallback(
@@ -461,6 +413,28 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
           )}
         </div>
         <div style={headerRightStyle}>
+          {seeded && (
+            <>
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={!history.canUndo}
+                style={undoBtnStyle(!history.canUndo)}
+                title={history.canUndo ? `Undo: ${history.undoLabel}` : "Nothing to undo"}
+              >
+                ↩ Undo
+              </button>
+              <button
+                type="button"
+                onClick={handleRedo}
+                disabled={!history.canRedo}
+                style={undoBtnStyle(!history.canRedo)}
+                title={history.canRedo ? `Redo: ${history.redoLabel}` : "Nothing to redo"}
+              >
+                ↪ Redo
+              </button>
+            </>
+          )}
           {quality && (
             <button
               type="button"
@@ -548,97 +522,42 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
             ))}
           </div>
 
-          {leftTab === "refine" && (
-            <div style={chatPaneStyle}>
-              <div style={chatScrollStyle}>
-                {!seeded && (
-                  <div style={chatAssistantStyle}>
-                    Pick a starting point on the right to begin.
-                  </div>
-                )}
-                {chat.map((m, i) => (
-                  <div
-                    key={i}
-                    style={m.role === "user" ? chatUserStyle : chatAssistantStyle}
-                  >
-                    {m.text}
-                  </div>
-                ))}
-                {chatBusy && <div style={chatAssistantStyle}>Thinking…</div>}
-                <div ref={chatEndRef} />
-              </div>
-              <div style={chatInputRowStyle}>
-                <textarea
-                  value={chatInput}
-                  onChange={(e) => setChatInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void handleRefine();
-                    }
-                  }}
-                  placeholder={
-                    seeded
-                      ? 'e.g. "add a switchyard package with 6 activities"'
-                      : "Seed a schedule first…"
-                  }
-                  style={chatTextareaStyle}
-                  rows={2}
-                  disabled={chatBusy || !seeded}
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleRefine()}
-                  disabled={chatBusy || !chatInput.trim() || !seeded}
-                  style={chatSendBtnStyle}
-                >
-                  ➤
-                </button>
-              </div>
-            </div>
-          )}
+          {/* Copilot stays MOUNTED (hidden) on other tabs so input
+              text and in-flight refines survive tab switches. */}
+          <div
+            style={{
+              display: leftTab === "refine" ? "flex" : "none",
+              flexDirection: "column",
+              flex: 1,
+              minHeight: 0,
+            }}
+          >
+            <RefineCopilot
+              ref={copilotRef}
+              schedule={genSchedule}
+              chat={chat}
+              onChatChange={setChat}
+              onApply={handleRefineApply}
+              context={{
+                projectName: projectName || undefined,
+                durationMonths,
+                startDate,
+                notes: notes || undefined,
+              }}
+              placeholder='e.g. "add a switchyard package with 6 activities"'
+              disabledPlaceholder="Seed a schedule first…"
+              emptyStateText="Pick a starting point on the right to begin."
+            />
+          </div>
 
           {leftTab === "issues" && (
-            <div style={issuesScrollStyle}>
-              {!quality && (
-                <p style={{ color: "#64748b", fontSize: "0.8rem" }}>
-                  Quality grading starts once the schedule has activities.
-                </p>
-              )}
-              {quality && (
-                <>
-                  <div style={qualitySummaryStyle}>
-                    <span
-                      style={{ ...bigGradeStyle, color: gradeColor(quality.grade) }}
-                    >
-                      {quality.grade}
-                    </span>
-                    <div>
-                      <div style={{ fontWeight: 700 }}>{quality.score}/100</div>
-                      <div style={{ fontSize: "0.72rem", color: "#64748b" }}>
-                        {quality.tiaReliable
-                          ? "TIA-reliable"
-                          : "not TIA-reliable yet"}
-                      </div>
-                    </div>
-                  </div>
-                  {quality.issues.length === 0 && (
-                    <p style={{ color: "#059669", fontSize: "0.82rem" }}>
-                      No issues — passes the DCMA-14 gate.
-                    </p>
-                  )}
-                  {quality.issues.map((issue) => (
-                    <div key={issue.code} style={issueCardStyle(issue.severity)}>
-                      <strong style={{ fontSize: "0.78rem" }}>{issue.title}</strong>
-                      <p style={issueTextStyle}>{issue.message}</p>
-                      <p style={{ ...issueTextStyle, color: "#0f766e" }}>
-                        Fix: {issue.fixSuggestion}
-                      </p>
-                    </div>
-                  ))}
-                </>
-              )}
-            </div>
+            <IssuesPanel
+              quality={quality}
+              onFixIssue={(issue) => {
+                setLeftTab("refine");
+                copilotRef.current?.sendInstruction(buildFixInstruction(issue));
+              }}
+            />
           )}
 
           {leftTab === "setup" && (
@@ -664,6 +583,33 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
               <p style={{ fontSize: "0.72rem", color: "#64748b", margin: "4px 0" }}>
                 CPM dates and constraint anchors resolve against the start
                 date.
+              </p>
+              <label style={fieldLabelStyle}>
+                Target duration (months, optional)
+                <input
+                  type="number"
+                  min={1}
+                  max={240}
+                  value={durationMonths ?? ""}
+                  onChange={(e) => {
+                    const v = parseInt(e.target.value, 10);
+                    setDurationMonths(Number.isNaN(v) ? undefined : Math.max(1, v));
+                  }}
+                  style={fieldInputStyle}
+                />
+              </label>
+              <label style={fieldLabelStyle}>
+                Notes for the copilot (optional)
+                <textarea
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Site constraints, monsoon windows, client hold points…"
+                  style={{ ...fieldInputStyle, minHeight: 60, resize: "vertical" }}
+                />
+              </label>
+              <p style={{ fontSize: "0.72rem", color: "#64748b", margin: "4px 0" }}>
+                Duration and notes are sent with every Refine request so the
+                copilot's suggestions respect your constraints.
               </p>
               {seeded && (
                 <button type="button" onClick={handleReset} style={resetBtnStyle}>
@@ -873,6 +819,19 @@ function gradeColor(grade: string): string {
   }
 }
 
+function undoBtnStyle(disabled: boolean): React.CSSProperties {
+  return {
+    padding: "5px 10px",
+    fontSize: "0.75rem",
+    fontWeight: 600,
+    borderRadius: 6,
+    border: "1px solid #cbd5e1",
+    background: "#ffffff",
+    color: disabled ? "#cbd5e1" : "#475569",
+    cursor: disabled ? "default" : "pointer",
+  };
+}
+
 const buildBtnStyle: React.CSSProperties = {
   padding: "7px 16px",
   background: "#2563eb",
@@ -953,71 +912,6 @@ const tabActiveStyle: React.CSSProperties = {
   borderBottom: "2px solid #2563eb",
 };
 
-const chatPaneStyle: React.CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  flex: 1,
-  minHeight: 0,
-};
-
-const chatScrollStyle: React.CSSProperties = {
-  flex: 1,
-  overflow: "auto",
-  padding: 12,
-  display: "flex",
-  flexDirection: "column",
-  gap: 8,
-};
-
-const chatUserStyle: React.CSSProperties = {
-  alignSelf: "flex-end",
-  maxWidth: "85%",
-  background: "#2563eb",
-  color: "#fff",
-  padding: "8px 12px",
-  borderRadius: "12px 12px 2px 12px",
-  fontSize: "0.82rem",
-  lineHeight: 1.4,
-};
-
-const chatAssistantStyle: React.CSSProperties = {
-  alignSelf: "flex-start",
-  maxWidth: "90%",
-  background: "#f1f5f9",
-  color: "#0f172a",
-  padding: "8px 12px",
-  borderRadius: "12px 12px 12px 2px",
-  fontSize: "0.82rem",
-  lineHeight: 1.4,
-};
-
-const chatInputRowStyle: React.CSSProperties = {
-  display: "flex",
-  gap: 8,
-  padding: 12,
-  borderTop: "1px solid #e2e8f0",
-};
-
-const chatTextareaStyle: React.CSSProperties = {
-  flex: 1,
-  padding: "8px 10px",
-  borderRadius: 8,
-  border: "1px solid #cbd5e1",
-  fontSize: "0.82rem",
-  resize: "none",
-  fontFamily: "inherit",
-};
-
-const chatSendBtnStyle: React.CSSProperties = {
-  width: 40,
-  borderRadius: 8,
-  border: "none",
-  background: "#2563eb",
-  color: "#fff",
-  fontSize: 16,
-  cursor: "pointer",
-};
-
 const issuesScrollStyle: React.CSSProperties = {
   overflow: "auto",
   padding: 12,
@@ -1025,46 +919,6 @@ const issuesScrollStyle: React.CSSProperties = {
   flexDirection: "column",
   gap: 8,
   minHeight: 0,
-};
-
-const qualitySummaryStyle: React.CSSProperties = {
-  display: "flex",
-  gap: 12,
-  alignItems: "center",
-  padding: 12,
-  borderRadius: 8,
-  background: "#f8fafc",
-  border: "1px solid #e2e8f0",
-};
-
-const bigGradeStyle: React.CSSProperties = {
-  fontSize: "2rem",
-  fontWeight: 800,
-};
-
-function issueCardStyle(severity: string): React.CSSProperties {
-  const colours: Record<string, { bg: string; border: string }> = {
-    critical: { bg: "#fef2f2", border: "#fecaca" },
-    warning: { bg: "#fffbeb", border: "#fde68a" },
-    info: { bg: "#eff6ff", border: "#bfdbfe" },
-  };
-  const c = colours[severity] ?? colours.info;
-  return {
-    padding: 10,
-    borderRadius: 8,
-    background: c.bg,
-    border: `1px solid ${c.border}`,
-    display: "flex",
-    flexDirection: "column",
-    gap: 4,
-  };
-}
-
-const issueTextStyle: React.CSSProperties = {
-  margin: 0,
-  fontSize: "0.74rem",
-  color: "#334155",
-  lineHeight: 1.4,
 };
 
 const fieldLabelStyle: React.CSSProperties = {

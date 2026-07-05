@@ -64,10 +64,10 @@ export async function aiLevelingAction(input: {
   resources: ResourceSummary[];
 }) {
   const { generateObject } = await import("ai");
-  const { createXai } = await import("@ai-sdk/xai");
+  const { createDeepSeek } = await import("@ai-sdk/deepseek");
 
-  const xai = createXai({ apiKey: process.env.XAI_API_KEY ?? "" });
-  const model = process.env.GROK_MODEL ?? "grok-3-fast";
+  const deepseek = createDeepSeek({ apiKey: process.env.DEEPSEEK_API_KEY ?? "" });
+  const model = process.env.DEEPSEEK_MODEL ?? "deepseek-v4-flash";
 
   const overallocationText = input.overallocations
     .slice(0, 15)
@@ -119,10 +119,12 @@ Analyze these resource overallocations and provide a leveling plan. Key rules:
 7. For material resources with maxUnits=1, overallocation means concurrent deliveries — suggest staggering.`;
 
   const result = await generateObject({
-    model: xai(model),
+    model: deepseek(model),
     schema: LevelingRecommendationSchema,
     prompt,
     temperature: 0.2,
+    // Structured output — thinking would burn budget and truncate.
+    providerOptions: { deepseek: { thinking: { type: "disabled" } } },
   });
 
   return result.object;

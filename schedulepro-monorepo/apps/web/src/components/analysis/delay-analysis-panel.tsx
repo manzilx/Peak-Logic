@@ -6206,7 +6206,7 @@ export function DelayAnalysisPanel({
                   </div>
                 ) : (
                   <p style={{ color: "#94a3b8", fontSize: 13 }}>
-                    Click &quot;Generate AI Analysis&quot; to get Grok-powered executive summary, EOT recommendation, and enhanced narratives for your TIA results.
+                    Click &quot;Generate AI Analysis&quot; to get a DeepSeek-powered executive summary, EOT recommendation, and enhanced narratives for your TIA results.
                   </p>
                 )}
               </div>

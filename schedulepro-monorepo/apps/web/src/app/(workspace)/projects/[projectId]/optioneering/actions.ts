@@ -5,10 +5,10 @@ export async function optioneeringChatAction(input: {
   context: string;
 }) {
   const { generateText } = await import("ai");
-  const { createXai } = await import("@ai-sdk/xai");
+  const { createDeepSeek } = await import("@ai-sdk/deepseek");
 
-  const xai = createXai({ apiKey: process.env.XAI_API_KEY ?? "" });
-  const model = process.env.GROK_MODEL ?? "grok-3-fast";
+  const deepseek = createDeepSeek({ apiKey: process.env.DEEPSEEK_API_KEY ?? "" });
+  const model = process.env.DEEPSEEK_MODEL ?? "deepseek-v4-flash";
 
   let systemPrompt =
     "You are an expert construction schedule optioneering advisor for EPC projects. " +
@@ -35,7 +35,7 @@ export async function optioneeringChatAction(input: {
   }
 
   const result = await generateText({
-    model: xai(model),
+    model: deepseek(model),
     system: systemPrompt,
     messages: input.messages.map((m) => ({
       role: m.role as "user" | "assistant",
@@ -43,6 +43,8 @@ export async function optioneeringChatAction(input: {
     })),
     temperature: 0.3,
     maxOutputTokens: 2000,
+    // Conversational analysis — fast response, no think phase.
+    providerOptions: { deepseek: { thinking: { type: "disabled" } } },
   });
 
   return result.text;

@@ -172,6 +172,9 @@ export class ActivitiesService {
         wbsCode: string;
         duration: number;
         activityType?: string;
+        description?: string;
+        constraintType?: string;
+        constraintDate?: string;
       }>;
       dependencies: Array<{
         predecessorCode: string;
@@ -223,7 +226,14 @@ export class ActivitiesService {
             name: act.name,
             duration: act.duration,
             activityType: isMilestone ? "MILESTONE" : "TASK",
-            status: "NOT_STARTED"
+            status: "NOT_STARTED",
+            description: act.description ?? undefined,
+            constraintType: act.constraintType
+              ? (act.constraintType.toUpperCase() as "ASAP")
+              : null,
+            constraintDate: act.constraintDate
+              ? new Date(`${act.constraintDate}T00:00:00Z`)
+              : null
           }
         });
         actCodeToId.set(act.code, activity.id);

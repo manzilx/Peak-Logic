@@ -20,14 +20,20 @@ import {
   type ProjectTypeDefinition,
 } from "../../lib/schedule-generator/project-types";
 import {
-  applyRefineOps,
   runGenerationPipeline,
-  validateAndRepair,
   type GeneratedSchedule,
   type PipelineProgress,
   type RepairLogEntry,
 } from "../../lib/schedule-generator/pipeline";
-import type { RefineResponse } from "../../lib/schedule-generator/stage-schemas";
+import {
+  RefineCopilot,
+  type CopilotChatMessage,
+  type RefineApplyPayload,
+  type RefineCopilotHandle,
+} from "../copilot/refine-copilot";
+import { IssuesPanel } from "../copilot/issues-panel";
+import { buildFixInstruction } from "../copilot/quick-actions";
+import { useScheduleHistory } from "../copilot/use-schedule-history";
 import { ActivityFlow, type FlowActivityCpm } from "../build-from-template/activity-flow";
 
 /**
@@ -56,16 +62,14 @@ const DEV_HEADERS: Record<string, string> = {
 
 const DRAFT_KEY = (projectId: string) => `pl:gen-draft:v1:${projectId}`;
 
-interface ChatMessage {
-  role: "user" | "assistant";
-  text: string;
-}
-
 interface PersistedGenDraft {
   schedule: GeneratedSchedule | null;
-  chat: ChatMessage[];
+  chat: CopilotChatMessage[];
   projectName: string;
   startDate: string;
+  /** Optional — absent in older drafts. */
+  durationMonths?: number;
+  notes?: string;
 }
 
 function loadDraft(projectId: string): Partial<PersistedGenDraft> | null {
@@ -104,11 +108,13 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
     Record<string, { included: boolean; customerScope: boolean }>
   >({});
   const [projectName, setProjectName] = useState(initial.projectName ?? "");
-  const [durationMonths, setDurationMonths] = useState(36);
+  const [durationMonths, setDurationMonths] = useState(
+    initial.durationMonths ?? 36
+  );
   const [startDate, setStartDate] = useState(
     initial.startDate ?? new Date().toISOString().slice(0, 10)
   );
-  const [notes, setNotes] = useState("");
+  const [notes, setNotes] = useState(initial.notes ?? "");
 
   // ── Generation state ──
   const [progress, setProgress] = useState<PipelineProgress | null>(null);
@@ -129,10 +135,11 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
   const cpmAbortRef = useRef<AbortController | null>(null);
 
   // ── Chat state ──
-  const [chat, setChat] = useState<ChatMessage[]>(initial.chat ?? []);
-  const [chatInput, setChatInput] = useState("");
-  const [chatBusy, setChatBusy] = useState(false);
-  const chatEndRef = useRef<HTMLDivElement>(null);
+  const [chat, setChat] = useState<CopilotChatMessage[]>(initial.chat ?? []);
+  const copilotRef = useRef<RefineCopilotHandle>(null);
+
+  /** Undo/redo over refine-applies (snapshot per applied step). */
+  const history = useScheduleHistory<GeneratedSchedule>();
 
   // ── Export state ──
   const [exporting, setExporting] = useState(false);
@@ -154,6 +161,8 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
             chat,
             projectName,
             startDate,
+            durationMonths,
+            notes,
           } satisfies PersistedGenDraft)
         );
       } catch {
@@ -161,7 +170,7 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
       }
     }, 400);
     return () => window.clearTimeout(handle);
-  }, [projectId, schedule, chat, projectName, startDate]);
+  }, [projectId, schedule, chat, projectName, startDate, durationMonths, notes]);
 
   // ── Inline CPM + DCMA grade on every schedule change ──
   useEffect(() => {
@@ -184,8 +193,10 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
           actualStart: null,
           actualFinish: null,
           plannedStart: null,
-          constraintType: null,
-          constraintDate: null,
+          // Pass set_constraint results through so the live finish
+          // preview reflects them (enums match InlineActivitySchema).
+          constraintType: a.constraintType ?? null,
+          constraintDate: a.constraintDate ?? null,
           status: "not_started",
           percentComplete: null,
         })),
@@ -232,11 +243,6 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
     };
   }, [schedule, startDate, apiClient]);
 
-  // Scroll chat to bottom on new messages.
-  useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [chat]);
-
   // ── Handlers ──
 
   const handleSelectType = useCallback((pt: ProjectTypeDefinition) => {
@@ -276,6 +282,7 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
       );
       setSchedule(result.schedule);
       setRepairs(result.repairs);
+      history.clear();
       setPhase("ready");
       setLeftTab("refine");
       setChat([
@@ -289,57 +296,34 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
       setError(e instanceof Error ? e.message : "Generation failed");
       setPhase(schedule ? "ready" : "configure");
     }
-  }, [selectedType, projectName, durationMonths, scopeStates, notes, schedule]);
+  }, [selectedType, projectName, durationMonths, scopeStates, notes, schedule, history]);
 
-  const handleRefine = useCallback(async () => {
-    const instruction = chatInput.trim();
-    if (!instruction || !schedule || chatBusy) return;
-    setChatInput("");
-    setChat((prev) => [...prev, { role: "user", text: instruction }]);
-    setChatBusy(true);
-    try {
-      const res = await fetch("/api/generate-schedule/refine", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ instruction, schedule }),
-      });
-      if (!res.ok) {
-        const payload = (await res.json().catch(() => null)) as { error?: string } | null;
-        throw new Error(payload?.error ?? `refine failed (${res.status})`);
-      }
-      const refine = (await res.json()) as RefineResponse;
-      if (refine.ops.length === 0) {
-        setChat((prev) => [...prev, { role: "assistant", text: refine.summary }]);
-        return;
-      }
-      const appliedResult = applyRefineOps(schedule, refine.ops);
-      const repaired = validateAndRepair(appliedResult.schedule);
-      setSchedule(repaired.schedule);
-      setRepairs(repaired.repairs);
+  /** Copilot applied+repaired a refine — adopt the new schedule. */
+  const handleRefineApply = useCallback(
+    (payload: RefineApplyPayload) => {
+      if (schedule) history.record(payload.summary.slice(0, 60), schedule);
+      setSchedule(payload.schedule);
+      setRepairs(payload.repairs);
       setExportDone(false);
-      const skippedNote =
-        appliedResult.skipped.length > 0
-          ? ` (${appliedResult.skipped.length} ops skipped: ${appliedResult.skipped[0]}${appliedResult.skipped.length > 1 ? "…" : ""})`
-          : "";
-      setChat((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          text: `${refine.summary} — ${appliedResult.applied} change(s) applied${skippedNote}.`,
-        },
-      ]);
-    } catch (e) {
-      setChat((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          text: `Couldn't apply that: ${e instanceof Error ? e.message : "unknown error"}. Try rephrasing.`,
-        },
-      ]);
-    } finally {
-      setChatBusy(false);
-    }
-  }, [chatInput, schedule, chatBusy]);
+    },
+    [schedule, history]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (!schedule) return;
+    const snap = history.undo(schedule);
+    if (!snap) return;
+    setSchedule(snap);
+    setExportDone(false);
+  }, [schedule, history]);
+
+  const handleRedo = useCallback(() => {
+    if (!schedule) return;
+    const snap = history.redo(schedule);
+    if (!snap) return;
+    setSchedule(snap);
+    setExportDone(false);
+  }, [schedule, history]);
 
   const handleExport = useCallback(async () => {
     if (!schedule) return;
@@ -367,6 +351,9 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
             wbsCode: a.wbsCode,
             duration: a.duration,
             activityType: a.activityType,
+            description: a.description,
+            constraintType: a.constraintType ?? undefined,
+            constraintDate: a.constraintDate ?? undefined,
           })),
           dependencies: schedule.dependencies.map((d) => ({
             predecessorCode: d.predecessorCode,
@@ -386,12 +373,13 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
       // from Compute Jobs); the export itself already succeeded.
       await runCpmOnWhiteboardAction(projectId).catch(() => null);
       setExportDone(true);
+      history.clear();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Export failed");
     } finally {
       setExporting(false);
     }
-  }, [schedule, quality, apiBaseUrl, projectId]);
+  }, [schedule, quality, apiBaseUrl, projectId, history]);
 
   const handleDiscard = useCallback(() => {
     if (!window.confirm("Discard the generated schedule and start over?")) return;
@@ -407,12 +395,13 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
     setPhase("configure");
     setLeftTab("config");
     setExportDone(false);
-  }, [projectId]);
+    history.clear();
+  }, [projectId, history]);
 
   /** Clicking a node drops its code into the chat input for easy reference. */
   const handleNodeClick = useCallback((code: string) => {
     setLeftTab("refine");
-    setChatInput((prev) => (prev.endsWith(" ") || prev === "" ? `${prev}${code} ` : `${prev} ${code} `));
+    copilotRef.current?.insertText(code);
   }, []);
 
   // ── Flow mapping ──
@@ -424,7 +413,10 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
       name: a.name,
       duration: a.duration,
       activityType: a.activityType,
-      responsibility: "contractor" as const,
+      responsibility: a.responsibility ?? ("contractor" as const),
+      constraintType: a.constraintType ?? undefined,
+      constraintDate: a.constraintDate ?? undefined,
+      description: a.description,
     }));
   }, [schedule]);
 
@@ -450,6 +442,28 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
       <div style={stripStyle}>
         <StageStrip phase={phase} progress={progress} />
         <div style={stripRightStyle}>
+          {schedule && (
+            <>
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={!history.canUndo}
+                style={undoBtnStyle(!history.canUndo)}
+                title={history.canUndo ? `Undo: ${history.undoLabel}` : "Nothing to undo"}
+              >
+                ↩ Undo
+              </button>
+              <button
+                type="button"
+                onClick={handleRedo}
+                disabled={!history.canRedo}
+                style={undoBtnStyle(!history.canRedo)}
+                title={history.canRedo ? `Redo: ${history.redoLabel}` : "Nothing to redo"}
+              >
+                ↪ Redo
+              </button>
+            </>
+          )}
           {cpmStatus === "engine" && projectFinish && (
             <span style={finishChipStyle}>Finish {projectFinish}</span>
           )}
@@ -543,49 +557,45 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
             />
           )}
 
-          {leftTab === "refine" && schedule && (
-            <div style={chatPaneStyle}>
-              <div style={chatScrollStyle}>
-                {chat.map((m, i) => (
-                  <div
-                    key={i}
-                    style={m.role === "user" ? chatUserStyle : chatAssistantStyle}
-                  >
-                    {m.text}
-                  </div>
-                ))}
-                {chatBusy && <div style={chatAssistantStyle}>Thinking…</div>}
-                <div ref={chatEndRef} />
-              </div>
-              <div style={chatInputRowStyle}>
-                <textarea
-                  value={chatInput}
-                  onChange={(e) => setChatInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void handleRefine();
-                    }
-                  }}
-                  placeholder='e.g. "compress commissioning to 60 days" — click a node to reference it'
-                  style={chatTextareaStyle}
-                  rows={2}
-                  disabled={chatBusy}
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleRefine()}
-                  disabled={chatBusy || !chatInput.trim()}
-                  style={chatSendBtnStyle}
-                >
-                  ➤
-                </button>
-              </div>
+          {/* Copilot stays MOUNTED (hidden) on other tabs so input
+              text and in-flight refines survive tab switches. */}
+          {schedule && (
+            <div
+              style={{
+                display: leftTab === "refine" ? "flex" : "none",
+                flexDirection: "column",
+                flex: 1,
+                minHeight: 0,
+              }}
+            >
+              <RefineCopilot
+                ref={copilotRef}
+                schedule={schedule}
+                chat={chat}
+                onChatChange={setChat}
+                onApply={handleRefineApply}
+                context={{
+                  projectName: projectName || undefined,
+                  durationMonths,
+                  startDate,
+                  notes: notes || undefined,
+                }}
+                placeholder='e.g. "compress commissioning to 60 days" — click a node to reference it'
+              />
             </div>
           )}
 
           {leftTab === "issues" && schedule && (
-            <IssuesPanel quality={quality} repairs={repairs} criticalCount={criticalCount} />
+            <IssuesPanel
+              quality={quality}
+              repairs={repairs}
+              criticalCount={criticalCount}
+              emptyText="Quality check runs after CPM…"
+              onFixIssue={(issue) => {
+                setLeftTab("refine");
+                copilotRef.current?.sendInstruction(buildFixInstruction(issue));
+              }}
+            />
           )}
         </aside>
 
@@ -906,67 +916,6 @@ function ConfigPanel(props: {
   );
 }
 
-function IssuesPanel({
-  quality,
-  repairs,
-  criticalCount,
-}: {
-  quality: ScheduleQualityReport | null;
-  repairs: RepairLogEntry[];
-  criticalCount: number;
-}) {
-  if (!quality) {
-    return <div style={configScrollStyle}>Quality check runs after CPM…</div>;
-  }
-  return (
-    <div style={configScrollStyle}>
-      <div style={qualitySummaryStyle}>
-        <span style={{ ...bigGradeStyle, color: gradeColor(quality.grade) }}>
-          {quality.grade}
-        </span>
-        <div>
-          <div style={{ fontWeight: 700 }}>{quality.score}/100</div>
-          <div style={{ fontSize: "0.75rem", color: "#64748b" }}>
-            {criticalCount} critical-path activities ·{" "}
-            {quality.tiaReliable ? "TIA-reliable" : "not TIA-reliable yet"}
-          </div>
-        </div>
-      </div>
-
-      {quality.issues.length === 0 && (
-        <p style={{ color: "#059669", fontSize: "0.85rem" }}>
-          No issues — this schedule passes the DCMA-14 gate.
-        </p>
-      )}
-      {quality.issues.map((issue) => (
-        <div key={issue.code} style={issueCardStyle(issue.severity)}>
-          <strong style={{ fontSize: "0.8rem" }}>{issue.title}</strong>
-          <p style={issueTextStyle}>{issue.message}</p>
-          <p style={{ ...issueTextStyle, color: "#0f766e" }}>
-            Fix: {issue.fixSuggestion}
-          </p>
-        </div>
-      ))}
-
-      {repairs.length > 0 && (
-        <>
-          <h4 style={{ ...configHeaderStyle, marginTop: 16 }}>
-            Auto-repairs ({repairs.length})
-          </h4>
-          {repairs.slice(0, 20).map((r, i) => (
-            <p key={i} style={repairLineStyle}>
-              · {r.detail}
-            </p>
-          ))}
-          {repairs.length > 20 && (
-            <p style={repairLineStyle}>…and {repairs.length - 20} more</p>
-          )}
-        </>
-      )}
-    </div>
-  );
-}
-
 // ── Styles ─────────────────────────────────────────────────
 
 const rootStyle: React.CSSProperties = {
@@ -1062,6 +1011,19 @@ function gradeColor(grade: string): string {
     default:
       return "#dc2626";
   }
+}
+
+function undoBtnStyle(disabled: boolean): React.CSSProperties {
+  return {
+    padding: "5px 10px",
+    fontSize: "0.75rem",
+    fontWeight: 600,
+    borderRadius: 6,
+    border: "1px solid #cbd5e1",
+    background: "#ffffff",
+    color: disabled ? "#cbd5e1" : "#475569",
+    cursor: disabled ? "default" : "pointer",
+  };
 }
 
 const exportBtnStyle: React.CSSProperties = {
@@ -1260,71 +1222,6 @@ const discardBtnStyle: React.CSSProperties = {
   fontWeight: 600,
 };
 
-const chatPaneStyle: React.CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  flex: 1,
-  minHeight: 0,
-};
-
-const chatScrollStyle: React.CSSProperties = {
-  flex: 1,
-  overflow: "auto",
-  padding: 12,
-  display: "flex",
-  flexDirection: "column",
-  gap: 8,
-};
-
-const chatUserStyle: React.CSSProperties = {
-  alignSelf: "flex-end",
-  maxWidth: "85%",
-  background: "#2563eb",
-  color: "#fff",
-  padding: "8px 12px",
-  borderRadius: "12px 12px 2px 12px",
-  fontSize: "0.82rem",
-  lineHeight: 1.4,
-};
-
-const chatAssistantStyle: React.CSSProperties = {
-  alignSelf: "flex-start",
-  maxWidth: "90%",
-  background: "#f1f5f9",
-  color: "#0f172a",
-  padding: "8px 12px",
-  borderRadius: "12px 12px 12px 2px",
-  fontSize: "0.82rem",
-  lineHeight: 1.4,
-};
-
-const chatInputRowStyle: React.CSSProperties = {
-  display: "flex",
-  gap: 8,
-  padding: 12,
-  borderTop: "1px solid #e2e8f0",
-};
-
-const chatTextareaStyle: React.CSSProperties = {
-  flex: 1,
-  padding: "8px 10px",
-  borderRadius: 8,
-  border: "1px solid #cbd5e1",
-  fontSize: "0.82rem",
-  resize: "none",
-  fontFamily: "inherit",
-};
-
-const chatSendBtnStyle: React.CSSProperties = {
-  width: 40,
-  borderRadius: 8,
-  border: "none",
-  background: "#2563eb",
-  color: "#fff",
-  fontSize: 16,
-  cursor: "pointer",
-};
-
 const graphPaneStyle: React.CSSProperties = {
   minWidth: 0,
   minHeight: 0,
@@ -1372,49 +1269,3 @@ const progressBarInnerStyle: React.CSSProperties = {
   transition: "width 0.4s ease",
 };
 
-const qualitySummaryStyle: React.CSSProperties = {
-  display: "flex",
-  gap: 12,
-  alignItems: "center",
-  padding: 12,
-  borderRadius: 8,
-  background: "#f8fafc",
-  border: "1px solid #e2e8f0",
-};
-
-const bigGradeStyle: React.CSSProperties = {
-  fontSize: "2rem",
-  fontWeight: 800,
-};
-
-function issueCardStyle(severity: string): React.CSSProperties {
-  const colours: Record<string, { bg: string; border: string }> = {
-    critical: { bg: "#fef2f2", border: "#fecaca" },
-    warning: { bg: "#fffbeb", border: "#fde68a" },
-    info: { bg: "#eff6ff", border: "#bfdbfe" },
-  };
-  const c = colours[severity] ?? colours.info;
-  return {
-    padding: 10,
-    borderRadius: 8,
-    background: c.bg,
-    border: `1px solid ${c.border}`,
-    display: "flex",
-    flexDirection: "column",
-    gap: 4,
-  };
-}
-
-const issueTextStyle: React.CSSProperties = {
-  margin: 0,
-  fontSize: "0.74rem",
-  color: "#334155",
-  lineHeight: 1.4,
-};
-
-const repairLineStyle: React.CSSProperties = {
-  margin: 0,
-  fontSize: "0.72rem",
-  color: "#64748b",
-  lineHeight: 1.5,
-};

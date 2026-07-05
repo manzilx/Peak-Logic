@@ -70,10 +70,10 @@ services:
       - "8000:8000"
     environment:
       DATABASE_URL: postgresql://schedulepro:schedulepro@postgres:5432/schedulepro
-      XAI_API_KEY: ${XAI_API_KEY:-}
-      GROK_CHAT_MODEL: ${GROK_CHAT_MODEL:-grok-4-1-fast-non-reasoning}
-      GROK_GENERATION_MODEL: ${GROK_GENERATION_MODEL:-grok-3-fast}
-      GROK_REASONING_MODEL: ${GROK_REASONING_MODEL:-grok-4-1-fast-reasoning}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_CHAT_MODEL: ${DEEPSEEK_CHAT_MODEL:-deepseek-v4-flash}
+      DEEPSEEK_GENERATION_MODEL: ${DEEPSEEK_GENERATION_MODEL:-deepseek-v4-flash}
+      DEEPSEEK_REASONING_MODEL: ${DEEPSEEK_REASONING_MODEL:-deepseek-v4-flash}
       VOYAGE_API_KEY: ${VOYAGE_API_KEY:-}
       VOYAGE_EMBED_MODEL: ${VOYAGE_EMBED_MODEL:-voyage-3-lite}
       VOYAGE_RERANK_MODEL: ${VOYAGE_RERANK_MODEL:-rerank-2.5-lite}
@@ -102,9 +102,9 @@ services:
       # Server actions (runTiaAction, etc.) run inside this container and must
       # reach the engine via Docker DNS, not the host-exposed localhost:8000.
       SCHEDULER_ENGINE_URL: http://scheduler-engine:8000
-      # Server actions that call xAI directly (aiChatAction) need these.
-      XAI_API_KEY: ${XAI_API_KEY:-}
-      GROK_MODEL: ${GROK_MODEL:-grok-4-1-fast-reasoning}
+      # Server actions that call DeepSeek directly (aiChatAction) need these.
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-v4-flash}
       TLDRAW_LICENSE_KEY: ${TLDRAW_LICENSE_KEY:-}
     depends_on:
       - api

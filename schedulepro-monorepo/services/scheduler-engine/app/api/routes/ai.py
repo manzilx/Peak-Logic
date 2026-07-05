@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from app.services.rag_service import index_project, retrieve, chat, _get_xai, GROK_MODEL
+from app.services.rag_service import index_project, retrieve, chat, _get_deepseek, DEEPSEEK_MODEL
 
 router = APIRouter()
 
@@ -79,7 +79,7 @@ def _repair_truncated_json(text: str) -> str | None:
 def _parse_llm_json(raw: str | None, finish_reason: str | None, endpoint: str) -> dict:
     """Parse a JSON-mode LLM response, tolerating common model quirks.
 
-    Grok occasionally emits a short preamble before the JSON object
+    The model occasionally emits a short preamble before the JSON object
     (despite ``response_format={"type": "json_object"}``) or hits the
     output cap mid-array. Both produce ``JSONDecodeError`` from a naive
     ``json.loads`` even though the actual JSON is recoverable. This helper:
@@ -208,7 +208,7 @@ def retrieve_endpoint(payload: RetrieveRequest):
 
 @router.post("/chat")
 def chat_endpoint(payload: ChatRequest):
-    """Chat about the schedule with Grok + RAG context."""
+    """Chat about the schedule with DeepSeek + RAG context."""
     try:
         messages = [{"role": m.role, "content": m.content} for m in payload.messages]
 
@@ -255,7 +255,7 @@ def suggest_activities_endpoint(payload: SuggestActivitiesRequest):
     """Use AI to suggest which activities are most likely affected by a delay event."""
     try:
         # Cap activity list to keep prompt under token limits.
-        # Each line is ~80-120 chars, so 800 ≈ 20-30k input tokens — well within Grok's context.
+        # Each line is ~80-120 chars, so 800 ≈ 20-30k input tokens — well within the model's context.
         MAX_ACTIVITIES = 800
         truncated_activities = payload.activities[:MAX_ACTIVITIES]
         was_truncated = len(payload.activities) > MAX_ACTIVITIES
@@ -284,17 +284,18 @@ def suggest_activities_endpoint(payload: SuggestActivitiesRequest):
             '{"suggested_indices": [1, 5, 12], "reasoning": "brief explanation"}'
         )
 
-        xai = _get_xai()
-        response = xai.chat.completions.create(
-            # Non-reasoning model: structured extraction, not deep reasoning.
-            # The reasoning model burned the entire token budget on internal
-            # reasoning and returned a 250-char truncated stub.
-            model=GROK_MODEL,
+        deepseek = _get_deepseek()
+        response = deepseek.chat.completions.create(
+            # Thinking disabled: structured extraction, not deep reasoning.
+            # With thinking enabled, the model burns the entire token
+            # budget on internal reasoning and returns a truncated stub.
+            model=DEEPSEEK_MODEL,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.1,
             # Indices are at most 4 chars each — 2000 tokens covers thousands.
             max_tokens=2000,
             response_format={"type": "json_object"},
+            extra_body={"thinking": {"type": "disabled"}},
         )
 
         result = _parse_llm_json(
@@ -421,19 +422,20 @@ def identify_delay_scope_endpoint(payload: IdentifyScopeRequest):
             "- Order scopes from most specific to least specific, with 'Individual activities' last."
         )
 
-        xai = _get_xai()
-        response = xai.chat.completions.create(
-            # Non-reasoning model: see /ai/suggest-activities for the
-            # rationale. With the reasoning model, max_tokens was being
-            # consumed entirely by internal reasoning and the visible
-            # output was truncated mid-word at ~250 chars.
-            model=GROK_MODEL,
+        deepseek = _get_deepseek()
+        response = deepseek.chat.completions.create(
+            # Thinking disabled: see /ai/suggest-activities for the
+            # rationale. With thinking enabled, max_tokens gets consumed
+            # entirely by internal reasoning and the visible output is
+            # truncated mid-word.
+            model=DEEPSEEK_MODEL,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.1,
             # Indices keep output tiny — 4000 covers thousands of indices
             # across all scopes plus labels and reasoning.
             max_tokens=4000,
             response_format={"type": "json_object"},
+            extra_body={"thinking": {"type": "disabled"}},
         )
 
         result = _parse_llm_json(
@@ -514,7 +516,7 @@ class EnhanceTiaResponse(BaseModel):
 
 @router.post("/enhance-tia", response_model=EnhanceTiaResponse)
 def enhance_tia_endpoint(payload: EnhanceTiaRequest):
-    """Generate AI-enhanced narratives for TIA results using Grok."""
+    """Generate AI-enhanced narratives for TIA results using DeepSeek."""
     try:
         tia_json = json.dumps(payload.tia_result, indent=2, default=str)
 
@@ -530,15 +532,16 @@ def enhance_tia_endpoint(payload: EnhanceTiaRequest):
             "\"risk_assessment\": \"...\", \"per_event_narratives\": [{\"event_name\": \"...\", \"enhanced_narrative\": \"...\"}]}"
         )
 
-        xai = _get_xai()
-        response = xai.chat.completions.create(
-            # Non-reasoning model: structured narrative output, not deep
+        deepseek = _get_deepseek()
+        response = deepseek.chat.completions.create(
+            # Thinking disabled: structured narrative output, not deep
             # reasoning. See /ai/suggest-activities for the rationale.
-            model=GROK_MODEL,
+            model=DEEPSEEK_MODEL,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.2,
             max_tokens=3000,
             response_format={"type": "json_object"},
+            extra_body={"thinking": {"type": "disabled"}},
         )
 
         result = _parse_llm_json(

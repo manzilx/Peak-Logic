@@ -1,13 +1,12 @@
 export async function POST(req: Request) {
-  const { createOpenAI } = await import("@ai-sdk/openai");
+  const { createDeepSeek } = await import("@ai-sdk/deepseek");
   const { streamText } = await import("ai");
 
-  const XAI_API_KEY = process.env.XAI_API_KEY ?? "";
-  const XAI_BASE_URL = "https://api.x.ai/v1";
-  const GROK_MODEL = process.env.GROK_MODEL ?? "grok-3-fast";
+  const DEEPSEEK_API_KEY = process.env.DEEPSEEK_API_KEY ?? "";
+  const DEEPSEEK_MODEL = process.env.DEEPSEEK_MODEL ?? "deepseek-v4-flash";
   const SCHEDULER_ENGINE_URL = process.env.SCHEDULER_ENGINE_URL ?? "http://localhost:8000";
 
-  const xai = createOpenAI({ apiKey: XAI_API_KEY, baseURL: XAI_BASE_URL });
+  const deepseek = createDeepSeek({ apiKey: DEEPSEEK_API_KEY });
 
   const { messages, projectId } = await req.json();
 
@@ -64,10 +63,13 @@ Format dates and durations clearly.
 If you cannot determine something from the data provided, say so clearly.`;
 
   const result = streamText({
-    model: xai(GROK_MODEL),
+    model: deepseek(DEEPSEEK_MODEL),
     system: systemPrompt,
     messages,
     temperature: 0.3,
+    // Fast streaming, no think phase — matches the old non-reasoning
+    // Grok model's behavior. Thinking defaults to enabled otherwise.
+    providerOptions: { deepseek: { thinking: { type: "disabled" } } },
   });
 
   return result.toTextStreamResponse();
