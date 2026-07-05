@@ -21,6 +21,8 @@ interface IssuesPanelProps {
   /** When set, the summary line includes "N critical-path activities". */
   criticalCount?: number;
   emptyText?: string;
+  /** True while a CPM run is in flight — the displayed grade is stale. */
+  cpmPending?: boolean;
   onFixIssue?: (issue: ScheduleQualityIssue) => void;
 }
 
@@ -29,6 +31,7 @@ export function IssuesPanel({
   repairs,
   criticalCount,
   emptyText = "Quality grading starts once the schedule has activities.",
+  cpmPending,
   onFixIssue,
 }: IssuesPanelProps) {
   if (!quality) {
@@ -40,6 +43,11 @@ export function IssuesPanel({
   }
   return (
     <div style={scrollStyle}>
+      {cpmPending && (
+        <div style={pendingBannerStyle}>
+          Recalculating… the grade will refresh when CPM completes.
+        </div>
+      )}
       <div style={qualitySummaryStyle}>
         <span style={{ ...bigGradeStyle, color: gradeColor(quality.grade) }}>
           {quality.grade}
@@ -105,6 +113,15 @@ const scrollStyle: React.CSSProperties = {
   flexDirection: "column",
   gap: 8,
   minHeight: 0,
+};
+
+const pendingBannerStyle: React.CSSProperties = {
+  padding: "6px 10px",
+  borderRadius: 8,
+  background: "#f1f5f9",
+  border: "1px solid #cbd5e1",
+  color: "#64748b",
+  fontSize: "0.74rem",
 };
 
 const qualitySummaryStyle: React.CSSProperties = {

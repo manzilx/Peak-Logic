@@ -35,6 +35,17 @@ import { IssuesPanel } from "../copilot/issues-panel";
 import { buildFixInstruction } from "../copilot/quick-actions";
 import { useScheduleHistory } from "../copilot/use-schedule-history";
 import { ActivityFlow, type FlowActivityCpm } from "../build-from-template/activity-flow";
+import {
+  ActivityEditor,
+  type CpmSource,
+  type ExternalCpm,
+} from "../build-from-template/activity-editor";
+import {
+  applyInstantiatedEdits,
+  genSchedulesEqual,
+} from "../../lib/schedule-generator/gen-bridge";
+import { NodeInspector } from "../schedule-editor/node-inspector";
+import { validateNewDependency } from "../../lib/schedule-editor/graph-mutations";
 
 /**
  * Generator Studio — the 10X "Generate with AI" experience.
@@ -140,6 +151,17 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
 
   /** Undo/redo over refine-applies (snapshot per applied step). */
   const history = useScheduleHistory<GeneratedSchedule>();
+
+  // ── Table drawer state ──
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  /** Activity code shown in the floating inspector; null = closed. */
+  const [inspectorCode, setInspectorCode] = useState<string | null>(null);
+  /** Remounts the table editor on EXTERNAL schedule changes (refine
+   *  apply, undo/redo, regenerate) — the editor owns its rows from
+   *  initialActivities, so without the remount a later table keystroke
+   *  would re-apply a stale snapshot and silently revert the external
+   *  change. Never bumped for editor-origin edits. */
+  const [revision, setRevision] = useState(0);
 
   // ── Export state ──
   const [exporting, setExporting] = useState(false);
@@ -283,6 +305,7 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
       setSchedule(result.schedule);
       setRepairs(result.repairs);
       history.clear();
+      setRevision((r) => r + 1);
       setPhase("ready");
       setLeftTab("refine");
       setChat([
@@ -304,6 +327,7 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
       if (schedule) history.record(payload.summary.slice(0, 60), schedule);
       setSchedule(payload.schedule);
       setRepairs(payload.repairs);
+      setRevision((r) => r + 1);
       setExportDone(false);
     },
     [schedule, history]
@@ -314,6 +338,7 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
     const snap = history.undo(schedule);
     if (!snap) return;
     setSchedule(snap);
+    setRevision((r) => r + 1);
     setExportDone(false);
   }, [schedule, history]);
 
@@ -322,8 +347,25 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
     const snap = history.redo(schedule);
     if (!snap) return;
     setSchedule(snap);
+    setRevision((r) => r + 1);
     setExportDone(false);
   }, [schedule, history]);
+
+  /** Table-drawer edits lift here (debounced by the editor). Convert
+   *  back to Gen form PRESERVING the generator's WBS tree, and drop
+   *  the mount echo (value-equal apply) so a drawer open/remount
+   *  never re-triggers CPM, draft save, or pending-proposal churn. */
+  const handleEditorApply = useCallback(
+    (acts: InstantiatedActivity[], deps: InstantiatedDependency[]) => {
+      setSchedule((prev) => {
+        if (!prev) return prev;
+        const next = applyInstantiatedEdits(prev, acts, deps);
+        return genSchedulesEqual(prev, next) ? prev : next;
+      });
+      setExportDone(false);
+    },
+    []
+  );
 
   const handleExport = useCallback(async () => {
     if (!schedule) return;
@@ -395,14 +437,123 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
     setPhase("configure");
     setLeftTab("config");
     setExportDone(false);
+    setDrawerOpen(false);
+    setInspectorCode(null);
+    setRevision((r) => r + 1);
     history.clear();
   }, [projectId, history]);
 
-  /** Clicking a node drops its code into the chat input for easy reference. */
+  /** Graph node click → open the inspector. (The old insert-into-chat
+   *  behavior lives on as a button inside the inspector.) */
   const handleNodeClick = useCallback((code: string) => {
-    setLeftTab("refine");
-    copilotRef.current?.insertText(code);
+    setInspectorCode(code);
   }, []);
+
+  /** Inspector / edge edits — external changes: convert back to Gen
+   *  form (WBS-preserving) and remount the table via revision bump. */
+  const handleInspectorEdit = useCallback(
+    (acts: InstantiatedActivity[], deps: InstantiatedDependency[]) => {
+      setSchedule((prev) => {
+        if (!prev) return prev;
+        const next = applyInstantiatedEdits(prev, acts, deps);
+        return genSchedulesEqual(prev, next) ? prev : next;
+      });
+      setRevision((r) => r + 1);
+      setExportDone(false);
+    },
+    []
+  );
+
+  /** Edge popover: patch ALL Gen deps matching the pred→succ pair
+   *  (visual edges are deduped — see ActivityFlow ghost-edge note). */
+  const handleEdgeUpdate = useCallback(
+    (
+      pred: string,
+      succ: string,
+      patch: { type?: InstantiatedDependency["type"]; lagDays?: number }
+    ) => {
+      setSchedule((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          dependencies: prev.dependencies.map((d) =>
+            d.predecessorCode === pred && d.successorCode === succ
+              ? {
+                  ...d,
+                  depType: patch.type
+                    ? (patch.type.toUpperCase() as "FS" | "SS" | "FF" | "SF")
+                    : d.depType,
+                  lag: patch.lagDays ?? d.lag,
+                }
+              : d
+          ),
+        };
+      });
+      setRevision((r) => r + 1);
+      setExportDone(false);
+    },
+    []
+  );
+
+  const handleEdgeDelete = useCallback((pred: string, succ: string) => {
+    setSchedule((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        dependencies: prev.dependencies.filter(
+          (d) => !(d.predecessorCode === pred && d.successorCode === succ)
+        ),
+      };
+    });
+    setRevision((r) => r + 1);
+    setExportDone(false);
+  }, []);
+
+  /** Drag-to-link: validate against current deps; reject with reason. */
+  const handleCreateDependency = useCallback(
+    (pred: string, succ: string): string | null => {
+      if (!schedule) return "No schedule yet.";
+      const err = validateNewDependency(schedule.dependencies, pred, succ);
+      if (err) return err;
+      setSchedule((prev) =>
+        prev
+          ? {
+              ...prev,
+              dependencies: [
+                ...prev.dependencies,
+                {
+                  predecessorCode: pred,
+                  successorCode: succ,
+                  depType: "FS" as const,
+                  lag: 0,
+                },
+              ],
+            }
+          : prev
+      );
+      setRevision((r) => r + 1);
+      setExportDone(false);
+      return null;
+    },
+    [schedule]
+  );
+
+  /** The studio's own CPM effect stays the single engine authority —
+   *  the table editor consumes its results instead of running a
+   *  duplicate /cpm/run-inline per edit. */
+  const externalCpm = useMemo<ExternalCpm>(() => {
+    const sourceMap: Record<typeof cpmStatus, CpmSource> = {
+      idle: "idle",
+      computing: "computing",
+      engine: "engine",
+      offline: "fallback",
+    };
+    return {
+      byCode: cpmByCode,
+      source: sourceMap[cpmStatus],
+      projectFinish,
+    };
+  }, [cpmByCode, cpmStatus, projectFinish]);
 
   // ── Flow mapping ──
   const flowActivities = useMemo<InstantiatedActivity[]>(() => {
@@ -470,7 +621,17 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
           {cpmStatus === "offline" && (
             <span style={offlineChipStyle}>⚠ engine offline</span>
           )}
-          {quality && (
+          {quality && cpmStatus === "computing" && (
+            <button
+              type="button"
+              onClick={() => setLeftTab("issues")}
+              style={gradingChipStyle}
+              title="Waiting for CPM engine — grade refreshes automatically"
+            >
+              Grading…
+            </button>
+          )}
+          {quality && cpmStatus !== "computing" && (
             <button
               type="button"
               onClick={() => setLeftTab("issues")}
@@ -590,6 +751,7 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
               quality={quality}
               repairs={repairs}
               criticalCount={criticalCount}
+              cpmPending={cpmStatus === "computing"}
               emptyText="Quality check runs after CPM…"
               onFixIssue={(issue) => {
                 setLeftTab("refine");
@@ -608,8 +770,27 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
                 dependencies={flowDependencies}
                 cpmByCode={cpmByCode}
                 onNodeClick={handleNodeClick}
+                onEdgeUpdate={handleEdgeUpdate}
+                onEdgeDelete={handleEdgeDelete}
+                onCreateDependency={handleCreateDependency}
                 fullscreen
               />
+              {inspectorCode && (
+                <NodeInspector
+                  code={inspectorCode}
+                  activities={flowActivities}
+                  dependencies={flowDependencies}
+                  cpm={cpmByCode.get(inspectorCode) ?? null}
+                  startDate={startDate}
+                  activityTypeOptions={["task", "milestone"]}
+                  onChange={handleInspectorEdit}
+                  onClose={() => setInspectorCode(null)}
+                  onInsertIntoChat={(code) => {
+                    setLeftTab("refine");
+                    copilotRef.current?.insertText(code);
+                  }}
+                />
+              )}
             </div>
           ) : phase === "generating" ? (
             <GeneratingOverlay progress={progress} />
@@ -626,6 +807,38 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
           )}
         </main>
       </div>
+
+      {/* ── Table drawer (mirrors Build Studio; externalCpm keeps the
+             studio's inline-CPM effect as the single engine caller) ── */}
+      {schedule && phase === "ready" && (
+        <div style={drawerStyle}>
+          <button
+            type="button"
+            onClick={() => setDrawerOpen((o) => !o)}
+            style={drawerToggleStyle}
+          >
+            ▤ Activity Table ({schedule.activities.length}){" "}
+            <span style={{ marginLeft: "auto" }}>{drawerOpen ? "▼" : "▲"}</span>
+          </button>
+          <div
+            style={{
+              ...drawerBodyStyle,
+              display: drawerOpen ? "block" : "none",
+            }}
+          >
+            <ActivityEditor
+              key={`rev-${revision}`}
+              initialActivities={flowActivities}
+              initialDependencies={flowDependencies}
+              onApply={handleEditorApply}
+              apiClient={apiClient}
+              startDate={startDate}
+              externalCpm={externalCpm}
+              activityTypeOptions={["task", "milestone"]}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -647,6 +860,7 @@ function computeQuality(
       isCritical: c?.isCritical ?? false,
       status: "not_started",
       activityType: a.activityType,
+      constraintType: a.constraintType ?? null,
     };
   });
   const dependencies: DependencyInput[] = schedule.dependencies.map((d) => ({
@@ -925,6 +1139,30 @@ const rootStyle: React.CSSProperties = {
   minHeight: 560,
 };
 
+const drawerStyle: React.CSSProperties = {
+  borderTop: "1px solid #e2e8f0",
+  background: "#ffffff",
+};
+
+const drawerToggleStyle: React.CSSProperties = {
+  display: "flex",
+  width: "100%",
+  padding: "8px 24px",
+  border: "none",
+  background: "#f8fafc",
+  fontSize: "0.8rem",
+  fontWeight: 700,
+  color: "#0f172a",
+  cursor: "pointer",
+  alignItems: "center",
+};
+
+const drawerBodyStyle: React.CSSProperties = {
+  maxHeight: "42vh",
+  overflow: "auto",
+  padding: "8px 24px 16px",
+};
+
 const stripStyle: React.CSSProperties = {
   display: "flex",
   alignItems: "center",
@@ -1012,6 +1250,17 @@ function gradeColor(grade: string): string {
       return "#dc2626";
   }
 }
+
+const gradingChipStyle: React.CSSProperties = {
+  fontSize: "0.8rem",
+  fontWeight: 700,
+  padding: "4px 12px",
+  borderRadius: 8,
+  border: "1px solid #cbd5e1",
+  cursor: "pointer",
+  color: "#64748b",
+  background: "#f1f5f9",
+};
 
 function undoBtnStyle(disabled: boolean): React.CSSProperties {
   return {
@@ -1234,6 +1483,8 @@ const graphFillStyle: React.CSSProperties = {
   minHeight: 0,
   display: "flex",
   padding: 12,
+  // Anchor for the floating NodeInspector overlay.
+  position: "relative",
 };
 
 const emptyGraphStyle: React.CSSProperties = {

@@ -73,6 +73,7 @@ export function computeMetrics(
   let completeCount = 0;
   let criticalCount = 0;
   let hardConstraintCount = 0;
+  let hardConstraintMilestoneCount = 0;
   let longDurationCount = 0;
   let negativeFloatCount = 0;
 
@@ -106,7 +107,16 @@ export function computeMetrics(
       act.constraintType &&
       HARD_CONSTRAINT_TYPES.has(act.constraintType.toLowerCase())
     ) {
-      hardConstraintCount += 1;
+      // Constraints on milestones are contract dates (MSO on "Contract
+      // Award", MFO on "Taking-Over") — standard practice, and exactly
+      // what the fix text tells planners to reserve constraints for.
+      // Only constraints on WORK activities block TIA propagation, so
+      // only those count toward the excessive-hard-constraints check.
+      if (isMilestone(act)) {
+        hardConstraintMilestoneCount += 1;
+      } else {
+        hardConstraintCount += 1;
+      }
     }
 
     // DCMA-14: long duration is computed against working days. We treat
@@ -252,11 +262,18 @@ export function computeMetrics(
     hardConstraintCount,
     hardConstraintPct:
       remainingCount > 0 ? hardConstraintCount / remainingCount : 0,
+    hardConstraintMilestoneCount,
 
     longDurationCount,
     longDurationPct:
       remainingCount > 0 ? longDurationCount / remainingCount : 0,
 
     negativeFloatCount,
+
+    // False for a draft that hasn't been through CPM yet (every float
+    // null) — the scorer grades on structural checks only in that case.
+    // Vacuously true when nothing remains: an empty schedule isn't
+    // "waiting for CPM".
+    floatDataAvailable: remainingCount === 0 || floatValues.length > 0,
   };
 }

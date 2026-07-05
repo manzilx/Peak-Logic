@@ -72,6 +72,12 @@ class DelayImpactResponse(BaseModel):
     float_before: int | None = None
     float_after: int | None = None
     float_consumed: int
+    # Range across the affected activities. float_consumed (min-based,
+    # conservative) is UNCHANGED for compatibility; these expose the
+    # spread when affected activities carry heterogeneous float.
+    # Optional + None so older engine responses/tests keep parsing.
+    float_consumed_min: int | None = None
+    float_consumed_max: int | None = None
     eot_entitled: int
     eot_reason: str
     concurrent_with: list[str]
@@ -128,6 +134,16 @@ class RunTiaResponse(BaseModel):
     delay_impacts: list[DelayImpactResponse] = []
     waterfall_steps: list[WaterfallStep] = []
     errors: list[str] = []
+    # Non-fatal issues the user should see: skipped events (no start
+    # date / non-positive duration) and modelling gaps (hard date
+    # constraints the engine ignores). Additive — old clients unaffected.
+    warnings: list[str] = []
+    # Provenance of the data date the TIA actually used. "project" =
+    # Project.dataDate was set; "derived_actuals" = derived from actual
+    # start/finish dates; "today" = no signal at all. Lets the UI say
+    # "TIA used data date X — set the Project data date to override".
+    data_date: str | None = None
+    data_date_source: str | None = None
     # Critical-path activity ID sets + per-activity dates for the Gantt.
     # Optional so older callers that don't need them aren't forced to handle
     # the extra payload; frontends that DO use them fall back to the

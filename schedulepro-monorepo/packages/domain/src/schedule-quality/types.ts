@@ -28,7 +28,8 @@ export type IssueCode =
   | "low_logic_density"
   | "excessive_hard_constraints"
   | "long_duration_activities"
-  | "dangling_activities";
+  | "dangling_activities"
+  | "cpm_pending";
 
 export interface ScheduleQualityIssue {
   code: IssueCode;
@@ -95,9 +96,11 @@ export interface ScheduleQualityMetrics {
   /** Links per activity (excluding completed activities). */
   logicDensity: number;
 
-  // Constraints
+  // Constraints (work activities only — milestone constraints are
+  // contract dates and tracked separately for transparency)
   hardConstraintCount: number;
   hardConstraintPct: number;
+  hardConstraintMilestoneCount: number;
 
   // Durations
   longDurationCount: number;
@@ -105,6 +108,14 @@ export interface ScheduleQualityMetrics {
 
   // Negative float
   negativeFloatCount: number;
+
+  /**
+   * False when no remaining activity has a computed total float — i.e.
+   * CPM hasn't run on this schedule yet (studio drafts before the
+   * engine round-trip). The scorer skips float-derived checks and
+   * reports a `cpm_pending` info issue instead.
+   */
+  floatDataAvailable: boolean;
 }
 
 export type ScheduleQualityGrade = "A" | "B" | "C" | "D" | "F";

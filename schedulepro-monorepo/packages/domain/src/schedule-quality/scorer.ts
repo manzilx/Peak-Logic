@@ -361,7 +361,7 @@ function evalHardConstraints(
       code: "excessive_hard_constraints",
       severity: "critical",
       title: "Excessive hard constraints",
-      message: `${m.hardConstraintCount} activities (${pct(m.hardConstraintPct)}) carry hard date constraints. Hard constraints break TIA propagation — delays stop at constrained activities instead of pushing the finish.`,
+      message: `${m.hardConstraintCount} work activities (${pct(m.hardConstraintPct)}, contract milestones excluded) carry hard date constraints. Hard constraints break TIA propagation — delays stop at constrained activities instead of pushing the finish.`,
       fixSuggestion:
         "Replace Must-Start-On / Must-Finish-On / Start-No-Earlier-Than constraints with logic links where possible. Reserve hard constraints for genuine contractual milestones.",
       tiaImpact: "blocks_propagation",
@@ -373,7 +373,7 @@ function evalHardConstraints(
       code: "excessive_hard_constraints",
       severity: "warning",
       title: "Hard constraint usage above norm",
-      message: `${m.hardConstraintCount} activities (${pct(m.hardConstraintPct)}) have hard date constraints.`,
+      message: `${m.hardConstraintCount} work activities (${pct(m.hardConstraintPct)}, contract milestones excluded) have hard date constraints.`,
       fixSuggestion:
         "Audit hard constraints — most can be replaced with logic links.",
       tiaImpact: "blocks_propagation",
@@ -417,6 +417,23 @@ function evalLongDurations(
   return null;
 }
 
+function evalCpmPending(
+  m: ScheduleQualityMetrics
+): ScheduleQualityIssue | null {
+  if (m.remainingActivities === 0 || m.floatDataAvailable) return null;
+  return issue({
+    code: "cpm_pending",
+    severity: "info",
+    title: "CPM pending — structural checks only",
+    message:
+      "Float and critical-path data isn't available yet. The grade reflects structural checks (logic density, open ends, constraints, durations) only and will update when CPM completes.",
+    fixSuggestion:
+      "No action needed — the grade refreshes automatically after CPM runs.",
+    tiaImpact: "granularity",
+    count: m.remainingActivities,
+  });
+}
+
 function evalDanglingActivities(
   m: ScheduleQualityMetrics
 ): ScheduleQualityIssue | null {
@@ -456,8 +473,19 @@ export function evaluateIssues(
 
   const issues: ScheduleQualityIssue[] = [];
 
-  const cpc = evalCriticalPathCoverage(m, rules);
-  if (cpc) issues.push(cpc);
+  // Critical-path coverage is the one check that MISFIRES without CPM
+  // data: with every float null, coverage computes as 0% and fires a
+  // critical. The other float checks below already self-skip on null
+  // floats (maxFloat === null early return, zero counts). So on a
+  // pre-CPM draft we swap this check for an info-level "CPM pending"
+  // notice and grade on structural checks only.
+  if (m.floatDataAvailable) {
+    const cpc = evalCriticalPathCoverage(m, rules);
+    if (cpc) issues.push(cpc);
+  } else {
+    const pending = evalCpmPending(m);
+    if (pending) issues.push(pending);
+  }
 
   issues.push(...evalFloatDistribution(m, rules, activitiesById));
   issues.push(...evalOpenEnds(m, rules));
@@ -525,7 +553,10 @@ export function assessScheduleQuality(
   const issues = evaluateIssues(metrics, activities, rules);
   const { score, grade } = scoreFromIssues(issues, rules);
   const hasCriticalIssues = issues.some((i) => i.severity === "critical");
-  const tiaReliable = grade === "A" || grade === "B";
+  // Never claim TIA-reliable from a structural-only (pre-CPM) grade —
+  // float data is exactly what TIA propagates through.
+  const tiaReliable =
+    (grade === "A" || grade === "B") && metrics.floatDataAvailable;
 
   return {
     score,

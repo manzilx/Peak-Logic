@@ -129,6 +129,9 @@ def _load_project_data(session: Session, project_id: str) -> dict:
 
     project_start = project.startDate or date.today()
     data_date = getattr(project, "dataDate", None)
+    # Provenance for the response: the user should see WHICH data date
+    # the TIA ran with when it wasn't the one they set on the project.
+    data_date_source = "project" if data_date is not None else "today"
     # ── Auto-derive data_date when it's missing ──
     # Without `data_date` the in-memory CPM falls back to its legacy
     # "pin every in-progress activity to actualStart" branch
@@ -156,14 +159,18 @@ def _load_project_data(session: Session, project_id: str) -> dict:
                     latest_actual_start = asd
         if latest_actual_finish is not None:
             data_date = latest_actual_finish + timedelta(days=1)
+            data_date_source = "derived_actuals"
         elif latest_actual_start is not None:
             data_date = latest_actual_start
+            data_date_source = "derived_actuals"
         else:
             data_date = date.today()
+            data_date_source = "today"
 
     return {
         "project_start": project_start,
         "data_date": data_date,
+        "data_date_source": data_date_source,
         "activities": activities,
         "dependencies": dependencies,
         "calendars": calendars,
@@ -485,6 +492,96 @@ def _detect_concurrency(
     return concurrent
 
 
+def _validate_events(events: List[dict]) -> tuple[List[dict], List[str]]:
+    """Filter out delay events the TIA can't model, with user-visible reasons.
+
+    Before this guard, an event with a NULL start date crashed the whole
+    run: `_detect_concurrency` calls `.toordinal()` on the date, the
+    AttributeError bubbled into the broad handler, and the user got a
+    bare `status="failed"` with no hint which event was broken.
+    Non-positive durations were similarly undefined. Skipped events are
+    reported in RunTiaResponse.warnings so nothing disappears silently.
+    """
+    valid: List[dict] = []
+    warnings: List[str] = []
+    for ev in events:
+        if ev.get("startDate") is None:
+            warnings.append(
+                f'Delay event "{ev["name"]}" was skipped — it has no start date. '
+                "Set a start date to include it in the analysis."
+            )
+        elif (ev.get("durationDays") or 0) <= 0:
+            warnings.append(
+                f'Delay event "{ev["name"]}" was skipped — its duration is '
+                f'{ev.get("durationDays") or 0}d (must be greater than 0).'
+            )
+        else:
+            valid.append(ev)
+    return valid, warnings
+
+
+def _classify_entitlement(
+    events: List[dict], current_idx: int, impact_days: int
+) -> tuple[int, bool, str]:
+    """EOT entitlement + Malmaison concurrency classification for one event.
+
+    Pure extraction of the inline block previously in run_tia_postgres —
+    no logic change — so concurrency scenarios can be unit-tested without
+    a database. Returns (eot_entitled, concurrent_employer,
+    concurrency_note). The responsibility totals stay accumulated by the
+    caller.
+    """
+    event = events[current_idx]
+    resp = event["responsibility"]
+    concurrent = _detect_concurrency(events, current_idx)
+
+    # EOT entitlement per SCL Protocol.
+    if resp == "EMPLOYER":
+        # Employer delay → contractor gets EOT for the full impact.
+        eot_entitled = impact_days
+    elif resp == "CONTRACTOR":
+        # Contractor delay → no EOT. Under Malmaison, a concurrent
+        # employer delay shields the contractor from LDs (note below)
+        # but never creates entitlement.
+        eot_entitled = 0
+    else:  # NEUTRAL
+        # Neutral/force majeure — EOT per contract terms.
+        eot_entitled = impact_days
+
+    # Concurrent employer delay check (Malmaison dominant cause).
+    concurrent_employer = False
+    ev_start = event["startDate"]
+    if isinstance(ev_start, str):
+        ev_start = date.fromisoformat(ev_start)
+    ev_end = ev_start.toordinal() + event["durationDays"]
+    for ci, cev in enumerate(events):
+        if ci != current_idx and cev["responsibility"] == "EMPLOYER":
+            cev_start = cev["startDate"]
+            if isinstance(cev_start, str):
+                cev_start = date.fromisoformat(cev_start)
+            cev_end = cev_start.toordinal() + cev["durationDays"]
+            if cev_start.toordinal() < ev_end and cev_end > ev_start.toordinal():
+                concurrent_employer = True
+                break
+
+    concurrency_note = ""
+    if concurrent:
+        if resp == "CONTRACTOR" and concurrent_employer:
+            concurrency_note = (
+                "Concurrent employer delay detected — per Malmaison approach, "
+                "contractor not liable for LDs during this period."
+            )
+        elif resp == "EMPLOYER":
+            concurrency_note = (
+                "Concurrent delays present — employer delay remains valid for EOT "
+                "per dominant cause principle."
+            )
+        else:
+            concurrency_note = f"Concurrent with {len(concurrent)} other event(s)."
+
+    return eot_entitled, concurrent_employer, concurrency_note
+
+
 def _generate_narrative(
     event: dict,
     impact_days: int,
@@ -497,6 +594,8 @@ def _generate_narrative(
     moved_count: int = -1,
     affected_count: int = 0,
     no_impact_buckets: dict | None = None,
+    float_consumed_min: int | None = None,
+    float_consumed_max: int | None = None,
 ) -> str:
     """Generate a human-readable narrative per SCL Protocol.
 
@@ -545,9 +644,16 @@ def _generate_narrative(
             f"Net impact on project completion: +{impact_days} working days."
         )
     elif float_consumed > 0:
+        range_note = ""
+        if (
+            float_consumed_min is not None
+            and float_consumed_max is not None
+            and float_consumed_min != float_consumed_max
+        ):
+            range_note = f" (ranging {float_consumed_min}d–{float_consumed_max}d across affected activities)"
         parts.append(
             f"No impact on project completion date — {float_consumed}d of "
-            f"activity float absorbed the delay."
+            f"activity float absorbed the delay{range_note}."
         )
     else:
         # Delay had no effect on the schedule. Most common causes:
@@ -671,6 +777,38 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 project_id=payload.project_id,
                 status="completed",
                 errors=["No delay events found for this project"],
+            )
+
+        # Drop events the engine can't model (no start date, non-positive
+        # duration) BEFORE anything touches them — a null start date used
+        # to crash the whole run inside _detect_concurrency. Named
+        # warnings replace the silent drop / hard failure.
+        events, event_warnings = _validate_events(events)
+
+        if not events:
+            return RunTiaResponse(
+                project_id=payload.project_id,
+                status="completed",
+                errors=["No valid delay events found for this project"],
+                warnings=event_warnings,
+            )
+
+        # Hard date constraints (SNET/SNLT/FNET/FNLT/MSO/MFO) aren't
+        # modelled by the in-memory CPM (see
+        # tests/parity/test_constraint_behavior.py) — only plannedStart
+        # is honoured. Warn once up front so results carrying such
+        # activities aren't mistaken for a P6-identical forensic result.
+        HARD_CONSTRAINTS = {"SNET", "SNLT", "FNET", "FNLT", "MSO", "MFO"}
+        constrained_count = sum(
+            1
+            for a in data["activities"]
+            if (a.get("constraintType") or "").upper() in HARD_CONSTRAINTS
+        )
+        if constrained_count:
+            event_warnings.append(
+                f"{constrained_count} activities have date constraints "
+                "(SNET/MSO/…) that the TIA engine does not model — "
+                "results may differ from P6."
             )
 
         # Load BL-0 (Original Baseline) activity snapshots
@@ -900,6 +1038,21 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             )
             float_consumed = max(0, min_float_before - min_float_after)
 
+            # Range across affected activities — float_consumed above is
+            # the conservative min-based figure (kept for compatibility);
+            # when activities carry heterogeneous float, the per-activity
+            # spread is more informative than a single number.
+            per_activity_consumed = [
+                max(
+                    0,
+                    pre_cpm.total_float.get(aid, 0)
+                    - post_cpm.total_float.get(aid, 0),
+                )
+                for aid in affected_ids
+            ]
+            float_consumed_min = min(per_activity_consumed, default=0)
+            float_consumed_max = max(per_activity_consumed, default=0)
+
             # Did the delay actually bind? Compare pre vs post ES for every
             # affected activity. If zero activities moved, the synthetic
             # suspension predecessor / LATE_START push had no effect —
@@ -918,55 +1071,18 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             # Detect concurrency (Malmaison)
             concurrent = _detect_concurrency(events, idx)
 
-            # EOT entitlement per SCL Protocol
+            # EOT entitlement + Malmaison classification (pure helper —
+            # see _classify_entitlement); responsibility totals stay here.
             resp = event["responsibility"]
-            eot_entitled = 0
-
+            eot_entitled, concurrent_employer, concurrency_note = (
+                _classify_entitlement(events, idx, impact_days)
+            )
             if resp == "EMPLOYER":
-                # Employer delay → contractor gets EOT for the full impact
-                eot_entitled = impact_days
                 total_employer += impact_days
             elif resp == "CONTRACTOR":
-                # Contractor delay → no EOT
-                # But under Malmaison: if concurrent employer delay exists,
-                # contractor is shielded (employer delay is dominant)
-                eot_entitled = 0
                 total_contractor += impact_days
             else:  # NEUTRAL
-                # Neutral/force majeure — EOT per contract terms
-                eot_entitled = impact_days
                 total_neutral += impact_days
-
-            # Concurrent employer delay check (Malmaison dominant cause)
-            concurrent_employer = False
-            for ci, cev in enumerate(events):
-                if ci != idx and cev["responsibility"] == "EMPLOYER":
-                    cev_start = cev["startDate"]
-                    if isinstance(cev_start, str):
-                        cev_start = date.fromisoformat(cev_start)
-                    ev_start = event["startDate"]
-                    if isinstance(ev_start, str):
-                        ev_start = date.fromisoformat(ev_start)
-                    cev_end = cev_start.toordinal() + cev["durationDays"]
-                    ev_end = ev_start.toordinal() + event["durationDays"]
-                    if cev_start.toordinal() < ev_end and cev_end > ev_start.toordinal():
-                        concurrent_employer = True
-                        break
-
-            concurrency_note = ""
-            if concurrent:
-                if resp == "CONTRACTOR" and concurrent_employer:
-                    concurrency_note = (
-                        "Concurrent employer delay detected — per Malmaison approach, "
-                        "contractor not liable for LDs during this period."
-                    )
-                elif resp == "EMPLOYER":
-                    concurrency_note = (
-                        "Concurrent delays present — employer delay remains valid for EOT "
-                        "per dominant cause principle."
-                    )
-                else:
-                    concurrency_note = f"Concurrent with {len(concurrent)} other event(s)."
 
             # ── Per-activity impact transparency ──
             # For each affected activity, show pre/post early-start, working
@@ -1148,6 +1264,8 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 moved_count=moved_count,
                 affected_count=len(affected_ids),
                 no_impact_buckets=bucket_counts,
+                float_consumed_min=float_consumed_min,
+                float_consumed_max=float_consumed_max,
             )
 
             delay_impacts.append(DelayImpactResponse(
@@ -1166,6 +1284,8 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 float_before=min_float_before,
                 float_after=min_float_after,
                 float_consumed=float_consumed,
+                float_consumed_min=float_consumed_min,
+                float_consumed_max=float_consumed_max,
                 eot_entitled=eot_entitled,
                 eot_reason=f"{'Employer' if resp == 'EMPLOYER' else 'Neutral' if resp == 'NEUTRAL' else 'Contractor'}-responsible: {'+' + str(eot_entitled) + 'd EOT' if eot_entitled > 0 else 'no EOT'}",
                 concurrent_with=concurrent,
@@ -1340,6 +1460,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                     out.append(ActivityShift(id=aid, shift_days=shift))
             return out
 
+        data_date_val = data.get("data_date")
         return RunTiaResponse(
             project_id=payload.project_id,
             status="completed",
@@ -1351,6 +1472,9 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             net_eot=net_eot,
             delay_impacts=delay_impacts,
             waterfall_steps=waterfall_steps,
+            warnings=event_warnings,
+            data_date=data_date_val.isoformat() if data_date_val else None,
+            data_date_source=data.get("data_date_source"),
             baseline_critical_ids=_critical_ids(baseline_cpm),
             impacted_critical_ids=_critical_ids(prev_cpm),
             baseline_activity_dates=_activity_dates(baseline_cpm),

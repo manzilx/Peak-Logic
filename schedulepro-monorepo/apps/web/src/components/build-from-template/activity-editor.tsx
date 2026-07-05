@@ -71,9 +71,30 @@ export interface ActivityEditorProps {
      *  or empty, since the JS fallback has no calendar date. */
     projectFinish: string | null
   ) => void;
+  /**
+   * When set, the editor becomes a pure CPM CONSUMER: it skips its
+   * own /cpm/run-inline effect entirely and renders these values.
+   * Generator Studio uses this — it has its own inline-CPM effect,
+   * and mounting the editor unmodified would double every engine
+   * call. The local JS fallback still runs for instant "+Nd" values
+   * and cycle detection while the parent's debounce is in flight.
+   */
+  externalCpm?: ExternalCpm;
+  /**
+   * Restrict the Type select. Generator Studio passes
+   * ["task","milestone"] because its Gen schema round-trip silently
+   * coerces LOE/summary to task — better to make them unpickable.
+   */
+  activityTypeOptions?: InstantiatedActivity["activityType"][];
 }
 
-interface DisplayCpm {
+export interface ExternalCpm {
+  byCode: Map<string, DisplayCpm>;
+  source: CpmSource;
+  projectFinish: string | null;
+}
+
+export interface DisplayCpm {
   earlyStart: string | null;
   earlyFinish: string | null;
   lateStart: string | null;
@@ -83,7 +104,59 @@ interface DisplayCpm {
   isCritical: boolean;
 }
 
-type CpmSource = "engine" | "fallback" | "computing" | "idle";
+export type CpmSource = "engine" | "fallback" | "computing" | "idle";
+
+/** Constraint types that require a constraintDate to be meaningful. */
+const DATE_ANCHORED_CONSTRAINTS = new Set([
+  "snet",
+  "snlt",
+  "fnet",
+  "fnlt",
+  "mso",
+  "mfo",
+]);
+
+const isDateAnchored = (t: string | undefined | null): boolean =>
+  !!t && DATE_ANCHORED_CONSTRAINTS.has(t);
+
+const DEFAULT_TYPE_OPTIONS: InstantiatedActivity["activityType"][] = [
+  "task",
+  "milestone",
+  "loe",
+  "summary",
+];
+
+const TYPE_LABELS: Record<string, string> = {
+  task: "Task",
+  milestone: "Milestone",
+  loe: "LOE",
+  summary: "Summary",
+};
+
+const CONSTRAINT_OPTIONS: {
+  value: "" | NonNullable<InstantiatedActivity["constraintType"]>;
+  label: string;
+}[] = [
+  { value: "", label: "—" },
+  { value: "asap", label: "ASAP" },
+  { value: "alap", label: "ALAP" },
+  { value: "snet", label: "SNET" },
+  { value: "snlt", label: "SNLT" },
+  { value: "fnet", label: "FNET" },
+  { value: "fnlt", label: "FNLT" },
+  { value: "mso", label: "MSO" },
+  { value: "mfo", label: "MFO" },
+];
+
+const RESPONSIBILITY_OPTIONS: {
+  value: NonNullable<InstantiatedActivity["responsibility"]>;
+  label: string;
+}[] = [
+  { value: "contractor", label: "Contractor" },
+  { value: "employer", label: "Employer" },
+  { value: "neutral", label: "Neutral" },
+  { value: "by_others", label: "By others" },
+];
 
 interface Row extends InstantiatedActivity {
   // Comma-separated predecessor codes for inline editing. Computed
@@ -160,6 +233,8 @@ export function ActivityEditor({
   apiClient,
   startDate,
   onCpmUpdate,
+  externalCpm,
+  activityTypeOptions,
 }: ActivityEditorProps) {
   const [rows, setRows] = useState<Row[]>(() =>
     rowsFromState(initialActivities, initialDependencies)
@@ -185,6 +260,8 @@ export function ActivityEditor({
 
   /** Set of valid activity codes for predecessor validation. */
   const codeSet = useMemo(() => new Set(rows.map((r) => r.code)), [rows]);
+
+  const typeOptions = activityTypeOptions ?? DEFAULT_TYPE_OPTIONS;
 
   /** Per-row invalid-predecessor map for red-border feedback in the UI. */
   const invalidByRow = useMemo(() => {
@@ -226,11 +303,29 @@ export function ActivityEditor({
     return computeCpm(activities, cpmDeps);
   }, [rows, dependencies]);
 
+  /** Rows with a date-anchored constraint but no date — red-bordered
+   *  in the UI and sent to the engine as unconstrained (never invent
+   *  dates, never send half-valid constraints — same rule as the
+   *  copilot's set_constraint op). */
+  const constraintInvalidByRow = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of rows) {
+      if (isDateAnchored(r.constraintType) && !r.constraintDate) {
+        set.add(r.code);
+      }
+    }
+    return set;
+  }, [rows]);
+
   // Engine-driven CPM via debounced /cpm/run-inline call. We POST
   // through the API which proxies to the Python engine — same
   // path the post-commit run takes — so the user's preview is
   // pixel-identical to what gets persisted.
   useEffect(() => {
+    // Parent owns CPM (externalCpm mode) — never call the engine from
+    // here or every edit would trigger two identical engine calls.
+    if (externalCpm) return;
+
     // Cancel any in-flight call before scheduling a new one.
     abortRef.current?.abort();
 
@@ -247,18 +342,23 @@ export function ActivityEditor({
     abortRef.current = controller;
     const handle = setTimeout(async () => {
       const payload: RunInlineCpmRequest = {
-        activities: rows.map((r) => ({
-          id: r.code,
-          duration: r.duration,
-          calendarId: null,
-          actualStart: null,
-          actualFinish: null,
-          plannedStart: null,
-          constraintType: r.constraintType ?? null,
-          constraintDate: r.constraintDate ?? null,
-          status: "not_started",
-          percentComplete: null,
-        })),
+        activities: rows.map((r) => {
+          // Half-valid constraints (date-anchored type, no date) go to
+          // the engine as unconstrained until the user picks a date.
+          const constraintValid = !constraintInvalidByRow.has(r.code);
+          return {
+            id: r.code,
+            duration: r.duration,
+            calendarId: null,
+            actualStart: null,
+            actualFinish: null,
+            plannedStart: null,
+            constraintType: constraintValid ? (r.constraintType ?? null) : null,
+            constraintDate: constraintValid ? (r.constraintDate ?? null) : null,
+            status: "not_started",
+            percentComplete: null,
+          };
+        }),
         dependencies: dependencies.map((d) => ({
           predecessorId: d.predecessorCode,
           successorId: d.successorCode,
@@ -355,15 +455,25 @@ export function ActivityEditor({
       clearTimeout(handle);
       controller.abort();
     };
-  }, [rows, dependencies, startDate, apiClient, localCpm, onCpmUpdate]);
+  }, [rows, dependencies, startDate, apiClient, localCpm, onCpmUpdate, externalCpm, constraintInvalidByRow]);
 
-  // Pick the displayed CPM per row: engine result if we have one,
-  // otherwise the local fallback (with ES/EF/LS/LF rendered as
-  // "+Nd" working-day offsets since we can't compute real dates
-  // without the engine).
+  // Effective CPM source: the parent's when it owns CPM, ours otherwise.
+  const effectiveSource: CpmSource = externalCpm
+    ? externalCpm.source
+    : cpmSource;
+
+  // Pick the displayed CPM per row: parent-provided (externalCpm mode)
+  // or our own engine result if we have one, otherwise the local
+  // fallback (with ES/EF/LS/LF rendered as "+Nd" working-day offsets
+  // since we can't compute real dates without the engine).
   function lookupCpm(code: string): DisplayCpm | null {
-    const fromEngine = engineCpm.get(code);
-    if (fromEngine && cpmSource === "engine") return fromEngine;
+    if (externalCpm) {
+      const fromParent = externalCpm.byCode.get(code);
+      if (fromParent && externalCpm.source === "engine") return fromParent;
+    } else {
+      const fromEngine = engineCpm.get(code);
+      if (fromEngine && cpmSource === "engine") return fromEngine;
+    }
     const fromLocal = localCpm.activities.get(code);
     if (!fromLocal) return null;
     return {
@@ -378,8 +488,8 @@ export function ActivityEditor({
   }
 
   const projectFinishDisplay =
-    cpmSource === "engine"
-      ? engineProjectFinish ?? "—"
+    effectiveSource === "engine"
+      ? (externalCpm ? externalCpm.projectFinish : engineProjectFinish) ?? "—"
       : localCpm.projectFinish > 0
         ? `+${localCpm.projectFinish}d`
         : "—";
@@ -618,18 +728,18 @@ export function ActivityEditor({
         <span style={metaStyle}>
           {rows.length} activities · {dependencies.length} deps · finish{" "}
           {projectFinishDisplay}
-          {cyclic && (
+          {(externalCpm ? localCpm.cyclic : cyclic) && (
             <strong style={{ color: "#dc2626", marginLeft: 8 }}>
               ⚠ Cycle detected
             </strong>
           )}
         </span>
-        <span style={cpmBadgeStyle(cpmSource)}>
-          {cpmSource === "engine"
+        <span style={cpmBadgeStyle(effectiveSource)}>
+          {effectiveSource === "engine"
             ? "✓ Engine CPM"
-            : cpmSource === "computing"
+            : effectiveSource === "computing"
               ? "⏳ Computing…"
-              : cpmSource === "fallback"
+              : effectiveSource === "fallback"
                 ? "⚠ Engine offline (preview only)"
                 : "—"}
         </span>
@@ -687,6 +797,10 @@ export function ActivityEditor({
               <th style={thStyle}>Dur</th>
               <th style={thStyle}>Type</th>
               <th style={thStyle}>Predecessors</th>
+              <th style={thStyle}>Resp</th>
+              <th style={thStyle}>Constraint</th>
+              <th style={thStyle}>C.Date</th>
+              <th style={thStyle}>Description</th>
               <th style={thNumStyle}>ES</th>
               <th style={thNumStyle}>EF</th>
               <th style={thNumStyle}>LS</th>
@@ -776,10 +890,11 @@ export function ActivityEditor({
                       }
                       style={{ ...inputStyle, width: 110 }}
                     >
-                      <option value="task">Task</option>
-                      <option value="milestone">Milestone</option>
-                      <option value="loe">LOE</option>
-                      <option value="summary">Summary</option>
+                      {typeOptions.map((t) => (
+                        <option key={t} value={t}>
+                          {TYPE_LABELS[t] ?? t}
+                        </option>
+                      ))}
                     </select>
                   </td>
                   <td style={tdStyle}>
@@ -805,6 +920,96 @@ export function ActivityEditor({
                           : undefined
                       }
                       spellCheck={false}
+                    />
+                  </td>
+                  <td style={tdStyle}>
+                    <select
+                      value={r.responsibility}
+                      onChange={(e) =>
+                        patchRow(r.code, {
+                          responsibility: e.target
+                            .value as Row["responsibility"],
+                        })
+                      }
+                      style={{ ...inputStyle, width: 105 }}
+                    >
+                      {RESPONSIBILITY_OPTIONS.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td style={tdStyle}>
+                    <select
+                      value={r.constraintType ?? ""}
+                      onChange={(e) => {
+                        const v = e.target.value as
+                          | ""
+                          | NonNullable<Row["constraintType"]>;
+                        if (v === "") {
+                          patchRow(r.code, {
+                            constraintType: undefined,
+                            constraintDate: undefined,
+                          });
+                        } else {
+                          patchRow(r.code, {
+                            constraintType: v,
+                            // Pre-fill a sane default when switching to a
+                            // date-anchored type with no date yet.
+                            constraintDate:
+                              isDateAnchored(v) && !r.constraintDate
+                                ? startDate
+                                : r.constraintDate,
+                          });
+                        }
+                      }}
+                      style={{ ...inputStyle, width: 78 }}
+                      title="Hard date constraints block TIA propagation — prefer logic links"
+                    >
+                      {CONSTRAINT_OPTIONS.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td style={tdStyle}>
+                    <input
+                      type="date"
+                      value={r.constraintDate ?? ""}
+                      disabled={!isDateAnchored(r.constraintType)}
+                      onChange={(e) =>
+                        patchRow(r.code, {
+                          constraintDate: e.target.value || undefined,
+                        })
+                      }
+                      style={{
+                        ...inputStyle,
+                        width: 130,
+                        opacity: isDateAnchored(r.constraintType) ? 1 : 0.4,
+                        ...(constraintInvalidByRow.has(r.code)
+                          ? invalidInputStyle
+                          : {}),
+                      }}
+                      title={
+                        constraintInvalidByRow.has(r.code)
+                          ? `${(r.constraintType ?? "").toUpperCase()} needs a date — sent to CPM as unconstrained until set`
+                          : undefined
+                      }
+                    />
+                  </td>
+                  <td style={tdStyle}>
+                    <input
+                      type="text"
+                      value={r.description ?? ""}
+                      onChange={(e) =>
+                        patchRow(r.code, {
+                          description: e.target.value || undefined,
+                        })
+                      }
+                      placeholder="—"
+                      style={{ ...inputStyle, width: 160 }}
                     />
                   </td>
                   <td style={tdNumStyle}>{c?.earlyStart ?? "—"}</td>
