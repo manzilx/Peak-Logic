@@ -1075,7 +1075,7 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
                   margin: 0,
                 }}
               >
-                Grok is generating your schedule...
+                DeepSeek is generating your schedule...
               </p>
               <p
                 style={{

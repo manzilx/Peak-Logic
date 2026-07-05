@@ -1,7 +1,8 @@
 from dotenv import load_dotenv
-# override=True so an empty XAI_API_KEY="" inherited from the parent shell
-# can't shadow the real key in .env — several AI endpoints silently 401 when
-# that happens, and the frontend falls back to keyword matching with no UI hint.
+# override=True so an empty DEEPSEEK_API_KEY="" inherited from the parent
+# shell can't shadow the real key in .env — several AI endpoints silently
+# 401 when that happens, and the frontend falls back to keyword matching
+# with no UI hint.
 load_dotenv(override=True)
 
 from fastapi import FastAPI

@@ -11,16 +11,14 @@
     "test": "node --import tsx --no-warnings=ExperimentalWarning --test 'src/lib/**/__tests__/*.test.ts'"
   },
   "dependencies": {
-    "@ai-sdk/openai": "^3.0.50",
-    "@ai-sdk/react": "^3.0.148",
-    "@ai-sdk/xai": "^3.0.77",
+    "@ai-sdk/deepseek": "^3.0.5",
     "@dagrejs/dagre": "^3.0.0",
     "@schedulepro/contracts": "workspace:*",
     "@schedulepro/domain": "workspace:*",
     "@schedulepro/sdk": "workspace:*",
     "@schedulepro/ui": "workspace:*",
     "@xyflow/react": "^12.10.2",
-    "ai": "^6.0.146",
+    "ai": "^7.0.15",
     "next": "^15.5.2",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",

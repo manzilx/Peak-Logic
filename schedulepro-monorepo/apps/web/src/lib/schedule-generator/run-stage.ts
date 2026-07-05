@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { generateObject, NoObjectGeneratedError } from "ai";
-import { createXai } from "@ai-sdk/xai";
+import { createDeepSeek } from "@ai-sdk/deepseek";
 import type { z } from "zod";
 
 /**
@@ -8,7 +8,8 @@ import type { z } from "zod";
  *
  * Wraps `generateObject` with the error handling we learned the
  * hard way on the one-shot endpoint:
- *   - missing-API-key preflight (clear message instead of opaque Grok error)
+ *   - missing-API-key preflight (clear message instead of an opaque
+ *     provider error)
  *   - NoObjectGeneratedError → structured 502 with finishReason +
  *     raw-text preview, full text to the server log
  *   - one automatic retry on parse failure (small outputs make a
@@ -16,6 +17,10 @@ import type { z } from "zod";
  *
  * Stage outputs are intentionally small (≤ ~6k tokens), so the
  * token ceiling is generous headroom, not a constraint.
+ *
+ * Thinking mode is explicitly DISABLED: DeepSeek V4 Flash defaults
+ * to thinking enabled, which burns the token budget on internal
+ * reasoning and truncates these small structured outputs.
  */
 export async function runStage<T>(
   stageName: string,
@@ -23,30 +28,31 @@ export async function runStage<T>(
   prompt: string,
   opts?: { maxOutputTokens?: number; temperature?: number }
 ): Promise<NextResponse> {
-  const apiKey = process.env.XAI_API_KEY ?? "";
+  const apiKey = process.env.DEEPSEEK_API_KEY ?? "";
   if (!apiKey) {
     return NextResponse.json(
       {
         code: "MISSING_API_KEY",
         error:
-          "XAI_API_KEY is not configured on the server. Set it in Railway → Variables.",
+          "DEEPSEEK_API_KEY is not configured on the server. Set it in Railway → Variables.",
       },
       { status: 500 }
     );
   }
 
-  const xai = createXai({ apiKey });
-  const model = process.env.GROK_MODEL ?? "grok-3-fast";
+  const deepseek = createDeepSeek({ apiKey });
+  const model = process.env.DEEPSEEK_MODEL ?? "deepseek-v4-flash";
 
   let lastError: unknown = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const result = await generateObject({
-        model: xai(model),
+        model: deepseek(model),
         schema,
         prompt,
         temperature: opts?.temperature ?? 0.3,
         maxOutputTokens: opts?.maxOutputTokens ?? 12000,
+        providerOptions: { deepseek: { thinking: { type: "disabled" } } },
       });
       return NextResponse.json(result.object);
     } catch (e) {

@@ -3,7 +3,7 @@ import { z } from "zod";
 /**
  * Wire schemas for the STAGED schedule generator.
  *
- * The old one-shot generator asked Grok for a complete 50-200
+ * The old one-shot generator asked the model for a complete 50-200
  * activity schedule in a single response — which hit token limits
  * and failed schema validation often enough that users saw opaque
  * 500s. The staged pipeline makes several small calls instead:

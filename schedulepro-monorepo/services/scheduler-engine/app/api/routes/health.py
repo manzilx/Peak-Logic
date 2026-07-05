@@ -1,7 +1,7 @@
 from fastapi import APIRouter
 
 from app.schemas.health import HealthResponse
-from app.services.rag_service import GROK_MODEL, GROK_GENERATION_MODEL, GROK_REASONING_MODEL
+from app.services.rag_service import DEEPSEEK_MODEL, DEEPSEEK_GENERATION_MODEL, DEEPSEEK_REASONING_MODEL
 
 router = APIRouter(tags=["health"])
 
@@ -19,7 +19,7 @@ def get_health() -> HealthResponse:
 def get_config():
     """Return active model config for debugging."""
     return {
-        "chat_model": GROK_MODEL,
-        "generation_model": GROK_GENERATION_MODEL,
-        "reasoning_model": GROK_REASONING_MODEL,
+        "chat_model": DEEPSEEK_MODEL,
+        "generation_model": DEEPSEEK_GENERATION_MODEL,
+        "reasoning_model": DEEPSEEK_REASONING_MODEL,
     }

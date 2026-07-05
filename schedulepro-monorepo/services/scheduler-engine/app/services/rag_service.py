@@ -1,14 +1,24 @@
-"""RAG service: Voyage embedder → Chroma vector store → Grok LLM.
+"""RAG service: Voyage embedder → Chroma vector store → DeepSeek LLM.
 
 Optimised for speed — no reranking step. Chroma cosine similarity is
-sufficient for schedule RAG. Each chat message = 1 Voyage embed + 1 Grok call.
+sufficient for schedule RAG. Each chat message = 1 Voyage embed + 1
+DeepSeek call.
 
 Universal AI config:
-  Chat LLM:       Grok xAI grok-4-1-fast-non-reasoning (fast streaming, no think phase)
-  Generation LLM: Grok xAI grok-3-fast (structured JSON output, speed-optimized)
-  Analysis LLM:   Grok xAI grok-4-1-fast-reasoning (deep analysis for TIA/suggestions)
+  Chat LLM:       DeepSeek V4 Flash, thinking disabled (fast streaming, no think phase)
+  Generation LLM: DeepSeek V4 Flash, thinking disabled (structured JSON output, speed-optimized)
+  Analysis LLM:   DeepSeek V4 Flash, thinking enabled  (deep analysis for TIA/suggestions — defined but not yet wired to a call site)
   Embedder:     Voyage voyage-3-lite  (16M TPM — cheapest, highest throughput)
   Vector:       ChromaDB (persistent, cosine similarity)
+
+DeepSeek's API is OpenAI-compatible (base URL https://api.deepseek.com),
+so the existing `openai` Python client is reused as-is — only the base
+URL, API key, and model names change. Thinking mode defaults to ENABLED
+server-side; the non-reasoning tiers below pass
+`extra_body={"thinking": {"type": "disabled"}}` explicitly, or the
+model burns its token budget on internal reasoning and truncates these
+structured/fast responses (the exact failure mode the old reasoning
+Grok model hit on these same endpoints).
 """
 
 from __future__ import annotations
@@ -42,14 +52,17 @@ logger = logging.getLogger(__name__)
 VOYAGE_API_KEY = os.environ.get("VOYAGE_API_KEY", "")
 VOYAGE_MODEL = os.environ.get("VOYAGE_EMBED_MODEL", "voyage-3-lite")
 
-XAI_API_KEY = os.environ.get("XAI_API_KEY", "")
-XAI_BASE_URL = os.environ.get("XAI_BASE_URL", "https://api.x.ai/v1")
-# Chat: non-reasoning for instant streaming (no thinking phase)
-GROK_MODEL = os.environ.get("GROK_CHAT_MODEL", "grok-4-1-fast-non-reasoning")
-# Generation: fast model for structured JSON output (schedules, bulk data)
-GROK_GENERATION_MODEL = os.environ.get("GROK_GENERATION_MODEL", "grok-3-fast")
-# Analysis: reasoning model for TIA, suggestions, entitlement (accuracy > speed)
-GROK_REASONING_MODEL = os.environ.get("GROK_REASONING_MODEL", "grok-4-1-fast-reasoning")
+DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
+DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+# Chat: instant streaming (thinking disabled at the call site below)
+DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_CHAT_MODEL", "deepseek-v4-flash")
+# Generation: structured JSON output (schedules, bulk data) — thinking
+# disabled at the call site below
+DEEPSEEK_GENERATION_MODEL = os.environ.get("DEEPSEEK_GENERATION_MODEL", "deepseek-v4-flash")
+# Analysis: TIA, suggestions, entitlement (accuracy > speed) — defined
+# for parity with the old three-tier config; no call site enables
+# thinking for it yet (see health.py) since none was wired up before.
+DEEPSEEK_REASONING_MODEL = os.environ.get("DEEPSEEK_REASONING_MODEL", "deepseek-v4-flash")
 
 CHROMA_PERSIST_DIR = os.environ.get(
     "CHROMA_PERSIST_DIR",
@@ -60,7 +73,7 @@ CHROMA_PERSIST_DIR = os.environ.get(
 
 _voyage_client: Optional[voyageai.Client] = None
 _chroma_client: Optional[chromadb.PersistentClient] = None
-_xai_client: Optional[OpenAI] = None
+_deepseek_client: Optional[OpenAI] = None
 
 
 def _get_voyage() -> voyageai.Client:
@@ -77,11 +90,11 @@ def _get_chroma() -> chromadb.PersistentClient:
     return _chroma_client
 
 
-def _get_xai() -> OpenAI:
-    global _xai_client
-    if _xai_client is None:
-        _xai_client = OpenAI(api_key=XAI_API_KEY, base_url=XAI_BASE_URL)
-    return _xai_client
+def _get_deepseek() -> OpenAI:
+    global _deepseek_client
+    if _deepseek_client is None:
+        _deepseek_client = OpenAI(api_key=DEEPSEEK_API_KEY, base_url=DEEPSEEK_BASE_URL)
+    return _deepseek_client
 
 
 # ── Embedding Helper ─────────────────────────────────────────────
@@ -342,9 +355,9 @@ def chat(
     messages: List[dict],
     stream: bool = False,
 ) -> dict | str:
-    """Chat about the schedule using Grok with RAG context.
+    """Chat about the schedule using DeepSeek with RAG context.
 
-    Pipeline per message: 1 Voyage embed (query) + 1 Grok LLM call.
+    Pipeline per message: 1 Voyage embed (query) + 1 DeepSeek LLM call.
     """
     # Get the latest user message for retrieval
     user_messages = [m for m in messages if m["role"] == "user"]
@@ -380,26 +393,31 @@ ANALYSIS RULES:
 - Apply Malmaison concurrent delay rules
 - If data is insufficient, say so clearly"""
 
-    xai = _get_xai()
+    deepseek = _get_deepseek()
 
     full_messages = [{"role": "system", "content": system_prompt}]
     full_messages.extend(messages)
 
+    # Thinking disabled: fast streaming, no think phase. Default is
+    # thinking ENABLED, which would burn the token budget on internal
+    # reasoning before any visible text streams.
     if stream:
-        response = xai.chat.completions.create(
-            model=GROK_MODEL,
+        response = deepseek.chat.completions.create(
+            model=DEEPSEEK_MODEL,
             messages=full_messages,
             stream=True,
             temperature=0.3,
             max_tokens=1500,
+            extra_body={"thinking": {"type": "disabled"}},
         )
         return response  # Returns a stream object
     else:
-        response = xai.chat.completions.create(
-            model=GROK_MODEL,
+        response = deepseek.chat.completions.create(
+            model=DEEPSEEK_MODEL,
             messages=full_messages,
             temperature=0.3,
             max_tokens=1500,
+            extra_body={"thinking": {"type": "disabled"}},
         )
         return {
             "role": "assistant",

@@ -18,7 +18,7 @@ export default async function WhiteboardPage({ params }: Props) {
       <div className="page-header">
         <h1>Schedule AI</h1>
         <span className="muted">
-          Visual Schedule Builder &middot; tldraw + Grok AI + Chat
+          Visual Schedule Builder &middot; tldraw + DeepSeek AI + Chat
         </span>
       </div>
 
