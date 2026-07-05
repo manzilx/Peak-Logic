@@ -32,6 +32,8 @@ import { buildFixInstruction } from "../copilot/quick-actions";
 import { useScheduleHistory } from "../copilot/use-schedule-history";
 import { ActivityEditor } from "./activity-editor";
 import { ActivityFlow, type FlowActivityCpm } from "./activity-flow";
+import { NodeInspector } from "../schedule-editor/node-inspector";
+import { validateNewDependency } from "../../lib/schedule-editor/graph-mutations";
 
 /**
  * Build Studio — the graph-centric rebuild of "Build from Scratch".
@@ -122,6 +124,8 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
 
   const [leftTab, setLeftTab] = useState<LeftTab>("refine");
   const [drawerOpen, setDrawerOpen] = useState(true);
+  /** Activity code shown in the floating inspector; null = closed. */
+  const [inspectorCode, setInspectorCode] = useState<string | null>(null);
 
   const [cpmByCode, setCpmByCode] = useState<Map<string, FlowActivityCpm>>(
     () => new Map()
@@ -129,6 +133,10 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
   const [cpmSource, setCpmSource] = useState<"engine" | "fallback">("engine");
   const [projectFinish, setProjectFinish] = useState<string | null>(null);
   const [quality, setQuality] = useState<ScheduleQualityReport | null>(null);
+  /** True between a schedule mutation and the next CPM result — the
+   *  grade shown during this window is computed from stale floats, so
+   *  the chip renders "Grading…" instead of a misleading letter. */
+  const [cpmPending, setCpmPending] = useState(false);
 
   const [chat, setChat] = useState<CopilotChatMessage[]>(initial.chat ?? []);
   const copilotRef = useRef<RefineCopilotHandle>(null);
@@ -206,6 +214,12 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
     setQuality(assessScheduleQuality(acts, deps));
   }, [activities, dependencies, cpmByCode]);
 
+  // Any schedule mutation invalidates the current CPM floats until the
+  // editor's debounced engine call lands (handleCpmUpdate clears this).
+  useEffect(() => {
+    if (activities && activities.length > 0) setCpmPending(true);
+  }, [activities, dependencies]);
+
   // ── Handlers ──
 
   const handleSeed = useCallback(
@@ -258,6 +272,9 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
       setCpmByCode(cpm);
       setCpmSource(source);
       setProjectFinish(finish);
+      // Editor calls this even for fallback CPM, so the pending state
+      // can't wedge when the engine is offline.
+      setCpmPending(false);
     },
     []
   );
@@ -373,12 +390,15 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
     setChat([]);
     setQuality(null);
     setBuildResult(null);
+    setInspectorCode(null);
     setRevision((r) => r + 1);
     history.clear();
   }, [projectId, history]);
 
-  /** Graph node click → open the table drawer + flash the row. */
-  const handleNodeClick = useCallback(
+  /** "Show in table" — open the table drawer + flash the row.
+   *  (Previously the node-click behavior; now a button inside the
+   *  inspector so a click first shows the full edit panel.) */
+  const handleShowInTable = useCallback(
     (code: string) => {
       setDrawerOpen(true);
       window.setTimeout(() => {
@@ -390,6 +410,76 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
       }, drawerOpen ? 0 : 150);
     },
     [drawerOpen]
+  );
+
+  /** Graph node click → open the inspector panel. */
+  const handleNodeClick = useCallback((code: string) => {
+    setInspectorCode(code);
+  }, []);
+
+  /** Inspector / edge edits — external changes, same path as refine
+   *  applies: canonical state + revision bump so the table remounts
+   *  with fresh rows (otherwise its next keystroke reverts the edit). */
+  const handleScheduleEdit = useCallback(
+    (acts: InstantiatedActivity[], deps: InstantiatedDependency[]) => {
+      setActivities(acts);
+      setDependencies(deps);
+      setRevision((r) => r + 1);
+      setBuildResult(null);
+    },
+    []
+  );
+
+  /** Edge popover: patch ALL deps matching the pred→succ pair (the
+   *  graph dedupes duplicates visually — patching just one would
+   *  leave a hidden duplicate resurfacing as a ghost edge). */
+  const handleEdgeUpdate = useCallback(
+    (
+      pred: string,
+      succ: string,
+      patch: { type?: InstantiatedDependency["type"]; lagDays?: number }
+    ) => {
+      if (!activities) return;
+      handleScheduleEdit(
+        activities,
+        (dependencies ?? []).map((d) =>
+          d.predecessorCode === pred && d.successorCode === succ
+            ? { ...d, ...patch }
+            : d
+        )
+      );
+    },
+    [activities, dependencies, handleScheduleEdit]
+  );
+
+  const handleEdgeDelete = useCallback(
+    (pred: string, succ: string) => {
+      if (!activities) return;
+      handleScheduleEdit(
+        activities,
+        (dependencies ?? []).filter(
+          (d) => !(d.predecessorCode === pred && d.successorCode === succ)
+        )
+      );
+    },
+    [activities, dependencies, handleScheduleEdit]
+  );
+
+  /** Drag-to-link: reject self-loops/duplicates/cycles with a reason
+   *  (toast in the graph); accept as FS+0. */
+  const handleCreateDependency = useCallback(
+    (pred: string, succ: string): string | null => {
+      if (!activities) return "No schedule yet.";
+      const deps = dependencies ?? [];
+      const err = validateNewDependency(deps, pred, succ);
+      if (err) return err;
+      handleScheduleEdit(activities, [
+        ...deps,
+        { predecessorCode: pred, successorCode: succ, type: "fs", lagDays: 0 },
+      ]);
+      return null;
+    },
+    [activities, dependencies, handleScheduleEdit]
   );
 
   return (
@@ -435,7 +525,17 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
               </button>
             </>
           )}
-          {quality && (
+          {quality && cpmPending && (
+            <button
+              type="button"
+              onClick={() => setLeftTab("issues")}
+              style={gradingChipStyle}
+              title="Waiting for CPM engine — grade refreshes automatically"
+            >
+              Grading…
+            </button>
+          )}
+          {quality && !cpmPending && (
             <button
               type="button"
               onClick={() => setLeftTab("issues")}
@@ -553,6 +653,7 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
           {leftTab === "issues" && (
             <IssuesPanel
               quality={quality}
+              cpmPending={cpmPending}
               onFixIssue={(issue) => {
                 setLeftTab("refine");
                 copilotRef.current?.sendInstruction(buildFixInstruction(issue));
@@ -623,13 +724,30 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
         <main style={graphPaneStyle}>
           {seeded ? (
             activities.length > 0 ? (
-              <ActivityFlow
-                activities={activities}
-                dependencies={dependencies ?? []}
-                cpmByCode={cpmByCode}
-                onNodeClick={handleNodeClick}
-                fullscreen
-              />
+              <>
+                <ActivityFlow
+                  activities={activities}
+                  dependencies={dependencies ?? []}
+                  cpmByCode={cpmByCode}
+                  onNodeClick={handleNodeClick}
+                  onEdgeUpdate={handleEdgeUpdate}
+                  onEdgeDelete={handleEdgeDelete}
+                  onCreateDependency={handleCreateDependency}
+                  fullscreen
+                />
+                {inspectorCode && (
+                  <NodeInspector
+                    code={inspectorCode}
+                    activities={activities}
+                    dependencies={dependencies ?? []}
+                    cpm={cpmByCode.get(inspectorCode) ?? null}
+                    startDate={startDate}
+                    onChange={handleScheduleEdit}
+                    onClose={() => setInspectorCode(null)}
+                    onShowInTable={handleShowInTable}
+                  />
+                )}
+              </>
             ) : (
               <div style={emptyGraphStyle}>
                 <h3 style={{ margin: 0 }}>Blank canvas</h3>
@@ -819,6 +937,17 @@ function gradeColor(grade: string): string {
   }
 }
 
+const gradingChipStyle: React.CSSProperties = {
+  fontSize: "0.8rem",
+  fontWeight: 700,
+  padding: "4px 12px",
+  borderRadius: 8,
+  border: "1px solid #cbd5e1",
+  cursor: "pointer",
+  color: "#64748b",
+  background: "#f1f5f9",
+};
+
 function undoBtnStyle(disabled: boolean): React.CSSProperties {
   return {
     padding: "5px 10px",
@@ -956,6 +1085,8 @@ const graphPaneStyle: React.CSSProperties = {
   display: "flex",
   background: "#f8fafc",
   padding: 12,
+  // Anchor for the floating NodeInspector overlay.
+  position: "relative",
 };
 
 const emptyGraphStyle: React.CSSProperties = {

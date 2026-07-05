@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -9,6 +9,7 @@ import {
   MiniMap,
   Position,
   ReactFlow,
+  type Connection,
   type Edge,
   type EdgeProps,
   type Node,
@@ -29,6 +30,8 @@ import type {
   InstantiatedActivity,
   InstantiatedDependency,
 } from "@schedulepro/domain";
+
+import { EdgePopover } from "../schedule-editor/edge-popover";
 
 /**
  * Rich, interactive activity-network view used on step 5 of the
@@ -67,6 +70,30 @@ interface ActivityFlowProps {
   /** When true the canvas grows to fill its parent (used by the
    *  fullscreen overlay). Default false renders at 480px tall. */
   fullscreen?: boolean;
+  /**
+   * Edge editing (all optional — undefined keeps the graph read-only,
+   * exactly today's behavior). The graph never mutates its own edges;
+   * the studio updates canonical state and the edge re-renders via the
+   * normal data round-trip.
+   *
+   * NOTE for implementers: the visual edge is deduped by pred→succ
+   * pair, so onEdgeUpdate/onEdgeDelete must patch/remove ALL matching
+   * pairs in the dependency array or a hidden duplicate resurfaces as
+   * a ghost edge.
+   */
+  onEdgeUpdate?: (
+    predecessorCode: string,
+    successorCode: string,
+    patch: { type?: InstantiatedDependency["type"]; lagDays?: number }
+  ) => void;
+  onEdgeDelete?: (predecessorCode: string, successorCode: string) => void;
+  /** Drag-to-link. Return an error string to REJECT the connection
+   *  (shown as a transient toast), or null to accept — in which case
+   *  the studio appends the FS+0 dependency to its state. */
+  onCreateDependency?: (
+    predecessorCode: string,
+    successorCode: string
+  ) => string | null;
 }
 
 // ── Custom node data ───────────────────────────────────────
@@ -543,17 +570,70 @@ export function ActivityFlow(props: ActivityFlowProps) {
   );
 }
 
+/** Edge-popover state: which pred→succ pair is being edited and where
+ *  (container-relative coordinates from the click event). */
+interface EdgeEditState {
+  predecessorCode: string;
+  successorCode: string;
+  x: number;
+  y: number;
+}
+
 function ActivityFlowInner({
   activities,
   dependencies,
   cpmByCode,
   onNodeClick,
   fullscreen,
+  onEdgeUpdate,
+  onEdgeDelete,
+  onCreateDependency,
 }: ActivityFlowProps) {
   const cpmMap = useMemo(
     () => cpmByCode ?? new Map<string, FlowActivityCpm>(),
     [cpmByCode]
   );
+
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [edgeEdit, setEdgeEdit] = useState<EdgeEditState | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3000);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    },
+    []
+  );
+
+  // Close the popover with Escape.
+  useEffect(() => {
+    if (!edgeEdit) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setEdgeEdit(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [edgeEdit]);
+
+  /** The edited pair's CURRENT values, derived fresh from props each
+   *  render so concurrent edits (copilot/table) are always reflected. */
+  const editedDep = useMemo(() => {
+    if (!edgeEdit) return null;
+    return (
+      dependencies.find(
+        (d) =>
+          d.predecessorCode === edgeEdit.predecessorCode &&
+          d.successorCode === edgeEdit.successorCode
+      ) ?? null
+    );
+  }, [edgeEdit, dependencies]);
 
   // Nodes/edges live in React Flow state so user drags actually
   // move cards; the dagre layout is re-applied whenever the
@@ -618,6 +698,37 @@ function ActivityFlowInner({
     [onNodeClick]
   );
 
+  /** Edge click → open the type/lag popover at the click position
+   *  (container-relative — robust across pan/zoom, unlike tracking
+   *  the flow transform). */
+  const handleEdgeClick = useCallback(
+    (event: React.MouseEvent, edge: DependencyEdge) => {
+      if (!onEdgeUpdate && !onEdgeDelete) return;
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      setEdgeEdit({
+        predecessorCode: edge.source,
+        successorCode: edge.target,
+        x: Math.min(event.clientX - rect.left, rect.width - 220),
+        y: Math.min(event.clientY - rect.top, rect.height - 90),
+      });
+    },
+    [onEdgeUpdate, onEdgeDelete]
+  );
+
+  /** Drag-to-link: validate via the studio callback; reject with a
+   *  toast, never silently repair. The studio appends the dep to its
+   *  canonical state — the edge appears via the normal round-trip
+   *  (never addEdge locally: one source of truth). */
+  const handleConnect = useCallback(
+    (conn: Connection) => {
+      if (!onCreateDependency || !conn.source || !conn.target) return;
+      const err = onCreateDependency(conn.source, conn.target);
+      if (err) showToast(err);
+    },
+    [onCreateDependency, showToast]
+  );
+
   if (activities.length === 0) {
     return (
       <div style={emptyStyle}>
@@ -628,8 +739,10 @@ function ActivityFlowInner({
 
   return (
     <div
+      ref={containerRef}
       style={{
         ...containerStyle,
+        position: "relative",
         // In fullscreen/fill mode size via flex so the canvas always
         // has a concrete height even mid-layout (React Flow error
         // #004 fires if the parent is momentarily 0-height).
@@ -646,6 +759,11 @@ function ActivityFlowInner({
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         onNodeClick={handleNodeClick}
+        onEdgeClick={handleEdgeClick}
+        onConnect={onCreateDependency ? handleConnect : undefined}
+        nodesConnectable={!!onCreateDependency}
+        onPaneClick={() => setEdgeEdit(null)}
+        onMove={() => setEdgeEdit(null)}
         fitView
         fitViewOptions={{ padding: 0.15 }}
         proOptions={{ hideAttribution: true }}
@@ -666,6 +784,31 @@ function ActivityFlowInner({
           style={{ background: "#fff" }}
         />
       </ReactFlow>
+
+      {edgeEdit && editedDep && (
+        <EdgePopover
+          predecessorCode={edgeEdit.predecessorCode}
+          successorCode={edgeEdit.successorCode}
+          type={editedDep.type}
+          lagDays={editedDep.lagDays}
+          x={edgeEdit.x}
+          y={edgeEdit.y}
+          onChange={(patch) =>
+            onEdgeUpdate?.(
+              edgeEdit.predecessorCode,
+              edgeEdit.successorCode,
+              patch
+            )
+          }
+          onDelete={() => {
+            onEdgeDelete?.(edgeEdit.predecessorCode, edgeEdit.successorCode);
+            setEdgeEdit(null);
+          }}
+          onClose={() => setEdgeEdit(null)}
+        />
+      )}
+
+      {toast && <div style={toastStyle}>{toast}</div>}
     </div>
   );
 }
@@ -689,4 +832,20 @@ const emptyStyle: React.CSSProperties = {
   color: "#64748b",
   fontSize: "0.875rem",
   padding: 12,
+};
+
+const toastStyle: React.CSSProperties = {
+  position: "absolute",
+  bottom: 16,
+  left: "50%",
+  transform: "translateX(-50%)",
+  zIndex: 30,
+  background: "#7f1d1d",
+  color: "#ffffff",
+  padding: "8px 16px",
+  borderRadius: 8,
+  fontSize: "0.78rem",
+  fontWeight: 600,
+  boxShadow: "0 6px 20px rgba(15, 23, 42, 0.25)",
+  maxWidth: "80%",
 };

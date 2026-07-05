@@ -243,6 +243,10 @@ interface DelayImpact {
   float_before: number | null;
   float_after: number | null;
   float_consumed: number;
+  // Range across affected activities — float_consumed above stays the
+  // conservative min-based figure. Optional: older engines omit these.
+  float_consumed_min?: number | null;
+  float_consumed_max?: number | null;
   eot_entitled: number;
   eot_reason: string;
   concurrent_with: string[];
@@ -281,6 +285,11 @@ interface TiaResult {
   delayImpacts: DelayImpact[];
   waterfallSteps: WaterfallStep[];
   errors: string[];
+  // Non-fatal issues (skipped events, unmodelled constraints) and data
+  // date provenance. Optional — older engines omit these.
+  warnings?: string[];
+  dataDate?: string | null;
+  dataDateSource?: "project" | "derived_actuals" | "today" | null;
   // Authoritative critical-path sets and per-activity dates from the
   // backend CPM. Optional — absent if an older engine is deployed.
   baselineCriticalIds?: string[];
@@ -1846,6 +1855,9 @@ export function DelayAnalysisPanel({
         baselineActivityDates: result.baseline_activity_dates ?? [],
         impactedActivityDates: result.impacted_activity_dates ?? [],
         activityShifts: result.activity_shifts ?? [],
+        warnings: result.warnings ?? [],
+        dataDate: result.data_date ?? null,
+        dataDateSource: result.data_date_source ?? null,
       });
       setActiveTab("results");
     } catch (e) {
@@ -3680,6 +3692,47 @@ export function DelayAnalysisPanel({
             </div>
           ) : (
             <>
+              {tiaResult.warnings && tiaResult.warnings.length > 0 && (
+                <div
+                  className="card"
+                  style={{
+                    marginBottom: "1rem",
+                    background: "#fffbeb",
+                    border: "1px solid #fde68a",
+                    padding: "10px 14px",
+                  }}
+                >
+                  <strong style={{ fontSize: 13, color: "#92400e" }}>
+                    ⚠ {tiaResult.warnings.length === 1 ? "Warning" : `${tiaResult.warnings.length} warnings`}
+                  </strong>
+                  <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+                    {tiaResult.warnings.map((w, i) => (
+                      <li key={i} style={{ fontSize: 12.5, color: "#92400e" }}>
+                        {w}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {tiaResult.dataDateSource && tiaResult.dataDateSource !== "project" && (
+                <div
+                  className="card"
+                  style={{
+                    marginBottom: "1rem",
+                    background: "#eff6ff",
+                    border: "1px solid #bfdbfe",
+                    padding: "10px 14px",
+                    fontSize: 12.5,
+                    color: "#1e40af",
+                  }}
+                >
+                  ℹ TIA used data date <strong>{tiaResult.dataDate}</strong>{" "}
+                  {tiaResult.dataDateSource === "derived_actuals"
+                    ? "(derived from activity actuals — no Project data date was set)"
+                    : "(no data date or actuals found — defaulted to today)"}
+                  . Set the Project&rsquo;s data date to override.
+                </div>
+              )}
               {/* Summary Row */}
               <div
                 className="row"
@@ -3888,8 +3941,12 @@ export function DelayAnalysisPanel({
                       <div style={{ color: "#64748b", fontSize: 11 }}>
                         Float Consumed
                       </div>
-                      <div style={{ fontWeight: 600 }}>
-                        {di.float_consumed}d
+                      <div style={{ fontWeight: 600 }} title="float_consumed is the conservative (minimum-based) figure. The range shows the spread when affected activities carry heterogeneous float.">
+                        {di.float_consumed_min != null &&
+                        di.float_consumed_max != null &&
+                        di.float_consumed_min !== di.float_consumed_max
+                          ? `${di.float_consumed_min}d–${di.float_consumed_max}d`
+                          : `${di.float_consumed}d`}
                       </div>
                     </div>
                   </div>
@@ -6137,7 +6194,17 @@ export function DelayAnalysisPanel({
                             <span style={{ color: "#16a34a" }}>0d</span>
                           )}
                         </td>
-                        <td>{di.float_consumed}d</td>
+                        <td
+                          title={
+                            di.float_consumed_min != null &&
+                            di.float_consumed_max != null &&
+                            di.float_consumed_min !== di.float_consumed_max
+                              ? `Ranges ${di.float_consumed_min}d–${di.float_consumed_max}d across affected activities`
+                              : undefined
+                          }
+                        >
+                          {di.float_consumed}d
+                        </td>
                         <td>
                           {di.was_critical ? (
                             <span

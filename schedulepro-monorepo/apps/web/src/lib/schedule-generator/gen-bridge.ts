@@ -48,6 +48,95 @@ export function toGenSchedule(
   };
 }
 
+/**
+ * Map manual editor/inspector edits (Instantiated form) back into Gen
+ * form while PRESERVING the schedule's real WBS tree. Plain
+ * toGenSchedule synthesizes a flat WBS (name=code, parent=null) from
+ * activity wbsCodes — using it directly for a table edit would silently
+ * flatten the generator's WBS names and parents. Here the previous
+ * schedule's wbs nodes are kept verbatim; only genuinely new wbsCodes
+ * get a flat placeholder node.
+ */
+export function applyInstantiatedEdits(
+  prev: GeneratedSchedule,
+  activities: InstantiatedActivity[],
+  dependencies: InstantiatedDependency[]
+): GeneratedSchedule {
+  const mapped = toGenSchedule(activities, dependencies);
+  const known = new Set(prev.wbs.map((w) => w.code));
+  return {
+    wbs: [...prev.wbs, ...mapped.wbs.filter((w) => !known.has(w.code))],
+    activities: mapped.activities,
+    dependencies: mapped.dependencies,
+  };
+}
+
+/**
+ * SEMANTIC equality for schedules — the editor's debounced apply fires
+ * once on mount with unchanged state, and without this guard that echo
+ * becomes a new schedule identity that re-triggers CPM, draft save,
+ * and copilot pending-proposal recompute.
+ *
+ * Field-wise (not JSON) because the Gen→Instantiated→Gen round trip
+ * normalizes optional fields: responsibility undefined ≡ "contractor"
+ * (the domain default) and constraint null ≡ undefined. A mount echo
+ * must compare equal despite those normalizations or the guard is
+ * useless on pipeline-generated schedules.
+ */
+export function genSchedulesEqual(
+  a: GeneratedSchedule,
+  b: GeneratedSchedule
+): boolean {
+  if (
+    a.wbs.length !== b.wbs.length ||
+    a.activities.length !== b.activities.length ||
+    a.dependencies.length !== b.dependencies.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.wbs.length; i += 1) {
+    const x = a.wbs[i];
+    const y = b.wbs[i];
+    if (x.code !== y.code || x.name !== y.name || x.parentCode !== y.parentCode) {
+      return false;
+    }
+  }
+  const norm = {
+    resp: (v: string | undefined) => v ?? "contractor",
+    opt: (v: string | null | undefined) => v ?? undefined,
+  };
+  for (let i = 0; i < a.activities.length; i += 1) {
+    const x = a.activities[i];
+    const y = b.activities[i];
+    if (
+      x.code !== y.code ||
+      x.name !== y.name ||
+      x.wbsCode !== y.wbsCode ||
+      x.duration !== y.duration ||
+      x.activityType !== y.activityType ||
+      norm.resp(x.responsibility) !== norm.resp(y.responsibility) ||
+      norm.opt(x.constraintType) !== norm.opt(y.constraintType) ||
+      norm.opt(x.constraintDate) !== norm.opt(y.constraintDate) ||
+      norm.opt(x.description) !== norm.opt(y.description)
+    ) {
+      return false;
+    }
+  }
+  for (let i = 0; i < a.dependencies.length; i += 1) {
+    const x = a.dependencies[i];
+    const y = b.dependencies[i];
+    if (
+      x.predecessorCode !== y.predecessorCode ||
+      x.successorCode !== y.successorCode ||
+      x.depType !== y.depType ||
+      x.lag !== y.lag
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function fromGenSchedule(
   g: GeneratedSchedule,
   previous: InstantiatedActivity[]
