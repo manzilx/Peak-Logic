@@ -2,6 +2,36 @@
 
 const ENGINE_URL = process.env.SCHEDULER_ENGINE_URL ?? "http://localhost:8000";
 
+// Shape of the Python engine's POST /tia/run response. Field names are
+// snake_case straight from the engine; the panel maps them into its own
+// camelCase TiaResult shape. Nested arrays are typed as `unknown[]` rather
+// than duplicating the panel's local DelayImpact / WaterfallStep /
+// BackendActivityDates / BackendActivityShift interfaces — those types live
+// in the client component and this is a "use server" module. The caller
+// casts them back to the concrete shape it already trusts. The whole
+// response was implicitly `any` before this change, so typing the scalar
+// fields here is a strict improvement without weakening anything else.
+export interface TiaEngineResponse {
+  status: string;
+  errors?: string[];
+  warnings?: string[];
+  baseline_finish?: string | null;
+  impacted_finish?: string | null;
+  total_employer_delay?: number;
+  total_contractor_delay?: number;
+  total_neutral_delay?: number;
+  net_eot?: number;
+  delay_impacts?: unknown[];
+  waterfall_steps?: unknown[];
+  baseline_critical_ids?: string[];
+  impacted_critical_ids?: string[];
+  baseline_activity_dates?: unknown[];
+  impacted_activity_dates?: unknown[];
+  activity_shifts?: unknown[];
+  data_date?: string | null;
+  data_date_source?: "project" | "derived_actuals" | "today" | null;
+}
+
 export async function runTiaAction(input: {
   projectId: string;
   delayEventIds: string[];
@@ -10,7 +40,7 @@ export async function runTiaAction(input: {
   // retrospective TIA against that snapshot. Null/undefined gives legacy
   // behaviour (try ORIGINAL baseline, fall back to current).
   baselineId?: string | null;
-}) {
+}): Promise<ActionResult<TiaEngineResponse>> {
   const body: Record<string, unknown> = {
     project_id: input.projectId,
     delay_event_ids: input.delayEventIds,
@@ -19,18 +49,11 @@ export async function runTiaAction(input: {
     body.baseline_id = input.baselineId;
   }
 
-  const res = await fetch(`${ENGINE_URL}/tia/run`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`TIA failed (${res.status}): ${text}`);
-  }
-
-  return res.json();
+  // TIA re-runs CPM once per selected delay event, so a large schedule with
+  // many events can take a while — 180s gives the engine plenty of room
+  // while still failing fast (with a readable message) instead of hanging
+  // the request indefinitely if the engine is stuck.
+  return callEngine<TiaEngineResponse>("/tia/run", body, 180_000);
 }
 
 // Proxy the scope/suggest/enhance AI calls through the server so they hit the
@@ -46,13 +69,20 @@ export type ActionResult<T> =
   | { ok: true; data: T }
   | { ok: false; error: string };
 
-async function callEngine<T>(path: string, body: unknown): Promise<ActionResult<T>> {
+async function callEngine<T>(
+  path: string,
+  body: unknown,
+  timeoutMs?: number
+): Promise<ActionResult<T>> {
   const url = `${ENGINE_URL}${path}`;
   try {
     const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      ...(timeoutMs !== undefined
+        ? { signal: AbortSignal.timeout(timeoutMs) }
+        : {}),
     });
     if (!res.ok) {
       const text = await res.text().catch(() => "");
@@ -66,6 +96,14 @@ async function callEngine<T>(path: string, body: unknown): Promise<ActionResult<
     }
     return { ok: true, data: (await res.json()) as T };
   } catch (e) {
+    // AbortSignal.timeout() rejects fetch with a DOMException named
+    // "TimeoutError" — special-case it so the UI shows a readable timeout
+    // message instead of "The operation was aborted due to timeout".
+    if (e instanceof Error && e.name === "TimeoutError") {
+      const msg = `engine ${path} timed out after ${(timeoutMs ?? 0) / 1000}s`;
+      console.error(`[engine ${path}] ${msg}`);
+      return { ok: false, error: msg };
+    }
     const msg = e instanceof Error ? e.message : String(e);
     console.error(`[engine ${path}] fetch failed against ${url}: ${msg}`);
     return { ok: false, error: `engine ${path} fetch failed: ${msg}` };

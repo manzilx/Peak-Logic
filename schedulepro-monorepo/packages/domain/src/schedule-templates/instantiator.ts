@@ -155,13 +155,36 @@ export function instantiateTemplate(
   }
 
   // ── Pass 2: dependencies ──
+  // Explicit `crossPackageDependencies` sometimes restate a pair the
+  // auto-generated intra-package FS+0 chain already produces (e.g. a
+  // milestone-to-milestone handover that's both "next in the package"
+  // and explicitly documented with a tooltip description). When that
+  // happens the explicit declaration wins — it may carry a non-default
+  // type/lag or a description the auto-chain can't express — so:
+  //   1. Resolve + dedup the explicit list first (keep first occurrence
+  //      on a duplicate explicit declaration), keyed on the FINAL
+  //      (absolutized) code pair.
+  //   2. Generate each package's intra-chain and drop any pair already
+  //      claimed by the explicit list.
+  const explicitDeps: InstantiatedDependency[] = [];
+  const explicitPairKeys = new Set<string>();
+  for (const d of template.crossPackageDependencies) {
+    const resolved = resolveTemplateDependency(d, "");
+    const key = `${resolved.predecessorCode}->${resolved.successorCode}`;
+    if (explicitPairKeys.has(key)) continue; // duplicate explicit declaration — keep first
+    explicitPairKeys.add(key);
+    explicitDeps.push(resolved);
+  }
+
   const dependencies: InstantiatedDependency[] = [];
   for (const pkg of template.packages) {
-    dependencies.push(...intraPackageChain(pkg));
+    for (const d of intraPackageChain(pkg)) {
+      const key = `${d.predecessorCode}->${d.successorCode}`;
+      if (explicitPairKeys.has(key)) continue; // explicit declaration wins
+      dependencies.push(d);
+    }
   }
-  for (const d of template.crossPackageDependencies) {
-    dependencies.push(resolveTemplateDependency(d, ""));
-  }
+  dependencies.push(...explicitDeps);
 
   return {
     activities,

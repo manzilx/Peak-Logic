@@ -24,6 +24,7 @@ import { strict as assert } from "node:assert";
 import { instantiateTemplate } from "../instantiator";
 import type { InstantiatedDependency } from "../instantiator";
 import type { ScheduleTemplate } from "../types";
+import { GENERIC_EPC, HYDRO_EPC } from "../index";
 
 const START = "2026-01-01";
 
@@ -205,5 +206,124 @@ describe("instantiateTemplate — known absolutization footgun", () => {
     const link = r.dependencies[0];
     assert.equal(link.predecessorCode, "ENG-01"); // NOT "X-ENG-01"
     assert.ok(!r.activities.some((a) => a.code === link.predecessorCode));
+  });
+});
+
+// ── Duplicate dependency dedup ──────────────────────────────────────
+//
+// generic-epc and hydro-epc both auto-chain their "MS" (contract
+// milestones) and "INT" (handover) packages FS+0 via the default
+// intra-package chain, AND separately restate some of those exact
+// same (pred, succ) pairs in `crossPackageDependencies` (carrying a
+// tooltip description the auto-chain can't express). Before the dedup
+// fix this produced literal duplicate dependency rows. The explicit
+// declaration must win — and the two lists must be compared on their
+// FINAL absolutized codes, not raw template shorthand.
+
+describe("instantiateTemplate — duplicate dependency dedup (real templates)", () => {
+  const generic = instantiateTemplate(GENERIC_EPC, { startDate: START });
+  const hydro = instantiateTemplate(HYDRO_EPC, { startDate: START });
+
+  function pairKeys(deps: InstantiatedDependency[]): string[] {
+    return deps.map((d) => `${d.predecessorCode}->${d.successorCode}`);
+  }
+
+  it("generic-epc: zero duplicate (predecessor, successor) pairs", () => {
+    const keys = pairKeys(generic.dependencies);
+    assert.equal(new Set(keys).size, generic.dependencies.length);
+  });
+
+  it("hydro-epc: zero duplicate (predecessor, successor) pairs", () => {
+    const keys = pairKeys(hydro.dependencies);
+    assert.equal(new Set(keys).size, hydro.dependencies.length);
+  });
+
+  it("generic-epc: post-dedup dependency count is pinned at 39 (43 raw − 4 dup pairs)", () => {
+    assert.equal(generic.dependencies.length, 39);
+  });
+
+  it("hydro-epc: post-dedup dependency count is pinned at 130 (137 raw − 7 dup pairs)", () => {
+    assert.equal(hydro.dependencies.length, 130);
+  });
+
+  it("generic-epc: the explicit MS-001 -> MS-002 declaration survives over the anonymous auto-chain link", () => {
+    // The template declares this pair twice: once implicitly (MS
+    // package activities chained in order) and once explicitly in
+    // crossPackageDependencies with a description and no type/lag
+    // override (so it resolves to the same fs/0 default as the
+    // auto-chain). Only the explicit entry carries a description —
+    // its presence on the surviving link proves the explicit
+    // declaration won, not the auto-generated one.
+    const link = dep(generic.dependencies, "MS-001", "MS-002");
+    assert.ok(link, "expected MS-001 -> MS-002 to survive dedup");
+    assert.equal(link!.type, "fs"); // template declares no explicit type -> fs default
+    assert.equal(link!.lagDays, 0); // template declares no explicit lag -> 0 default
+    assert.equal(link!.description, "Contract effective follows award.");
+  });
+});
+
+describe("instantiateTemplate — dedup: explicit non-default type/lag wins over auto-chain default", () => {
+  // Synthetic template isolating the dedup logic itself: a package
+  // with no internalDependencies override (so MS-01 -> MS-02 and
+  // MS-02 -> MS-03 auto-chain FS+0), plus an explicit
+  // crossPackageDependencies entry that restates MS-01 -> MS-02 with
+  // a non-default type/lag, plus a second explicit declaration of the
+  // SAME pair (to exercise "dedup within the explicit list itself —
+  // keep first occurrence").
+  const DEDUP_TEMPLATE: ScheduleTemplate = {
+    id: "dedup-test",
+    name: "Dedup Test",
+    tagline: "t",
+    description: "d",
+    typicalDurationDays: 5,
+    packages: [
+      {
+        code: "MS",
+        name: "Milestones",
+        activities: [
+          { localCode: "01", name: "A", duration: 0, activityType: "milestone" },
+          { localCode: "02", name: "B", duration: 0, activityType: "milestone" },
+          { localCode: "03", name: "C", duration: 0, activityType: "milestone" },
+        ],
+      },
+    ],
+    crossPackageDependencies: [
+      {
+        predecessor: "MS-01",
+        successor: "MS-02",
+        type: "ss",
+        lagDays: 5,
+        description: "first — should survive",
+      },
+      {
+        predecessor: "MS-01",
+        successor: "MS-02",
+        type: "ff",
+        lagDays: 99,
+        description: "second — should be dropped",
+      },
+    ],
+    projectFinishCode: "MS-03",
+  };
+
+  const result = instantiateTemplate(DEDUP_TEMPLATE, { startDate: START });
+
+  it("keeps exactly one MS-01 -> MS-02 link", () => {
+    const links = result.dependencies.filter(
+      (d) => d.predecessorCode === "MS-01" && d.successorCode === "MS-02"
+    );
+    assert.equal(links.length, 1);
+  });
+
+  it("the surviving link is the FIRST explicit declaration, not the auto FS+0 default nor the second duplicate", () => {
+    const link = dep(result.dependencies, "MS-01", "MS-02")!;
+    assert.equal(link.type, "ss");
+    assert.equal(link.lagDays, 5);
+    assert.equal(link.description, "first — should survive");
+  });
+
+  it("leaves the untouched pair MS-02 -> MS-03 on the auto FS+0 chain", () => {
+    const link = dep(result.dependencies, "MS-02", "MS-03");
+    assert.ok(link && link.type === "fs" && link.lagDays === 0);
   });
 });

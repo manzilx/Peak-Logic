@@ -79,11 +79,36 @@ interface PersistedDraft {
   notes?: string;
 }
 
+/** Minimal structural check on a restored draft's `activities` /
+ *  `dependencies` — enough to guarantee mount-time reads
+ *  (`activities.length`, `dependencies.map(d => d.type)`, etc.) don't
+ *  throw on a malformed/stale localStorage payload. Failing this
+ *  discards the WHOLE draft rather than partially trusting it. */
+function isValidDraftShape(draft: PersistedDraft): boolean {
+  if (draft.activities != null && !Array.isArray(draft.activities)) {
+    return false;
+  }
+  if (draft.dependencies != null) {
+    if (!Array.isArray(draft.dependencies)) return false;
+    const validDep = (d: unknown): d is InstantiatedDependency =>
+      typeof d === "object" &&
+      d !== null &&
+      typeof (d as InstantiatedDependency).predecessorCode === "string" &&
+      typeof (d as InstantiatedDependency).successorCode === "string" &&
+      typeof (d as InstantiatedDependency).type === "string";
+    if (!draft.dependencies.every(validDep)) return false;
+  }
+  return true;
+}
+
 function loadDraft(projectId: string): Partial<PersistedDraft> | null {
   if (typeof window === "undefined") return null;
   try {
     const raw = window.localStorage.getItem(DRAFT_KEY(projectId));
-    return raw ? (JSON.parse(raw) as PersistedDraft) : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PersistedDraft;
+    if (!isValidDraftShape(parsed)) return null; // malformed shape — discard the whole draft
+    return parsed;
   } catch {
     return null;
   }
@@ -288,6 +313,7 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
   /** Copilot applied+repaired a refine — map back to Instantiated form. */
   const handleRefineApply = useCallback(
     (payload: RefineApplyPayload) => {
+      setError(null);
       history.record(payload.summary.slice(0, 60), {
         activities: activities ?? [],
         dependencies: dependencies ?? [],
@@ -302,6 +328,7 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
   );
 
   const handleUndo = useCallback(() => {
+    setError(null);
     const snap = history.undo({
       activities: activities ?? [],
       dependencies: dependencies ?? [],
@@ -314,6 +341,7 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
   }, [activities, dependencies, history]);
 
   const handleRedo = useCallback(() => {
+    setError(null);
     const snap = history.redo({
       activities: activities ?? [],
       dependencies: dependencies ?? [],

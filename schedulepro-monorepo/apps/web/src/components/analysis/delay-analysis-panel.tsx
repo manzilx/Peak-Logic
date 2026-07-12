@@ -1807,71 +1807,87 @@ export function DelayAnalysisPanel({
   );
 
   // ── Run TIA ──
-  const runTia = useCallback(async () => {
-    if (delayEvents.length === 0) return;
+  // `opts.switchToResults` lets a caller (the gantt-tab auto-run effect)
+  // opt out of the tab yank on success — everyone else keeps the default
+  // (switch to the Results tab), so passing no options is unchanged
+  // behaviour.
+  const runTia = useCallback(
+    async (opts?: { switchToResults?: boolean }) => {
+      if (delayEvents.length === 0) return;
 
-    // Pre-TIA quality gate: if the latest report has critical issues, show
-    // the dialog instead of running. The user can either cancel, view the
-    // full report, or explicitly proceed (which sets bypassGateOnce so
-    // this same call isn't intercepted again).
-    if (
-      !bypassGateOnce &&
-      qualityReport &&
-      qualityReport.hasCriticalIssues
-    ) {
-      setShowQualityGate(true);
-      return;
-    }
-    setBypassGateOnce(false);
-
-    setIsRunningTia(true);
-    setError(null);
-    try {
-      // Call the Python engine directly via server action (no Redis/BullMQ needed)
-      const result = await runTiaAction({
-        projectId,
-        delayEventIds: delayEvents.map((e) => e.id),
-        baselineId: selectedBaselineId,
-      });
-
-      if (result.status === "failed") {
-        setError(result.errors?.join(", ") ?? "TIA analysis failed");
+      // Pre-TIA quality gate: if the latest report has critical issues, show
+      // the dialog instead of running. The user can either cancel, view the
+      // full report, or explicitly proceed (which sets bypassGateOnce so
+      // this same call isn't intercepted again).
+      if (
+        !bypassGateOnce &&
+        qualityReport &&
+        qualityReport.hasCriticalIssues
+      ) {
+        setShowQualityGate(true);
         return;
       }
+      setBypassGateOnce(false);
 
-      setTiaResult({
-        status: "completed",
-        baselineFinish: result.baseline_finish ?? null,
-        impactedFinish: result.impacted_finish ?? null,
-        totalEmployerDelay: result.total_employer_delay ?? 0,
-        totalContractorDelay: result.total_contractor_delay ?? 0,
-        totalNeutralDelay: result.total_neutral_delay ?? 0,
-        netEot: result.net_eot ?? 0,
-        delayImpacts: result.delay_impacts ?? [],
-        waterfallSteps: result.waterfall_steps ?? [],
-        errors: [],
-        baselineCriticalIds: result.baseline_critical_ids ?? [],
-        impactedCriticalIds: result.impacted_critical_ids ?? [],
-        baselineActivityDates: result.baseline_activity_dates ?? [],
-        impactedActivityDates: result.impacted_activity_dates ?? [],
-        activityShifts: result.activity_shifts ?? [],
-        warnings: result.warnings ?? [],
-        dataDate: result.data_date ?? null,
-        dataDateSource: result.data_date_source ?? null,
-      });
-      setActiveTab("results");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to run TIA");
-    } finally {
-      setIsRunningTia(false);
-    }
-  }, [
-    projectId,
-    delayEvents,
-    selectedBaselineId,
-    qualityReport,
-    bypassGateOnce,
-  ]);
+      setIsRunningTia(true);
+      setError(null);
+      try {
+        // Call the Python engine directly via server action (no Redis/BullMQ needed)
+        const res = await runTiaAction({
+          projectId,
+          delayEventIds: delayEvents.map((e) => e.id),
+          baselineId: selectedBaselineId,
+        });
+
+        if (!res.ok) {
+          setError(res.error);
+          return;
+        }
+        const result = res.data;
+
+        if (result.status === "failed") {
+          setError(result.errors?.join(", ") ?? "TIA analysis failed");
+          return;
+        }
+
+        setTiaResult({
+          status: "completed",
+          baselineFinish: result.baseline_finish ?? null,
+          impactedFinish: result.impacted_finish ?? null,
+          totalEmployerDelay: result.total_employer_delay ?? 0,
+          totalContractorDelay: result.total_contractor_delay ?? 0,
+          totalNeutralDelay: result.total_neutral_delay ?? 0,
+          netEot: result.net_eot ?? 0,
+          // The server action types these fields as `unknown[]` (it can't
+          // see the panel's local interfaces) — cast back to the shape the
+          // Python engine has always actually returned.
+          delayImpacts: (result.delay_impacts ?? []) as DelayImpact[],
+          waterfallSteps: (result.waterfall_steps ?? []) as WaterfallStep[],
+          errors: [],
+          baselineCriticalIds: result.baseline_critical_ids ?? [],
+          impactedCriticalIds: result.impacted_critical_ids ?? [],
+          baselineActivityDates: (result.baseline_activity_dates ??
+            []) as BackendActivityDates[],
+          impactedActivityDates: (result.impacted_activity_dates ??
+            []) as BackendActivityDates[],
+          activityShifts: (result.activity_shifts ?? []) as BackendActivityShift[],
+          // Merge non-fatal engine errors (status:"completed" responses can
+          // still carry things like "No delay events found") into warnings
+          // so the existing amber warnings banner surfaces them instead of
+          // silently dropping them.
+          warnings: [...(result.warnings ?? []), ...(result.errors ?? [])],
+          dataDate: result.data_date ?? null,
+          dataDateSource: result.data_date_source ?? null,
+        });
+        if (opts?.switchToResults !== false) setActiveTab("results");
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Failed to run TIA");
+      } finally {
+        setIsRunningTia(false);
+      }
+    },
+    [projectId, delayEvents, selectedBaselineId, qualityReport, bypassGateOnce]
+  );
 
   // After the user explicitly proceeds through the quality gate we set
   // `bypassGateOnce` and need to re-fire `runTia`. Doing it in an effect
@@ -1890,21 +1906,41 @@ export function DelayAnalysisPanel({
     }
   }, [bypassGateOnce, isRunningTia]);
 
+  // Guards the gantt-tab auto-run effect below to a single attempt per set
+  // of inputs. Without this, every failure path (engine down, timeout,
+  // validation error) leaves tiaResult===null while isRunningTia resets to
+  // false in `finally`, so the effect would just re-fire forever — hammering
+  // a downed engine on every render. Re-armed whenever the inputs that
+  // actually feed TIA change (a new/edited delay event or a different
+  // baseline), so the user still gets a fresh auto-run attempt after making
+  // a change, just not an infinite retry loop against the same inputs.
+  const tiaAutoRunAttemptedRef = useRef(false);
+  useEffect(() => {
+    tiaAutoRunAttemptedRef.current = false;
+  }, [delayEvents, selectedBaselineId]);
+
   // Auto-run TIA when the user opens the Critical Path Impact tab and we
   // don't yet have an authoritative tiaResult. Without this the CPI Gantt
   // silently falls back to a client-side simulator whose CPM doesn't
   // match the backend (different calendar / float math), and the user
   // sees per-activity shifts that disagree with the headline Net EOT.
   // Running automatically means the bars and per-row badges are always
-  // CPM-true the moment the tab loads.
+  // CPM-true the moment the tab loads. Guarded to a single attempt
+  // (tiaAutoRunAttemptedRef) — a failed auto-run just shows the error
+  // banner instead of retrying forever; the user can retry manually via
+  // the "Run TIA" button. Also passes switchToResults:false so a failed
+  // or successful background auto-run doesn't yank the user off the tab
+  // they're currently looking at.
   useEffect(() => {
     if (
       activeTab === "gantt" &&
       delayEvents.length > 0 &&
       tiaResult === null &&
-      !isRunningTia
+      !isRunningTia &&
+      !tiaAutoRunAttemptedRef.current
     ) {
-      void runTiaRef.current();
+      tiaAutoRunAttemptedRef.current = true;
+      void runTiaRef.current({ switchToResults: false });
     }
   }, [activeTab, delayEvents.length, tiaResult, isRunningTia]);
 
@@ -2422,7 +2458,7 @@ export function DelayAnalysisPanel({
                   : "Check Schedule Quality"}
               </Button>
               <Button
-                onClick={runTia}
+                onClick={() => void runTia()}
                 disabled={delayEvents.length === 0 || isRunningTia}
               >
                 {isRunningTia
@@ -2496,13 +2532,13 @@ export function DelayAnalysisPanel({
                         {qualityResult.remaining_critical_count} of{" "}
                         {qualityResult.remaining_count ?? qualityResult.activity_count}{" "}
                         remaining (
-                        {(qualityResult.remaining_critical_pct * 100).toFixed(1)}
+                        {((qualityResult.remaining_critical_pct ?? 0) * 100).toFixed(1)}
                         %)
                       </>
                     ) : (
                       <>
                         {qualityResult.critical_count} (
-                        {(qualityResult.critical_pct * 100).toFixed(1)}%)
+                        {((qualityResult.critical_pct ?? 0) * 100).toFixed(1)}%)
                       </>
                     )}
                   </div>
