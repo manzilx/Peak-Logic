@@ -921,6 +921,11 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 default=0,
             )
 
+            # Snapshot the schedule BEFORE mutating it so we can roll back
+            # cleanly if the post-delay CPM fails (see restore below).
+            pre_apply_activities = deepcopy(current_activities)
+            pre_apply_dependencies = deepcopy(current_dependencies)
+
             # Apply the delay event to the current schedule
             _apply_delay_to_activities(current_activities, current_dependencies, event, cal_cache, pre_cpm)
 
@@ -934,6 +939,21 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             )
 
             if post_cpm.errors:
+                # _apply_delay_to_activities mutates current_activities /
+                # current_dependencies in place, so a bare `continue` here
+                # would leave the schedule half-mutated with a broken event
+                # baked in — every SUBSEQUENT event would then compute its
+                # impact against a corrupted schedule (and prev_cpm /
+                # current_finish would be stale relative to it). Restore
+                # the pre-mutation snapshot so the schedule stays
+                # consistent for the rest of the loop, and surface a
+                # warning instead of silently dropping the event.
+                current_activities = pre_apply_activities
+                current_dependencies = pre_apply_dependencies
+                event_warnings.append(
+                    f"Delay event '{event.get('name', 'unnamed')}' was skipped: "
+                    f"CPM failed after applying it ({post_cpm.errors[0]})."
+                )
                 continue
 
             # ── Anchor post_cpm floats to the DB → pre_cpm view ──

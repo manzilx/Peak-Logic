@@ -83,11 +83,38 @@ interface PersistedGenDraft {
   notes?: string;
 }
 
+/** Minimal structural check on a restored draft's `schedule` — just
+ *  enough to guarantee the mount-time CPM effect
+ *  (`schedule.activities.length`) and `flowDependencies`
+ *  (`d.depType.toLowerCase()`) don't throw on a malformed/stale
+ *  localStorage payload. A schedule that fails this discards the
+ *  WHOLE draft rather than partially trusting it. */
+function isValidDraftSchedule(schedule: unknown): schedule is GeneratedSchedule {
+  if (!schedule || typeof schedule !== "object") return false;
+  const s = schedule as { wbs?: unknown; activities?: unknown; dependencies?: unknown };
+  return (
+    Array.isArray(s.wbs) &&
+    Array.isArray(s.activities) &&
+    Array.isArray(s.dependencies) &&
+    s.dependencies.every(
+      (d) =>
+        typeof d === "object" &&
+        d !== null &&
+        typeof (d as { depType?: unknown }).depType === "string"
+    )
+  );
+}
+
 function loadDraft(projectId: string): Partial<PersistedGenDraft> | null {
   if (typeof window === "undefined") return null;
   try {
     const raw = window.localStorage.getItem(DRAFT_KEY(projectId));
-    return raw ? (JSON.parse(raw) as PersistedGenDraft) : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PersistedGenDraft;
+    if (parsed.schedule && !isValidDraftSchedule(parsed.schedule)) {
+      return null; // malformed schedule — discard the whole draft
+    }
+    return parsed;
   } catch {
     return null;
   }
@@ -311,7 +338,7 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
       setChat([
         {
           role: "assistant",
-          text: `Generated ${result.schedule.activities.length} activities across ${result.schedule.wbs.filter((w) => w.parentCode !== null || true).length} WBS nodes with ${result.schedule.dependencies.length} links${result.repairs.length > 0 ? ` (${result.repairs.length} auto-repairs applied)` : ""}. Tell me what to change — e.g. "compress commissioning to 60 days" or "add a switchyard package".`,
+          text: `Generated ${result.schedule.activities.length} activities across ${result.schedule.wbs.length} WBS nodes with ${result.schedule.dependencies.length} links${result.repairs.length > 0 ? ` (${result.repairs.length} auto-repairs applied)` : ""}. Tell me what to change — e.g. "compress commissioning to 60 days" or "add a switchyard package".`,
         },
       ]);
     } catch (e) {
@@ -324,6 +351,7 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
   /** Copilot applied+repaired a refine — adopt the new schedule. */
   const handleRefineApply = useCallback(
     (payload: RefineApplyPayload) => {
+      setError(null);
       if (schedule) history.record(payload.summary.slice(0, 60), schedule);
       setSchedule(payload.schedule);
       setRepairs(payload.repairs);
@@ -334,6 +362,7 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
   );
 
   const handleUndo = useCallback(() => {
+    setError(null);
     if (!schedule) return;
     const snap = history.undo(schedule);
     if (!snap) return;
@@ -343,6 +372,7 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
   }, [schedule, history]);
 
   const handleRedo = useCallback(() => {
+    setError(null);
     if (!schedule) return;
     const snap = history.redo(schedule);
     if (!snap) return;
