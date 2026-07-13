@@ -31,6 +31,7 @@ import {
   runCpmOnWhiteboardAction,
   fetchScheduledActivitiesAction,
 } from "../../app/(workspace)/projects/[projectId]/whiteboard/actions";
+import { PanelSplitter } from "../schedule-editor/panel-splitter";
 
 // ── Custom shape utils ──────────────────────────
 
@@ -63,6 +64,28 @@ interface ChatMessage {
   content: string;
 }
 
+// ── Adjustable panel width (persisted) ─────────
+
+const PANEL_WIDTH_KEY = "pl:whiteboard-panel:v1";
+const PANEL_MIN_WIDTH = 300;
+const PANEL_MAX_WIDTH = 680;
+const DEFAULT_PANEL_WIDTH = 400;
+
+function clampPanelWidth(n: number): number {
+  return Math.min(PANEL_MAX_WIDTH, Math.max(PANEL_MIN_WIDTH, n));
+}
+
+function loadPanelWidth(): number {
+  if (typeof window === "undefined") return DEFAULT_PANEL_WIDTH;
+  try {
+    const raw = window.localStorage.getItem(PANEL_WIDTH_KEY);
+    const n = raw ? Number(raw) : NaN;
+    return Number.isFinite(n) ? clampPanelWidth(n) : DEFAULT_PANEL_WIDTH;
+  } catch {
+    return DEFAULT_PANEL_WIDTH;
+  }
+}
+
 // ── Component ──────────────────────────────────
 
 export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawLicenseKey }: Props) {
@@ -76,6 +99,26 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
 
   // Panel state
   const [activePanel, setActivePanel] = useState<Panel>("closed");
+
+  // ── Adjustable screen estate ──
+  // Maximize expands the canvas box to the full viewport (kept transient so a
+  // reload never leaves the user stuck in a chrome-less fullscreen). Panel
+  // width is drag-resizable and persisted globally.
+  const [maximized, setMaximized] = useState(false);
+  const [panelWidth, setPanelWidth] = useState<number>(() => loadPanelWidth());
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PANEL_WIDTH_KEY, String(panelWidth));
+    } catch {
+      // storage unavailable — width just won't persist
+    }
+  }, [panelWidth]);
+  const resizePanel = useCallback((delta: number) => {
+    // The handle sits on the panel's LEFT edge and the panel is right-anchored,
+    // so dragging left (negative delta) widens it.
+    setPanelWidth((w) => clampPanelWidth(w - delta));
+  }, []);
+  const resetPanel = useCallback(() => setPanelWidth(DEFAULT_PANEL_WIDTH), []);
 
   // Generated schedule preview (shown below canvas before export)
   const [generatedData, setGeneratedData] = useState<AiScheduleOutput | null>(null);
@@ -653,14 +696,28 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
   return (
     <>
     <div
-      style={{
-        position: "relative",
-        width: "100%",
-        height: "calc(100vh - 120px)",
-        borderRadius: 8,
-        overflow: "hidden",
-        border: "1px solid #e2e8f0",
-      }}
+      style={
+        maximized
+          ? {
+              position: "fixed",
+              inset: 0,
+              zIndex: 2000,
+              width: "100vw",
+              height: "100vh",
+              borderRadius: 0,
+              overflow: "hidden",
+              border: "none",
+              background: "#fff",
+            }
+          : {
+              position: "relative",
+              width: "100%",
+              height: "calc(100vh - 120px)",
+              borderRadius: 8,
+              overflow: "hidden",
+              border: "1px solid #e2e8f0",
+            }
+      }
     >
       {/* Spinner animation */}
       <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
@@ -675,6 +732,24 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
           gap: 8,
         }}
       >
+        <button
+          onClick={() => setMaximized((m) => !m)}
+          type="button"
+          title={maximized ? "Restore panels and app chrome" : "Expand the canvas to fill the screen"}
+          style={{
+            padding: "8px 16px",
+            background: maximized ? "#334155" : "#475569",
+            color: "#fff",
+            border: "none",
+            borderRadius: 6,
+            fontSize: 12,
+            fontWeight: 700,
+            cursor: "pointer",
+            boxShadow: "0 2px 8px rgba(0,0,0,0.15)",
+          }}
+        >
+          {maximized ? "⤡ Restore" : "⤢ Maximize"}
+        </button>
         <button
           onClick={() =>
             setActivePanel(activePanel === "generate" ? "closed" : "generate")
@@ -762,17 +837,29 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
             top: 52,
             right: 12,
             zIndex: 1000,
-            width: 380,
+            display: "flex",
+            alignItems: "stretch",
             maxHeight: "calc(100vh - 200px)",
-            overflow: "auto",
-            background: "#fff",
-            borderRadius: 10,
-            boxShadow: "0 8px 30px rgba(0,0,0,0.12)",
-            border: "1px solid #e2e8f0",
-            padding: 16,
-            fontFamily: "'IBM Plex Sans', sans-serif",
           }}
         >
+          <PanelSplitter
+            orientation="vertical"
+            onDrag={resizePanel}
+            onReset={resetPanel}
+            ariaLabel="Resize the Generate panel width"
+          />
+          <div
+            style={{
+              width: panelWidth,
+              overflow: "auto",
+              background: "#fff",
+              borderRadius: 10,
+              boxShadow: "0 8px 30px rgba(0,0,0,0.12)",
+              border: "1px solid #e2e8f0",
+              padding: 16,
+              fontFamily: "'IBM Plex Sans', sans-serif",
+            }}
+          >
           {error && (
             <div
               style={{
@@ -1089,6 +1176,7 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
               <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
             </div>
           )}
+          </div>
         </div>
       )}
 
@@ -1100,18 +1188,31 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
             top: 52,
             right: 12,
             zIndex: 1000,
-            width: 400,
             height: "calc(100vh - 200px)",
             display: "flex",
-            flexDirection: "column",
-            background: "#fff",
-            borderRadius: 10,
-            boxShadow: "0 8px 30px rgba(0,0,0,0.12)",
-            border: "1px solid #e2e8f0",
-            fontFamily: "'IBM Plex Sans', sans-serif",
-            overflow: "hidden",
+            alignItems: "stretch",
           }}
         >
+          <PanelSplitter
+            orientation="vertical"
+            onDrag={resizePanel}
+            onReset={resetPanel}
+            ariaLabel="Resize the AI Chat panel width"
+          />
+          <div
+            style={{
+              width: panelWidth,
+              height: "100%",
+              display: "flex",
+              flexDirection: "column",
+              background: "#fff",
+              borderRadius: 10,
+              boxShadow: "0 8px 30px rgba(0,0,0,0.12)",
+              border: "1px solid #e2e8f0",
+              fontFamily: "'IBM Plex Sans', sans-serif",
+              overflow: "hidden",
+            }}
+          >
           {/* Chat Header */}
           <div
             style={{
@@ -1345,6 +1446,7 @@ export function WhiteboardCanvas({ projectId, apiBaseUrl, engineBaseUrl, tldrawL
               {chatLoading ? "..." : "Send"}
             </button>
           </form>
+          </div>
         </div>
       )}
 
