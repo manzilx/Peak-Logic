@@ -25,6 +25,8 @@ import { instantiateTemplate } from "../instantiator";
 import type { InstantiatedDependency } from "../instantiator";
 import type { ScheduleTemplate } from "../types";
 import { GENERIC_EPC, HYDRO_EPC } from "../index";
+import { computeCpmFromInstantiated } from "../cpm";
+import { assessScheduleQuality } from "../../schedule-quality";
 
 const START = "2026-01-01";
 
@@ -242,8 +244,8 @@ describe("instantiateTemplate — duplicate dependency dedup (real templates)", 
     assert.equal(generic.dependencies.length, 39);
   });
 
-  it("hydro-epc: post-dedup dependency count is pinned at 130 (137 raw − 7 dup pairs)", () => {
-    assert.equal(hydro.dependencies.length, 130);
+  it("hydro-epc: dependency count is pinned at 149 (network-quality rework: parallel supply lines, ENG/CIV handover gates, zero dup pairs)", () => {
+    assert.equal(hydro.dependencies.length, 149);
   });
 
   it("generic-epc: the explicit MS-001 -> MS-002 declaration survives over the anonymous auto-chain link", () => {
@@ -325,5 +327,70 @@ describe("instantiateTemplate — dedup: explicit non-default type/lag wins over
   it("leaves the untouched pair MS-02 -> MS-03 on the auto FS+0 chain", () => {
     const link = dep(result.dependencies, "MS-02", "MS-03");
     assert.ok(link && link.type === "fs" && link.lagDays === 0);
+  });
+});
+
+// ── Seeded-template quality floor ─────────────────────────────────────
+// Regression guard for the "every schedule starts at F" bug class: the
+// built-in templates must instantiate into structurally healthy networks.
+// Uses the local JS CPM (same fallback the studios use when the engine
+// is offline), so this pins structure, not engine-specific float math.
+describe("built-in templates: seeded schedule quality floor", () => {
+  function gradeOf(tpl: ScheduleTemplate) {
+    const { activities, dependencies } = instantiateTemplate(tpl, {
+      startDate: "2026-07-12",
+    });
+    const cpm = computeCpmFromInstantiated(activities, dependencies);
+    // Mirrors the Build Studio quality mapping exactly (build-studio.tsx
+    // quality effect) so this pins what the user actually sees.
+    const inputs = activities.map((a) => {
+      const r = cpm.activities.get(a.code);
+      return {
+        id: a.code,
+        code: a.code,
+        name: a.name,
+        duration: a.duration,
+        totalFloat: r ? r.totalFloat : null,
+        isCritical: r?.isCritical ?? false,
+        status: "not_started" as const,
+        activityType: a.activityType,
+        constraintType: a.constraintType ?? null,
+      };
+    });
+    const deps = dependencies.map((d) => ({
+      predecessorId: d.predecessorCode,
+      successorId: d.successorCode,
+    }));
+    return assessScheduleQuality(inputs, deps);
+  }
+
+  it("hydro-epc seeds at grade B with no critical issues and TIA-reliable floats", () => {
+    const q = gradeOf(HYDRO_EPC);
+    assert.equal(q.grade, "B");
+    assert.equal(
+      q.issues.filter((i) => i.severity === "critical").length,
+      0
+    );
+    assert.equal(q.tiaReliable, true);
+  });
+
+  it("generic-epc seeds at grade C or better with no critical issues", () => {
+    const q = gradeOf(GENERIC_EPC);
+    assert.ok(["A", "B", "C"].includes(q.grade), `grade was ${q.grade}`);
+    assert.equal(
+      q.issues.filter((i) => i.severity === "critical").length,
+      0
+    );
+  });
+
+  it("hydro-epc has no dangling package tails (every activity except the finish has a successor)", () => {
+    const { activities, dependencies } = instantiateTemplate(HYDRO_EPC, {
+      startDate: "2026-07-12",
+    });
+    const hasSucc = new Set(dependencies.map((d) => d.predecessorCode));
+    const tails = activities
+      .map((a) => a.code)
+      .filter((c) => !hasSucc.has(c) && c !== "INT-005");
+    assert.deepEqual(tails, []);
   });
 });

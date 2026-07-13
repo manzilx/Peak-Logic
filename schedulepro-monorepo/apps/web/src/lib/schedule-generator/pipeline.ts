@@ -572,7 +572,15 @@ export function applyRefineOps(
             x.predecessorCode === d.predecessorCode &&
             x.successorCode === d.successorCode
         );
-        if (exists) break;
+        if (exists) {
+          // Report it — a proposal made entirely of already-true adds
+          // renders as "no effective changes", and without this line
+          // the user has no way to see WHY nothing changed.
+          skipped.push(
+            `add_dependency ${d.predecessorCode}→${d.successorCode}: already exists`
+          );
+          break;
+        }
         dependencies.push(d);
         applied += 1;
         break;

@@ -75,3 +75,22 @@ export function validateNewDependency(
   }
   return null;
 }
+
+/**
+ * Activities not wired into the network: no predecessor (nothing
+ * feeds them) or no successor (they feed nothing). The project's
+ * legitimate first/last activities appear here too — callers pass
+ * the lists to a human or an LLM, both of which can tell "Notice of
+ * Award" apart from a genuinely dangling task.
+ */
+export function computeOpenEnds(
+  deps: readonly DepPair[],
+  codes: readonly string[]
+): { noPredecessor: string[]; noSuccessor: string[] } {
+  const hasPred = new Set(deps.map((d) => d.successorCode));
+  const hasSucc = new Set(deps.map((d) => d.predecessorCode));
+  return {
+    noPredecessor: codes.filter((c) => !hasPred.has(c)),
+    noSuccessor: codes.filter((c) => !hasSucc.has(c)),
+  };
+}

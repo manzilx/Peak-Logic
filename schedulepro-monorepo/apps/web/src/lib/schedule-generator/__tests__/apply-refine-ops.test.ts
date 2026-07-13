@@ -103,7 +103,10 @@ describe("applyRefineOps — add_dependency", () => {
     assert.equal(applied, 1);
   });
 
-  it("silently ignores a duplicate pair (not counted, not skipped)", () => {
+  it("ignores a duplicate pair but reports it in skipped", () => {
+    // A refine proposal made entirely of already-true adds renders as
+    // "no effective changes" — the skipped entry is the only way the
+    // user can see WHY nothing changed.
     const { schedule, applied, skipped } = applyRefineOps(
       sched([a("X"), a("Y")], [d("X", "Y")]),
       [{ op: "add_dependency", dependency: { ...d("X", "Y"), lag: 5 } }]
@@ -111,7 +114,8 @@ describe("applyRefineOps — add_dependency", () => {
     assert.equal(schedule.dependencies.length, 1);
     assert.equal(schedule.dependencies[0].lag, 0);
     assert.equal(applied, 0);
-    assert.equal(skipped.length, 0);
+    assert.equal(skipped.length, 1);
+    assert.match(skipped[0], /add_dependency X→Y: already exists/);
   });
 });
 
