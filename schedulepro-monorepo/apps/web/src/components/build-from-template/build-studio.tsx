@@ -33,7 +33,10 @@ import { useScheduleHistory } from "../copilot/use-schedule-history";
 import { ActivityEditor } from "./activity-editor";
 import { ActivityFlow, type FlowActivityCpm } from "./activity-flow";
 import { NodeInspector } from "../schedule-editor/node-inspector";
-import { validateNewDependency } from "../../lib/schedule-editor/graph-mutations";
+import {
+  computeOpenEnds,
+  validateNewDependency,
+} from "../../lib/schedule-editor/graph-mutations";
 
 /**
  * Build Studio — the graph-centric rebuild of "Build from Scratch".
@@ -684,7 +687,25 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
               cpmPending={cpmPending}
               onFixIssue={(issue) => {
                 setLeftTab("refine");
-                copilotRef.current?.sendInstruction(buildFixInstruction(issue));
+                // Hand the model app-computed targets (open-ended codes,
+                // worst floats) — deriving them from a 100+ row dependency
+                // table is exactly the set arithmetic LLMs get wrong.
+                const acts = activities ?? [];
+                copilotRef.current?.sendInstruction(
+                  buildFixInstruction(issue, {
+                    openEnds: computeOpenEnds(
+                      dependencies ?? [],
+                      acts.map((a) => a.code)
+                    ),
+                    topFloat: acts
+                      .map((a) => ({
+                        code: a.code,
+                        totalFloat: cpmByCode.get(a.code)?.totalFloat ?? 0,
+                      }))
+                      .filter((t) => t.totalFloat > 200)
+                      .sort((x, y) => y.totalFloat - x.totalFloat),
+                  })
+                );
               }}
             />
           )}

@@ -348,7 +348,14 @@ export const RefineCopilot = forwardRef<RefineCopilotHandle, RefineCopilotProps>
                 key={qa.id}
                 type="button"
                 onClick={() => {
-                  setChatInput(qa.instruction);
+                  // Schedule-aware actions compute concrete targets
+                  // (e.g. the actual open-ended codes) at click time.
+                  const current = scheduleRef.current;
+                  setChatInput(
+                    qa.buildInstruction && current
+                      ? qa.buildInstruction(current)
+                      : qa.instruction
+                  );
                   textareaRef.current?.focus();
                 }}
                 disabled={busy}

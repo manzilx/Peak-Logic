@@ -75,6 +75,16 @@ export const HYDRO_EPC: ScheduleTemplate = {
         { localCode: "05", name: "Inspection + dispatch clearance", duration: 14, responsibility: "contractor" },
         { localCode: "06", name: "Logistics + delivery to site", duration: 25, responsibility: "contractor" },
       ],
+      // Gates/stoplogs and penstock/valves are separate fabrication
+      // lines — run them in parallel off drawing approval.
+      internalDependencies: [
+        { predecessor: "01", successor: "02" },
+        { predecessor: "02", successor: "03" },
+        { predecessor: "02", successor: "04" },
+        { predecessor: "03", successor: "05" },
+        { predecessor: "04", successor: "05" },
+        { predecessor: "05", successor: "06" },
+      ],
     },
     {
       code: "HM-CIV",
@@ -83,6 +93,13 @@ export const HYDRO_EPC: ScheduleTemplate = {
         { localCode: "01", name: "Intake structure ready", duration: 0, activityType: "milestone", responsibility: "by_others" },
         { localCode: "02", name: "Penstock alignment ready", duration: 0, activityType: "milestone", responsibility: "by_others" },
         { localCode: "03", name: "Butterfly valve foundation ready", duration: 0, activityType: "milestone", responsibility: "by_others" },
+      ],
+      // Lags model the customer's civil-work durations between
+      // interface handovers (the by-others work itself isn't in the
+      // contractor's scope, so it appears as elapsed time only).
+      internalDependencies: [
+        { predecessor: "01", successor: "02", lagDays: 40 },
+        { predecessor: "02", successor: "03", lagDays: 30 },
       ],
     },
     {
@@ -146,6 +163,35 @@ export const HYDRO_EPC: ScheduleTemplate = {
         { localCode: "13", name: "Transportation of runner, shaft, stator", duration: 22, responsibility: "contractor" },
         { localCode: "14", name: "Supply complete at site", duration: 0, activityType: "milestone", responsibility: "contractor" },
       ],
+      // Manufacturing runs on parallel vendor lines — the default
+      // serial FS+0 chain would put ~465d of shop work end-to-end and
+      // inflate the whole project by years.
+      internalDependencies: [
+        { predecessor: "01", successor: "02" },
+        // Vendor drawing approval releases every manufacturing line.
+        { predecessor: "02", successor: "03" },
+        { predecessor: "02", successor: "05" },
+        { predecessor: "02", successor: "06" },
+        { predecessor: "02", successor: "07" },
+        { predecessor: "02", successor: "08" },
+        { predecessor: "02", successor: "09" },
+        // Guide vanes/head cover follow the spiral case on the same line.
+        { predecessor: "03", successor: "04" },
+        // Shop assembly + type tests need the rotating and stator parts.
+        { predecessor: "05", successor: "10" },
+        { predecessor: "06", successor: "10" },
+        { predecessor: "07", successor: "10" },
+        { predecessor: "08", successor: "10" },
+        { predecessor: "09", successor: "10" },
+        // Dispatch clearance covers embedded parts and tested assemblies.
+        { predecessor: "04", successor: "11" },
+        { predecessor: "10", successor: "11" },
+        // Transports run in parallel.
+        { predecessor: "11", successor: "12" },
+        { predecessor: "11", successor: "13" },
+        { predecessor: "12", successor: "14" },
+        { predecessor: "13", successor: "14" },
+      ],
     },
     {
       code: "EM-CIV",
@@ -154,6 +200,12 @@ export const HYDRO_EPC: ScheduleTemplate = {
         { localCode: "01", name: "Powerhouse ready for EM erection", duration: 0, activityType: "milestone", responsibility: "by_others" },
         { localCode: "02", name: "Crane beam ready", duration: 0, activityType: "milestone", responsibility: "by_others" },
         { localCode: "03", name: "Generator floor ready", duration: 0, activityType: "milestone", responsibility: "by_others" },
+      ],
+      // Lags model the customer's civil-work durations between
+      // interface handovers (by-others work shown as elapsed time only).
+      internalDependencies: [
+        { predecessor: "01", successor: "02", lagDays: 40 },
+        { predecessor: "02", successor: "03", lagDays: 40 },
       ],
     },
     {
@@ -212,6 +264,15 @@ export const HYDRO_EPC: ScheduleTemplate = {
         { localCode: "04", name: "Manufacture bus ducts, cables, yard structures", duration: 50, responsibility: "contractor" },
         { localCode: "05", name: "Inspection + dispatch clearance", duration: 14, responsibility: "contractor" },
       ],
+      // Transformers/GIS and bus ducts/structures are separate vendor
+      // lines — parallel off drawing approval.
+      internalDependencies: [
+        { predecessor: "01", successor: "02" },
+        { predecessor: "02", successor: "03" },
+        { predecessor: "02", successor: "04" },
+        { predecessor: "03", successor: "05" },
+        { predecessor: "04", successor: "05" },
+      ],
     },
     {
       code: "SWY-CIV",
@@ -219,6 +280,10 @@ export const HYDRO_EPC: ScheduleTemplate = {
       activities: [
         { localCode: "01", name: "Switchyard area graded + fenced", duration: 0, activityType: "milestone", responsibility: "by_others" },
         { localCode: "02", name: "Equipment foundations ready", duration: 0, activityType: "milestone", responsibility: "by_others" },
+      ],
+      // Lag models the customer's civil-work duration between handovers.
+      internalDependencies: [
+        { predecessor: "01", successor: "02", lagDays: 50 },
       ],
     },
     {
@@ -284,15 +349,25 @@ export const HYDRO_EPC: ScheduleTemplate = {
     { predecessor: "MS-003", successor: "MS-004" },
     { predecessor: "MS-004", successor: "MS-005" },
 
-    // NTP unlocks all engineering chains
-    { predecessor: "MS-005", successor: "HM-ENG-01" },
+    // NTP unlocks the engineering chains. EM (turbine + generator) is
+    // the long-lead driver and mobilizes immediately; HM and SWY
+    // engineering mobilize later per the procurement plan — without
+    // the stagger those whole streams idle-float 300-500d against the
+    // EM-driven finish.
     { predecessor: "MS-005", successor: "EM-ENG-01" },
-    { predecessor: "MS-005", successor: "SWY-ENG-01" },
+    { predecessor: "MS-005", successor: "HM-ENG-01", lagDays: 300 },
+    { predecessor: "MS-005", successor: "SWY-ENG-01", lagDays: 250 },
 
     // Engineering -> Procurement
     { predecessor: "HM-ENG-02", successor: "HM-PRO-01" },
     { predecessor: "EM-ENG-02", successor: "EM-PRO-01" },
     { predecessor: "SWY-ENG-02", successor: "SWY-PRO-01" },
+
+    // Engineering complete gates vendor drawing approval — contractor
+    // engineering must be done before vendor drawings can be checked.
+    { predecessor: "HM-ENG-04", successor: "HM-SUP-02" },
+    { predecessor: "EM-ENG-04", successor: "EM-SUP-02" },
+    { predecessor: "SWY-ENG-04", successor: "SWY-SUP-02" },
 
     // Procurement -> Supply
     { predecessor: "HM-PRO-07", successor: "HM-SUP-01" },
@@ -302,13 +377,29 @@ export const HYDRO_EPC: ScheduleTemplate = {
     { predecessor: "SWY-PRO-07", successor: "SWY-SUP-01" },
     { predecessor: "SWY-PRO-08", successor: "SWY-SUP-02" },
 
-    // Civil interfaces (by others) gate erection
-    { predecessor: "MS-004", successor: "HM-CIV-01" },
-    { predecessor: "MS-004", successor: "EM-CIV-01" },
-    { predecessor: "MS-004", successor: "SWY-CIV-01" },
+    // Engineering complete gates erection start — IFC drawings must
+    // exist before site erection can begin. Without these the ENG
+    // chains dangle and carry years of float.
+    { predecessor: "HM-ENG-04", successor: "HM-ERE-01" },
+    { predecessor: "EM-ENG-04", successor: "EM-ERE-01" },
+    { predecessor: "SWY-ENG-04", successor: "SWY-ERE-01" },
+
+    // Civil interfaces (by others) gate erection. Lags model the
+    // customer's civil-works duration from site possession to each
+    // first handover — aligned to when erection actually needs them.
+    { predecessor: "MS-004", successor: "HM-CIV-01", lagDays: 370 },
+    { predecessor: "MS-004", successor: "EM-CIV-01", lagDays: 300 },
+    { predecessor: "MS-004", successor: "SWY-CIV-01", lagDays: 300 },
     { predecessor: "HM-CIV-01", successor: "HM-ERE-01" },
     { predecessor: "EM-CIV-01", successor: "EM-ERE-01" },
     { predecessor: "SWY-CIV-01", successor: "SWY-ERE-01" },
+    // Each civil "ready" milestone gates the specific erection work it
+    // enables — closes the CIV chain tails that otherwise dangle.
+    { predecessor: "HM-CIV-02", successor: "HM-ERE-04" }, // penstock alignment → penstock erection
+    { predecessor: "HM-CIV-03", successor: "HM-ERE-05" }, // valve foundation → valve installation
+    { predecessor: "EM-CIV-02", successor: "EM-ERE-03" }, // crane beam → first heavy lift
+    { predecessor: "EM-CIV-03", successor: "EM-ERE-07" }, // generator floor → stator erection
+    { predecessor: "SWY-CIV-02", successor: "SWY-ERE-03" }, // foundations → major equipment
 
     // Supply -> Erection
     { predecessor: "HM-SUP-06", successor: "HM-ERE-02" },

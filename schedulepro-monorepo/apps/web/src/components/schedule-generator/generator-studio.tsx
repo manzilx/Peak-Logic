@@ -45,7 +45,10 @@ import {
   genSchedulesEqual,
 } from "../../lib/schedule-generator/gen-bridge";
 import { NodeInspector } from "../schedule-editor/node-inspector";
-import { validateNewDependency } from "../../lib/schedule-editor/graph-mutations";
+import {
+  computeOpenEnds,
+  validateNewDependency,
+} from "../../lib/schedule-editor/graph-mutations";
 
 /**
  * Generator Studio — the 10X "Generate with AI" experience.
@@ -785,7 +788,27 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
               emptyText="Quality check runs after CPM…"
               onFixIssue={(issue) => {
                 setLeftTab("refine");
-                copilotRef.current?.sendInstruction(buildFixInstruction(issue));
+                // Hand the model app-computed targets (open-ended codes,
+                // worst floats) — deriving them from a 100+ row dependency
+                // table is exactly the set arithmetic LLMs get wrong.
+                copilotRef.current?.sendInstruction(
+                  buildFixInstruction(issue, {
+                    openEnds: computeOpenEnds(
+                      schedule.dependencies.map((d) => ({
+                        predecessorCode: d.predecessorCode,
+                        successorCode: d.successorCode,
+                      })),
+                      schedule.activities.map((a) => a.code)
+                    ),
+                    topFloat: schedule.activities
+                      .map((a) => ({
+                        code: a.code,
+                        totalFloat: cpmByCode.get(a.code)?.totalFloat ?? 0,
+                      }))
+                      .filter((t) => t.totalFloat > 200)
+                      .sort((x, y) => y.totalFloat - x.totalFloat),
+                  })
+                );
               }}
             />
           )}

@@ -9,6 +9,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 
 import {
+  computeOpenEnds,
   wouldCreateCycle,
   validateNewDependency,
   type DepPair,
@@ -69,5 +70,33 @@ describe("validateNewDependency", () => {
   it("rejects cycle-creating links naming both endpoints", () => {
     const err = validateNewDependency(deps, "C", "A");
     assert.ok(err && err.includes("C") && err.includes("A") && /circular/.test(err));
+  });
+});
+
+describe("computeOpenEnds", () => {
+  it("splits activities into no-predecessor and no-successor lists", () => {
+    const deps = [
+      { predecessorCode: "A", successorCode: "B" },
+      { predecessorCode: "B", successorCode: "C" },
+    ];
+    const result = computeOpenEnds(deps, ["A", "B", "C", "D"]);
+    assert.deepEqual(result.noPredecessor, ["A", "D"]);
+    assert.deepEqual(result.noSuccessor, ["C", "D"]);
+  });
+
+  it("returns empty lists for a fully wired ring-free chain queried with its own codes", () => {
+    const deps = [
+      { predecessorCode: "A", successorCode: "B" },
+      { predecessorCode: "B", successorCode: "A" },
+    ];
+    const result = computeOpenEnds(deps, ["A", "B"]);
+    assert.deepEqual(result.noPredecessor, []);
+    assert.deepEqual(result.noSuccessor, []);
+  });
+
+  it("handles an empty graph — everything is open both ways", () => {
+    const result = computeOpenEnds([], ["X"]);
+    assert.deepEqual(result.noPredecessor, ["X"]);
+    assert.deepEqual(result.noSuccessor, ["X"]);
   });
 });
