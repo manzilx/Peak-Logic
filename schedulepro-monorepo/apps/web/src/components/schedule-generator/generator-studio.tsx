@@ -45,6 +45,8 @@ import {
   genSchedulesEqual,
 } from "../../lib/schedule-generator/gen-bridge";
 import { NodeInspector } from "../schedule-editor/node-inspector";
+import { PanelSplitter } from "../schedule-editor/panel-splitter";
+import { useStudioLayout } from "../schedule-editor/use-studio-layout";
 import {
   computeOpenEnds,
   validateNewDependency,
@@ -186,6 +188,28 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
   const [drawerOpen, setDrawerOpen] = useState(false);
   /** Activity code shown in the floating inspector; null = closed. */
   const [inspectorCode, setInspectorCode] = useState<string | null>(null);
+
+  // Resizable / collapsible workspace (shared with Build Studio,
+  // persisted globally): drag the rail + drawer, or maximize the graph.
+  const {
+    layout,
+    resizeRail,
+    resizeDrawer,
+    toggleRail,
+    setRailCollapsed,
+    resetRail,
+    resetDrawer,
+  } = useStudioLayout();
+  const graphMaximized = layout.railCollapsed && !drawerOpen;
+  const toggleMaximize = useCallback(() => {
+    if (layout.railCollapsed && !drawerOpen) {
+      setRailCollapsed(false);
+      setDrawerOpen(true);
+    } else {
+      setRailCollapsed(true);
+      setDrawerOpen(false);
+    }
+  }, [layout.railCollapsed, drawerOpen, setRailCollapsed]);
   /** Remounts the table editor on EXTERNAL schedule changes (refine
    *  apply, undo/redo, regenerate) — the editor owns its rows from
    *  initialActivities, so without the remount a later table keystroke
@@ -710,8 +734,11 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
       )}
 
       <div style={bodyStyle}>
-        {/* ── Left panel ── */}
-        <aside style={leftPaneStyle}>
+        {/* ── Left panel ── Collapsible only once a schedule exists;
+             before that the ConfigPanel must stay visible to generate. */}
+        {!(layout.railCollapsed && schedule) && (
+          <>
+            <aside style={{ ...leftPaneStyle, width: layout.railWidth }}>
           {schedule && (
             <div style={tabRowStyle}>
               {(["refine", "issues", "config"] as LeftTab[]).map((t) => (
@@ -812,10 +839,38 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
               }}
             />
           )}
-        </aside>
+            </aside>
+            <PanelSplitter
+              orientation="vertical"
+              onDrag={resizeRail}
+              onReset={resetRail}
+              ariaLabel="Resize the side panel"
+            />
+          </>
+        )}
 
         {/* ── Graph ── */}
         <main style={graphPaneStyle}>
+          {schedule && (
+            <div style={graphToolbarStyle}>
+              <button
+                type="button"
+                onClick={toggleRail}
+                style={graphToolBtnStyle}
+                title={layout.railCollapsed ? "Show side panel" : "Hide side panel"}
+              >
+                {layout.railCollapsed ? "▶ Panel" : "◀ Panel"}
+              </button>
+              <button
+                type="button"
+                onClick={toggleMaximize}
+                style={graphToolBtnStyle}
+                title={graphMaximized ? "Restore panels" : "Maximize diagram"}
+              >
+                {graphMaximized ? "⤡ Restore" : "⤢ Maximize"}
+              </button>
+            </div>
+          )}
           {schedule ? (
             <div style={graphFillStyle}>
               <ActivityFlow
@@ -865,6 +920,14 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
              studio's inline-CPM effect as the single engine caller) ── */}
       {schedule && phase === "ready" && (
         <div style={drawerStyle}>
+          {drawerOpen && (
+            <PanelSplitter
+              orientation="horizontal"
+              onDrag={resizeDrawer}
+              onReset={resetDrawer}
+              ariaLabel="Resize the activity table"
+            />
+          )}
           <button
             type="button"
             onClick={() => setDrawerOpen((o) => !o)}
@@ -876,6 +939,7 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
           <div
             style={{
               ...drawerBodyStyle,
+              height: drawerOpen ? layout.drawerHeight : 0,
               display: drawerOpen ? "block" : "none",
             }}
           >
@@ -1211,7 +1275,7 @@ const drawerToggleStyle: React.CSSProperties = {
 };
 
 const drawerBodyStyle: React.CSSProperties = {
-  maxHeight: "42vh",
+  // Height is set inline from the resizable layout; keep scroll here.
   overflow: "auto",
   padding: "8px 24px 16px",
 };
@@ -1364,18 +1428,40 @@ const dismissBtnStyle: React.CSSProperties = {
 };
 
 const bodyStyle: React.CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "380px 1fr",
+  display: "flex",
   flex: 1,
   minHeight: 0,
 };
 
 const leftPaneStyle: React.CSSProperties = {
+  flex: "none",
   borderRight: "1px solid #e2e8f0",
   background: "#ffffff",
   display: "flex",
   flexDirection: "column",
   minHeight: 0,
+  overflow: "hidden",
+};
+
+const graphToolbarStyle: React.CSSProperties = {
+  position: "absolute",
+  top: 8,
+  left: 8,
+  zIndex: 4,
+  display: "flex",
+  gap: 6,
+};
+
+const graphToolBtnStyle: React.CSSProperties = {
+  padding: "4px 10px",
+  fontSize: "0.72rem",
+  fontWeight: 700,
+  color: "#334155",
+  background: "rgba(255,255,255,0.92)",
+  border: "1px solid #cbd5e1",
+  borderRadius: 6,
+  cursor: "pointer",
+  boxShadow: "0 1px 2px rgba(15,23,42,0.08)",
 };
 
 const tabRowStyle: React.CSSProperties = {
@@ -1525,10 +1611,13 @@ const discardBtnStyle: React.CSSProperties = {
 };
 
 const graphPaneStyle: React.CSSProperties = {
+  flex: 1,
   minWidth: 0,
   minHeight: 0,
   display: "flex",
   background: "#f8fafc",
+  // Anchor for the floating graph toolbar (collapse / maximize).
+  position: "relative",
 };
 
 const graphFillStyle: React.CSSProperties = {

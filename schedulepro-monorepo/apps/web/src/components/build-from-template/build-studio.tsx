@@ -33,6 +33,8 @@ import { useScheduleHistory } from "../copilot/use-schedule-history";
 import { ActivityEditor } from "./activity-editor";
 import { ActivityFlow, type FlowActivityCpm } from "./activity-flow";
 import { NodeInspector } from "../schedule-editor/node-inspector";
+import { PanelSplitter } from "../schedule-editor/panel-splitter";
+import { useStudioLayout } from "../schedule-editor/use-studio-layout";
 import {
   computeOpenEnds,
   validateNewDependency,
@@ -154,6 +156,28 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
   const [drawerOpen, setDrawerOpen] = useState(true);
   /** Activity code shown in the floating inspector; null = closed. */
   const [inspectorCode, setInspectorCode] = useState<string | null>(null);
+
+  // Resizable / collapsible workspace: drag the rail + drawer, or
+  // maximize the graph to the full canvas. Persisted globally.
+  const {
+    layout,
+    resizeRail,
+    resizeDrawer,
+    toggleRail,
+    setRailCollapsed,
+    resetRail,
+    resetDrawer,
+  } = useStudioLayout();
+  const graphMaximized = layout.railCollapsed && !drawerOpen;
+  const toggleMaximize = useCallback(() => {
+    if (layout.railCollapsed && !drawerOpen) {
+      setRailCollapsed(false);
+      setDrawerOpen(true);
+    } else {
+      setRailCollapsed(true);
+      setDrawerOpen(false);
+    }
+  }, [layout.railCollapsed, drawerOpen, setRailCollapsed]);
 
   const [cpmByCode, setCpmByCode] = useState<Map<string, FlowActivityCpm>>(
     () => new Map()
@@ -632,7 +656,9 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
 
       {/* ── Body: left rail + graph ── */}
       <div style={bodyStyle}>
-        <aside style={railStyle}>
+        {!layout.railCollapsed && (
+          <>
+            <aside style={{ ...railStyle, width: layout.railWidth }}>
           <div style={tabRowStyle}>
             {(["refine", "issues", "setup"] as LeftTab[]).map((t) => (
               <button
@@ -768,9 +794,37 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
               )}
             </div>
           )}
-        </aside>
+            </aside>
+            <PanelSplitter
+              orientation="vertical"
+              onDrag={resizeRail}
+              onReset={resetRail}
+              ariaLabel="Resize the side panel"
+            />
+          </>
+        )}
 
         <main style={graphPaneStyle}>
+          {seeded && (
+            <div style={graphToolbarStyle}>
+              <button
+                type="button"
+                onClick={toggleRail}
+                style={graphToolBtnStyle}
+                title={layout.railCollapsed ? "Show side panel" : "Hide side panel"}
+              >
+                {layout.railCollapsed ? "▶ Panel" : "◀ Panel"}
+              </button>
+              <button
+                type="button"
+                onClick={toggleMaximize}
+                style={graphToolBtnStyle}
+                title={graphMaximized ? "Restore panels" : "Maximize diagram"}
+              >
+                {graphMaximized ? "⤡ Restore" : "⤢ Maximize"}
+              </button>
+            </div>
+          )}
           {seeded ? (
             activities.length > 0 ? (
               <>
@@ -815,6 +869,14 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
       {/* ── Table drawer (always mounted so engine CPM keeps running) ── */}
       {seeded && (
         <div style={drawerStyle}>
+          {drawerOpen && (
+            <PanelSplitter
+              orientation="horizontal"
+              onDrag={resizeDrawer}
+              onReset={resetDrawer}
+              ariaLabel="Resize the activity table"
+            />
+          )}
           <button
             type="button"
             onClick={() => setDrawerOpen((o) => !o)}
@@ -826,6 +888,7 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
           <div
             style={{
               ...drawerBodyStyle,
+              height: drawerOpen ? layout.drawerHeight : 0,
               display: drawerOpen ? "block" : "none",
             }}
           >
@@ -1054,18 +1117,40 @@ const dismissBtnStyle: React.CSSProperties = {
 };
 
 const bodyStyle: React.CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "340px 1fr",
+  display: "flex",
   flex: 1,
   minHeight: 0,
 };
 
 const railStyle: React.CSSProperties = {
+  flex: "none",
   borderRight: "1px solid #e2e8f0",
   background: "#ffffff",
   display: "flex",
   flexDirection: "column",
   minHeight: 0,
+  overflow: "hidden",
+};
+
+const graphToolbarStyle: React.CSSProperties = {
+  position: "absolute",
+  top: 8,
+  left: 8,
+  zIndex: 4,
+  display: "flex",
+  gap: 6,
+};
+
+const graphToolBtnStyle: React.CSSProperties = {
+  padding: "4px 10px",
+  fontSize: "0.72rem",
+  fontWeight: 700,
+  color: "#334155",
+  background: "rgba(255,255,255,0.92)",
+  border: "1px solid #cbd5e1",
+  borderRadius: 6,
+  cursor: "pointer",
+  boxShadow: "0 1px 2px rgba(15,23,42,0.08)",
 };
 
 const tabRowStyle: React.CSSProperties = {
@@ -1129,12 +1214,13 @@ const resetBtnStyle: React.CSSProperties = {
 };
 
 const graphPaneStyle: React.CSSProperties = {
+  flex: 1,
   minWidth: 0,
   minHeight: 0,
   display: "flex",
   background: "#f8fafc",
   padding: 12,
-  // Anchor for the floating NodeInspector overlay.
+  // Anchor for the floating NodeInspector overlay + graph toolbar.
   position: "relative",
 };
 
@@ -1203,7 +1289,7 @@ const drawerToggleStyle: React.CSSProperties = {
 };
 
 const drawerBodyStyle: React.CSSProperties = {
-  maxHeight: "42vh",
+  // Height is set inline from the resizable layout; keep scroll here.
   overflow: "auto",
   padding: "8px 24px 16px",
 };

@@ -691,6 +691,30 @@ function ActivityFlowInner({
     return () => window.clearTimeout(handle);
   }, [nodes.length, edges.length, flow]);
 
+  // Re-fit when the CONTAINER resizes — collapsing the side panel,
+  // dragging the table drawer, or maximizing the diagram all change
+  // the pane size, and without this the graph stays pinned to its
+  // first layout (a thin strip surrounded by new empty space).
+  // Debounced so a live drag re-fits smoothly instead of thrashing.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let handle: number | undefined;
+    const ro = new ResizeObserver(() => {
+      if (handle) window.clearTimeout(handle);
+      handle = window.setTimeout(() => {
+        if (containerRef.current) {
+          flow.fitView({ duration: 200, padding: 0.15 });
+        }
+      }, 120);
+    });
+    ro.observe(el);
+    return () => {
+      if (handle) window.clearTimeout(handle);
+      ro.disconnect();
+    };
+  }, [flow]);
+
   const handleNodeClick = useCallback(
     (_: React.MouseEvent, node: ActivityNode) => {
       onNodeClick?.(node.id);
