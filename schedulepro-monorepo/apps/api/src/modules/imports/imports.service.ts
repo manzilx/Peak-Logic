@@ -23,7 +23,20 @@ export class ImportsService {
     const jobs = await prisma.importJob.findMany({
       where: { projectId },
       orderBy: { createdAt: "desc" },
-      take: 50
+      take: 50,
+      // Deliberately exclude fileUrl — it holds the entire uploaded file
+      // as a base64 data URI. No client reads it; only the worker does,
+      // directly via Prisma.
+      select: {
+        id: true,
+        projectId: true,
+        format: true,
+        status: true,
+        fileName: true,
+        activitiesCreated: true,
+        errorLog: true,
+        createdAt: true
+      }
     });
 
     return ImportJobSchema.array().parse(
@@ -33,7 +46,6 @@ export class ImportsService {
         format: j.format.toLowerCase(),
         status: j.status.toLowerCase(),
         fileName: j.fileName,
-        fileUrl: j.fileUrl,
         activitiesCreated: j.activitiesCreated,
         errorLog: j.errorLog,
         createdAt: j.createdAt.toISOString()
@@ -42,7 +54,19 @@ export class ImportsService {
   }
 
   async getJob(id: string) {
-    const job = await prisma.importJob.findUnique({ where: { id } });
+    const job = await prisma.importJob.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        projectId: true,
+        format: true,
+        status: true,
+        fileName: true,
+        activitiesCreated: true,
+        errorLog: true,
+        createdAt: true
+      }
+    });
     if (!job) throw new NotFoundException(`Import job ${id} not found`);
 
     return ImportJobSchema.parse({
@@ -51,11 +75,25 @@ export class ImportsService {
       format: job.format.toLowerCase(),
       status: job.status.toLowerCase(),
       fileName: job.fileName,
-      fileUrl: job.fileUrl,
       activitiesCreated: job.activitiesCreated,
       errorLog: job.errorLog,
       createdAt: job.createdAt.toISOString()
     });
+  }
+
+  async deleteJob(id: string) {
+    const job = await prisma.importJob.findUnique({
+      where: { id },
+      select: { id: true }
+    });
+    if (!job) throw new NotFoundException(`Import job ${id} not found`);
+
+    // Pull any still-queued BullMQ job first so the worker can't start
+    // an import whose record is about to disappear. Best-effort — see
+    // ImportQueueService.remove.
+    await this.importQueueService.remove(id);
+
+    await prisma.importJob.delete({ where: { id } });
   }
 
   async createJob(body: CreateImportJob) {
@@ -115,7 +153,6 @@ export class ImportsService {
         format: input.format,
         status: failedJob.status.toLowerCase(),
         fileName: failedJob.fileName,
-        fileUrl: failedJob.fileUrl,
         activitiesCreated: failedJob.activitiesCreated,
         errorLog: failedJob.errorLog,
         createdAt: failedJob.createdAt.toISOString()
@@ -128,7 +165,6 @@ export class ImportsService {
       format: input.format,
       status: job.status.toLowerCase(),
       fileName: job.fileName,
-      fileUrl: job.fileUrl,
       activitiesCreated: job.activitiesCreated,
       errorLog: job.errorLog,
       createdAt: job.createdAt.toISOString()

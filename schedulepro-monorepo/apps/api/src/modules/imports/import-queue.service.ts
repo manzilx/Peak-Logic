@@ -32,6 +32,23 @@ export class ImportQueueService implements OnModuleDestroy {
     });
   }
 
+  /**
+   * Best-effort removal of a queued BullMQ job so a deleted import
+   * can't still be picked up by the worker. An actively-processing job
+   * holds a lock and throws on remove — swallow it; the worker fails
+   * its final status update harmlessly once the DB row is gone.
+   */
+  async remove(importJobId: string) {
+    try {
+      const job = await this.queue.getJob(importJobId);
+      if (job) {
+        await job.remove();
+      }
+    } catch {
+      // Job is active/locked or already gone — safe to ignore.
+    }
+  }
+
   async onModuleDestroy() {
     await this.queue.close();
   }

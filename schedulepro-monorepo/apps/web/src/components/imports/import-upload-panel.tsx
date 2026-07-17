@@ -5,6 +5,7 @@ import { Button } from "@schedulepro/ui";
 import {
   listImportJobsAction,
   createImportJobAction,
+  deleteImportJobAction,
 } from "../../app/(workspace)/projects/[projectId]/imports/actions";
 
 interface ImportJobRow {
@@ -29,6 +30,7 @@ export function ImportUploadPanel({
   const [jobs, setJobs] = useState(initialJobs);
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -49,21 +51,33 @@ export function ImportUploadPanel({
     try {
       // Determine format from extension
       const ext = file.name.split(".").pop()?.toLowerCase();
-      let format: "csv" | "xlsx" | "xer";
+      let format: "csv" | "xer";
       if (ext === "csv") format = "csv";
-      else if (ext === "xlsx" || ext === "xls") format = "xlsx";
       else if (ext === "xer") format = "xer";
-      else {
-        setError(`Unsupported file format: .${ext}. Use CSV, XLSX, or XER.`);
+      else if (ext === "xlsx" || ext === "xls") {
+        setError(
+          "Excel import is not supported yet. Save the sheet as CSV (File > Save As > CSV) and upload that instead."
+        );
+        setUploading(false);
+        return;
+      } else {
+        setError(`Unsupported file format: .${ext}. Use CSV or XER.`);
         setUploading(false);
         return;
       }
 
-      // Read file as base64 and send inline
+      // Read file as base64 and send inline. Encode in 32KB chunks —
+      // spreading the whole byte array into String.fromCharCode blows
+      // the argument limit on files beyond ~100KB (real XER files are
+      // multi-MB).
       const arrayBuffer = await file.arrayBuffer();
-      const base64 = btoa(
-        String.fromCharCode(...new Uint8Array(arrayBuffer))
-      );
+      const bytes = new Uint8Array(arrayBuffer);
+      let binary = "";
+      const chunkSize = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+      }
+      const base64 = btoa(binary);
 
       await createImportJobAction({
         projectId,
@@ -95,6 +109,29 @@ export function ImportUploadPanel({
     }
   }
 
+  async function handleDelete(job: ImportJobRow) {
+    // Deletion is irreversible (no soft delete on the backend), so
+    // confirm first — mirrors the delay-event delete flow.
+    if (
+      typeof window !== "undefined" &&
+      !window.confirm(
+        `Delete import "${job.fileName}"? This removes the uploaded file and import record. Activities already created by this import are kept.`
+      )
+    ) {
+      return;
+    }
+    setDeletingId(job.id);
+    try {
+      await deleteImportJobAction(job.id);
+      setJobs((prev) => prev.filter((j) => j.id !== job.id));
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to delete import");
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
   return (
     <>
       {/* Upload controls */}
@@ -102,13 +139,13 @@ export function ImportUploadPanel({
         <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
           <h3 style={{ margin: 0 }}>Upload Schedule File</h3>
           <p className="muted" style={{ margin: 0, fontSize: "0.85rem" }}>
-            Supported formats: CSV, XLSX (Excel), XER (Primavera P6)
+            Supported formats: CSV, XER (Primavera P6)
           </p>
           <div style={{ display: "flex", gap: "0.75rem", alignItems: "center" }}>
             <input
               ref={fileInputRef}
               type="file"
-              accept=".csv,.xlsx,.xls,.xer"
+              accept=".csv,.xer"
               onChange={onFileChange}
               style={{ display: "none" }}
               id="import-file-input"
@@ -141,7 +178,7 @@ export function ImportUploadPanel({
         <div className="empty-state">
           <h3>No imports yet</h3>
           <p>
-            Import schedules from XER (Primavera P6), Excel, or CSV files
+            Import schedules from XER (Primavera P6) or CSV files
             using the upload button above.
           </p>
         </div>
@@ -157,7 +194,27 @@ export function ImportUploadPanel({
                     {new Date(job.createdAt).toLocaleString()}
                   </span>
                 </div>
-                <span className="status-badge">{job.status}</span>
+                <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                  <span className="status-badge">{job.status}</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleDelete(job)}
+                    disabled={deletingId === job.id}
+                    style={{
+                      border: "1px solid #fecaca",
+                      background: "#ffffff",
+                      color: "#b91c1c",
+                      cursor: "pointer",
+                      fontSize: 12,
+                      fontWeight: 600,
+                      padding: "4px 10px",
+                      borderRadius: 6,
+                    }}
+                    title="Delete import"
+                  >
+                    {deletingId === job.id ? "Deleting..." : "Delete"}
+                  </button>
+                </div>
               </div>
               {job.status === "completed" && (
                 <p style={{ margin: "0.5rem 0 0", fontSize: "0.85rem" }}>

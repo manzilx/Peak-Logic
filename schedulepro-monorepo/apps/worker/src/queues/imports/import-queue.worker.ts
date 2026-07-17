@@ -195,7 +195,7 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
       throw new Error("CSV file must have a header row and at least one data row");
     }
 
-    const header = lines[0].split(",").map((h) => h.trim().toLowerCase());
+    const header = this.splitCsvLine(lines[0]).map((h) => h.trim().toLowerCase());
     const codeIdx = header.indexOf("code");
     const nameIdx = header.indexOf("name");
     const durationIdx = header.indexOf("duration");
@@ -208,7 +208,7 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
 
     const rows = lines.slice(1);
     const activities = rows.map((row) => {
-      const cols = row.split(",").map((c) => c.trim());
+      const cols = this.splitCsvLine(row).map((c) => c.trim());
       return {
         projectId,
         code: cols[codeIdx] ?? "",
@@ -226,10 +226,48 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
     return result.count;
   }
 
+  /**
+   * Split one CSV line on commas, honouring double-quoted fields so
+   * values like `"Excavate, backfill"` survive (Excel quotes any field
+   * containing a comma when exporting CSV). `""` inside a quoted field
+   * unescapes to `"`. For lines without quotes this is byte-identical
+   * to a plain split(","). Embedded newlines inside quoted fields are
+   * deliberately not supported.
+   */
+  private splitCsvLine(line: string): string[] {
+    const cols: string[] = [];
+    let current = "";
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (line[i + 1] === '"') {
+            current += '"';
+            i++;
+          } else {
+            inQuotes = false;
+          }
+        } else {
+          current += ch;
+        }
+      } else if (ch === '"' && current === "") {
+        inQuotes = true;
+      } else if (ch === ",") {
+        cols.push(current);
+        current = "";
+      } else {
+        current += ch;
+      }
+    }
+    cols.push(current);
+    return cols;
+  }
+
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   private async parseXlsx(projectId: string, fileBuffer: Buffer): Promise<number> {
     throw new Error(
-      "XLSX import requires the exceljs package. Install it and implement parseXlsx."
+      "Excel (.xlsx) import is not supported yet. Save the sheet as CSV and upload that instead."
     );
   }
 

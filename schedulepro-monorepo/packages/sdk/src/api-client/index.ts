@@ -327,6 +327,10 @@ export class ApiClient {
     return this.post("/imports", input);
   }
 
+  async deleteImportJob(id: string): Promise<void> {
+    return this.del(`/imports/${id}`);
+  }
+
   // ── Exports ───────────────────────────────────
 
   async listExportJobs(projectId: string): Promise<ExportJob[]> {
