@@ -315,8 +315,14 @@ export class ApiClient {
 
   // ── Imports ───────────────────────────────────
 
-  async listImportJobs(projectId: string): Promise<ImportJob[]> {
-    return this.get(`/imports?projectId=${encodeURIComponent(projectId)}`);
+  async listImportJobs(
+    projectId: string,
+    opts?: { page?: number; pageSize?: number }
+  ): Promise<ImportJob[]> {
+    const params = new URLSearchParams({ projectId });
+    if (opts?.page) params.set("page", String(opts.page));
+    if (opts?.pageSize) params.set("pageSize", String(opts.pageSize));
+    return this.get(`/imports?${params.toString()}`);
   }
 
   async getImportJob(id: string): Promise<ImportJob> {
