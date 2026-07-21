@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Query } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Param, Post, Query } from "@nestjs/common";
 
 import type { CreateImportJob } from "@schedulepro/contracts";
 
@@ -21,5 +21,10 @@ export class ImportsController {
   @Post()
   createImportJob(@Body() body: CreateImportJob) {
     return this.importsService.createJob(body);
+  }
+
+  @Delete(":id")
+  deleteImportJob(@Param("id") id: string) {
+    return this.importsService.deleteJob(id);
   }
 }

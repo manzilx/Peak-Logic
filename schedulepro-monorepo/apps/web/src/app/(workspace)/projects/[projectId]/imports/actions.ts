@@ -16,3 +16,8 @@ export async function createImportJobAction(input: {
   const api = getApiClient();
   return api.createImportJob(input);
 }
+
+export async function deleteImportJobAction(id: string) {
+  const api = getApiClient();
+  return api.deleteImportJob(id);
+}
