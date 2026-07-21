@@ -8,6 +8,7 @@ import {
   RUN_EXPORT_JOB
 } from "@schedulepro/contracts";
 import { prisma } from "@schedulepro/db";
+import { buildExportObjectKey, getStorage } from "@schedulepro/storage";
 
 import { RedisConnection } from "../../integrations/redis/redis.connection";
 import { JobProgressService } from "../../services/job-progress.service";
@@ -102,15 +103,29 @@ export class ExportQueueWorker implements OnModuleInit, OnModuleDestroy {
           throw new Error(`Unsupported export format: ${exportJob.format}`);
       }
 
-      // In production, upload to S3 and get a signed URL.
-      // For now, store as a data URI for small exports.
-      const dataUri = `data:${result.contentType};base64,${Buffer.from(result.content).toString("base64")}`;
+      // With object storage configured, upload and store an s3:// ref
+      // (the API presigns a GET URL on read). Otherwise — or if the
+      // upload fails — fall back to today's data URI, byte-identical.
+      const fileBuffer = Buffer.from(result.content);
+      let fileUrl = `data:${result.contentType};base64,${fileBuffer.toString("base64")}`;
+
+      const storage = getStorage((m) => this.logger.error(m));
+      if (storage) {
+        try {
+          const key = buildExportObjectKey(exportJob.projectId, exportJobId, exportJob.fileName);
+          fileUrl = await storage.putObject(key, fileBuffer, result.contentType);
+        } catch (error) {
+          this.logger.error(
+            `Export upload to object storage failed — falling back to data URI: ${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+      }
 
       await prisma.exportJob.update({
         where: { id: exportJobId },
         data: {
           status: "COMPLETED",
-          fileUrl: dataUri,
+          fileUrl,
           fileSize: result.size,
           finishedAt: new Date()
         }

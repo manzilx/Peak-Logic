@@ -15,6 +15,7 @@ import {
   type ActivityInput,
   type DependencyInput
 } from "@schedulepro/domain";
+import { getStorage, isStorageUrl } from "@schedulepro/storage";
 
 import { RedisConnection } from "../../integrations/redis/redis.connection";
 import { JobProgressService } from "../../services/job-progress.service";
@@ -103,6 +104,8 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
       }
     });
 
+    const storedFileUrl = importJob.fileUrl;
+
     try {
       let fileBuffer: Buffer;
 
@@ -110,6 +113,15 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
         // Data URI from API (base64-encoded file content)
         const base64 = importJob.fileUrl.split(",")[1];
         fileBuffer = Buffer.from(base64, "base64");
+      } else if (isStorageUrl(importJob.fileUrl)) {
+        // Object uploaded to S3/R2 by the API
+        const storage = getStorage((m) => this.logger.error(m));
+        if (!storage) {
+          throw new Error(
+            "Import file is in object storage (s3://) but this worker has no S3_* configuration — set S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY on the worker service"
+          );
+        }
+        fileBuffer = await storage.getObject(importJob.fileUrl);
       } else if (importJob.fileUrl.startsWith("file://")) {
         // Local file saved by the API
         const localPath = importJob.fileUrl.replace("file://", "");
@@ -193,6 +205,24 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
               : null
         }
       });
+
+      // Release the storage object only AFTER the COMPLETED write commits.
+      // If we deleted first and the write failed, the BullMQ retry (status
+      // still PROCESSING — the idempotency guard only catches COMPLETED)
+      // would re-run against a vanished blob and flip a successful import
+      // to FAILED. Delete-after-write merely risks an orphaned object.
+      if (isStorageUrl(storedFileUrl)) {
+        const storage = getStorage((m) => this.logger.error(m));
+        if (storage) {
+          try {
+            await storage.deleteObject(storedFileUrl);
+          } catch (error) {
+            this.logger.warn(
+              `Failed to delete import object ${storedFileUrl}: ${error instanceof Error ? error.message : String(error)}`
+            );
+          }
+        }
+      }
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Unexpected import error";
