@@ -7,6 +7,7 @@ import {
   createImportJobAction,
   deleteImportJobAction,
 } from "../../app/(workspace)/projects/[projectId]/imports/actions";
+import { MAX_IMPORT_FILE_BYTES } from "@schedulepro/contracts";
 
 interface ImportJobRow {
   id: string;
@@ -62,6 +63,14 @@ export function ImportUploadPanel({
         return;
       } else {
         setError(`Unsupported file format: .${ext}. Use CSV or XER.`);
+        setUploading(false);
+        return;
+      }
+
+      if (file.size > MAX_IMPORT_FILE_BYTES) {
+        setError(
+          `File is ${(file.size / (1024 * 1024)).toFixed(1)} MB — the import limit is ${MAX_IMPORT_FILE_BYTES / (1024 * 1024)} MB.`
+        );
         setUploading(false);
         return;
       }

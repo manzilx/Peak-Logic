@@ -19,11 +19,14 @@ const formatMap = {
 export class ImportsService {
   constructor(private readonly importQueueService: ImportQueueService) {}
 
-  async listJobs(projectId: string) {
+  async listJobs(projectId: string, page = 1, pageSize = 50) {
+    const take = Math.min(Math.max(pageSize, 1), 200);
+    const skip = (Math.max(page, 1) - 1) * take;
     const jobs = await prisma.importJob.findMany({
       where: { projectId },
       orderBy: { createdAt: "desc" },
-      take: 50,
+      take,
+      skip,
       // Deliberately exclude fileUrl — it holds the entire uploaded file
       // as a base64 data URI. No client reads it; only the worker does,
       // directly via Prisma.
@@ -101,6 +104,36 @@ export class ImportsService {
 
     if (!input.fileUrl && !input.fileContent) {
       throw new BadRequestException("Either fileUrl or fileContent (base64) is required");
+    }
+
+    if (input.format === "xlsx") {
+      throw new BadRequestException(
+        "Excel (.xlsx) import is not supported yet. Save the sheet as CSV and upload that instead."
+      );
+    }
+
+    if (input.fileContent) {
+      let prefix = Buffer.from(input.fileContent.slice(0, 16), "base64");
+      // Strip a UTF-8 BOM so it doesn't defeat the header checks below
+      if (prefix.length >= 3 && prefix[0] === 0xef && prefix[1] === 0xbb && prefix[2] === 0xbf) {
+        prefix = prefix.subarray(3);
+      }
+      if (prefix.length === 0) {
+        throw new BadRequestException("Uploaded file is empty");
+      }
+      if (input.format === "xer" && !prefix.toString("latin1").startsWith("ERMHDR")) {
+        throw new BadRequestException("Not a valid XER file (missing ERMHDR header)");
+      }
+      if (input.format === "csv") {
+        if (prefix[0] === 0x50 && prefix[1] === 0x4b && prefix[2] === 0x03 && prefix[3] === 0x04) {
+          throw new BadRequestException(
+            "This looks like an Excel/zip archive renamed to .csv — export as CSV first"
+          );
+        }
+        if (prefix.includes(0x00)) {
+          throw new BadRequestException("CSV file appears to be binary, not text");
+        }
+      }
     }
 
     const project = await prisma.project.findUnique({

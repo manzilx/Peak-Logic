@@ -36,6 +36,14 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Test
+        run: pnpm test
+        env:
+          # Dummy value — no connection is made. Guards that import
+          # @schedulepro/db must not fail PrismaClient construction in a
+          # service-less runner.
+          DATABASE_URL: "postgresql://ci:ci@localhost:5432/schedulepro"
+
   engine-parity:
     runs-on: ubuntu-latest
 

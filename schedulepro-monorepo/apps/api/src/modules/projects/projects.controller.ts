@@ -1,5 +1,6 @@
-import { Controller, Delete, Get, Param } from "@nestjs/common";
+import { Controller, Delete, Get, Param, Req } from "@nestjs/common";
 
+import type { Session } from "@schedulepro/contracts";
 import { ProjectsService } from "./projects.service";
 
 @Controller("projects")
@@ -7,8 +8,8 @@ export class ProjectsController {
   constructor(private readonly projectsService: ProjectsService) {}
 
   @Get()
-  getProjects() {
-    return this.projectsService.listProjects();
+  getProjects(@Req() request: { session: Session }) {
+    return this.projectsService.listProjects(request.session.organizationId);
   }
 
   @Get(":id")

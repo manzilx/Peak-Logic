@@ -18,6 +18,7 @@ import {
 
 import { RedisConnection } from "../../integrations/redis/redis.connection";
 import { JobProgressService } from "../../services/job-progress.service";
+import { parseCsvActivities } from "./csv";
 
 @Injectable()
 export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
@@ -81,6 +82,19 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
       throw new Error(`Import job ${importJobId} not found`);
     }
 
+    // Idempotency guard. A COMPLETED job has already had its activities
+    // created and its file blob released (fileUrl set to ""). If BullMQ
+    // re-delivers it — e.g. the worker died after the COMPLETED write but
+    // before acking — re-running would fall through to the remote-URL
+    // branch, fetch("") would throw, and the catch would overwrite a good
+    // terminal state with FAILED. Nothing left to do, so return.
+    if (importJob.status === "COMPLETED") {
+      this.logger.warn(
+        `Import job ${importJobId} is already COMPLETED — skipping re-delivery`
+      );
+      return;
+    }
+
     await prisma.importJob.update({
       where: { id: importJobId },
       data: {
@@ -111,14 +125,20 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
         fileBuffer = Buffer.from(await fileResponse.arrayBuffer());
       }
       let activitiesCreated = 0;
+      let csvSkippedDuplicates = 0;
+      let csvSkippedInvalid = 0;
 
       switch (importJob.format) {
-        case "CSV":
-          activitiesCreated = await this.parseCsv(
+        case "CSV": {
+          const csvResult = await this.parseCsv(
             importJob.projectId,
             fileBuffer
           );
+          activitiesCreated = csvResult.created;
+          csvSkippedDuplicates = csvResult.skippedDuplicates;
+          csvSkippedInvalid = csvResult.skippedInvalid;
           break;
+        }
         case "XLSX":
           activitiesCreated = await this.parseXlsx(
             importJob.projectId,
@@ -154,12 +174,23 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
         );
       }
 
+      const totalSkipped = csvSkippedDuplicates + csvSkippedInvalid;
+      const totalRows = activitiesCreated + totalSkipped;
+
       await prisma.importJob.update({
         where: { id: importJobId },
         data: {
           status: "COMPLETED",
           activitiesCreated,
-          finishedAt: new Date()
+          finishedAt: new Date(),
+          fileUrl: "",
+          // Always write errorLog: a retry that succeeds must clear the
+          // previous attempt's failure message, otherwise the job renders
+          // as COMPLETED while still showing a stale error in the UI.
+          errorLog:
+            totalSkipped > 0
+              ? `Warning: ${totalSkipped} of ${totalRows} data rows were not imported (${csvSkippedDuplicates} duplicate activity codes, ${csvSkippedInvalid} missing code/name).`
+              : null
         }
       });
     } catch (error) {
@@ -187,81 +218,27 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
   private async parseCsv(
     projectId: string,
     fileBuffer: Buffer
-  ): Promise<number> {
-    const text = fileBuffer.toString("utf-8");
-    const lines = text.split("\n").filter((l) => l.trim().length > 0);
+  ): Promise<{ created: number; skippedDuplicates: number; skippedInvalid: number }> {
+    const parsed = parseCsvActivities(fileBuffer.toString("utf-8"));
 
-    if (lines.length < 2) {
-      throw new Error("CSV file must have a header row and at least one data row");
-    }
-
-    const header = this.splitCsvLine(lines[0]).map((h) => h.trim().toLowerCase());
-    const codeIdx = header.indexOf("code");
-    const nameIdx = header.indexOf("name");
-    const durationIdx = header.indexOf("duration");
-
-    if (codeIdx === -1 || nameIdx === -1) {
-      throw new Error(
-        "CSV must have at minimum 'code' and 'name' columns"
-      );
-    }
-
-    const rows = lines.slice(1);
-    const activities = rows.map((row) => {
-      const cols = this.splitCsvLine(row).map((c) => c.trim());
-      return {
-        projectId,
-        code: cols[codeIdx] ?? "",
-        name: cols[nameIdx] ?? "",
-        duration: durationIdx !== -1 ? parseInt(cols[durationIdx], 10) || 0 : 0,
-        status: "NOT_STARTED" as const
-      };
-    });
+    const activities = parsed.rows.map((row) => ({
+      projectId,
+      code: row.code,
+      name: row.name,
+      duration: row.duration,
+      status: "NOT_STARTED" as const
+    }));
 
     const result = await prisma.activity.createMany({
       data: activities,
       skipDuplicates: true
     });
 
-    return result.count;
-  }
-
-  /**
-   * Split one CSV line on commas, honouring double-quoted fields so
-   * values like `"Excavate, backfill"` survive (Excel quotes any field
-   * containing a comma when exporting CSV). `""` inside a quoted field
-   * unescapes to `"`. For lines without quotes this is byte-identical
-   * to a plain split(","). Embedded newlines inside quoted fields are
-   * deliberately not supported.
-   */
-  private splitCsvLine(line: string): string[] {
-    const cols: string[] = [];
-    let current = "";
-    let inQuotes = false;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (inQuotes) {
-        if (ch === '"') {
-          if (line[i + 1] === '"') {
-            current += '"';
-            i++;
-          } else {
-            inQuotes = false;
-          }
-        } else {
-          current += ch;
-        }
-      } else if (ch === '"' && current === "") {
-        inQuotes = true;
-      } else if (ch === ",") {
-        cols.push(current);
-        current = "";
-      } else {
-        current += ch;
-      }
-    }
-    cols.push(current);
-    return cols;
+    return {
+      created: result.count,
+      skippedDuplicates: parsed.rows.length - result.count,
+      skippedInvalid: parsed.skippedInvalid
+    };
   }
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars

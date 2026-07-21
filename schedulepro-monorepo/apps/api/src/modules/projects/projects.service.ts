@@ -19,8 +19,9 @@ export class ProjectsService {
     });
   }
 
-  async listProjects() {
+  async listProjects(organizationId: string) {
     const projects = await prisma.project.findMany({
+      where: { organizationId },
       orderBy: { createdAt: "desc" }
     });
 

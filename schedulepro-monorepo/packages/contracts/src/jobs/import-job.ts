@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+export const MAX_IMPORT_FILE_BYTES = 20 * 1024 * 1024; // 20 MB
+export const MAX_IMPORT_FILE_BASE64_CHARS = Math.ceil(MAX_IMPORT_FILE_BYTES / 3) * 4 + 4;
+
 // ── Import Job Schemas ────────────────────────
 
 export const ImportFormatSchema = z.enum(["xer", "xlsx", "csv"]);
@@ -16,7 +19,10 @@ export const CreateImportJobSchema = z.object({
   format: ImportFormatSchema,
   fileName: z.string().min(1),
   fileUrl: z.string().optional(),
-  fileContent: z.string().optional()  // base64-encoded file content
+  fileContent: z.string()
+    .max(MAX_IMPORT_FILE_BASE64_CHARS, "File exceeds the 20 MB import limit")
+    .regex(/^[A-Za-z0-9+/]*={0,2}$/, "fileContent must be base64")
+    .optional()  // base64-encoded file content
 });
 
 export const ImportJobSchema = z.object({
