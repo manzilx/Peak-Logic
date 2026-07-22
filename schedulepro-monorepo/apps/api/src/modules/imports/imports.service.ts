@@ -151,12 +151,6 @@ export class ImportsService {
       }
     }
 
-    if (input.format === "xlsx") {
-      throw new BadRequestException(
-        "Excel (.xlsx) import is not supported yet. Save the sheet as CSV and upload that instead."
-      );
-    }
-
     if (input.fileContent) {
       let prefix = Buffer.from(input.fileContent.slice(0, 16), "base64");
       // Strip a UTF-8 BOM so it doesn't defeat the header checks below
@@ -168,6 +162,13 @@ export class ImportsService {
       }
       if (input.format === "xer" && !prefix.toString("latin1").startsWith("ERMHDR")) {
         throw new BadRequestException("Not a valid XER file (missing ERMHDR header)");
+      }
+      if (input.format === "xlsx") {
+        if (!(prefix[0] === 0x50 && prefix[1] === 0x4b && prefix[2] === 0x03 && prefix[3] === 0x04)) {
+          throw new BadRequestException(
+            "Not a valid .xlsx file (missing zip signature). If this is a legacy .xls file, save it as .xlsx first."
+          );
+        }
       }
       if (input.format === "csv") {
         if (prefix[0] === 0x50 && prefix[1] === 0x4b && prefix[2] === 0x03 && prefix[3] === 0x04) {

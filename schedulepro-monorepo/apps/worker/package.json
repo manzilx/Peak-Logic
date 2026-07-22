@@ -18,6 +18,7 @@
     "@schedulepro/domain": "workspace:*",
     "@schedulepro/storage": "workspace:*",
     "bullmq": "^5.58.5",
+    "exceljs": "4.4.0",
     "ioredis": "^5.7.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2"

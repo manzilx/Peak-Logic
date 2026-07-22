@@ -12,6 +12,7 @@ import { buildExportObjectKey, getStorage } from "@schedulepro/storage";
 
 import { RedisConnection } from "../../integrations/redis/redis.connection";
 import { JobProgressService } from "../../services/job-progress.service";
+import { buildActivitiesXlsx, XLSX_CONTENT_TYPE } from "./xlsx";
 
 @Injectable()
 export class ExportQueueWorker implements OnModuleInit, OnModuleDestroy {
@@ -84,7 +85,7 @@ export class ExportQueueWorker implements OnModuleInit, OnModuleDestroy {
     });
 
     try {
-      let result: { content: string; contentType: string; size: number };
+      let result: { content: string | Buffer; contentType: string; size: number };
 
       switch (exportJob.format) {
         case "CSV":
@@ -106,7 +107,8 @@ export class ExportQueueWorker implements OnModuleInit, OnModuleDestroy {
       // With object storage configured, upload and store an s3:// ref
       // (the API presigns a GET URL on read). Otherwise — or if the
       // upload fails — fall back to today's data URI, byte-identical.
-      const fileBuffer = Buffer.from(result.content);
+      const fileBuffer =
+        typeof result.content === "string" ? Buffer.from(result.content) : result.content;
       let fileUrl = `data:${result.contentType};base64,${fileBuffer.toString("base64")}`;
 
       const storage = getStorage((m) => this.logger.error(m));
@@ -240,11 +242,48 @@ export class ExportQueueWorker implements OnModuleInit, OnModuleDestroy {
     return { content, contentType: "application/json", size: content.length };
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  private async exportXlsx(projectId: string): Promise<{ content: string; contentType: string; size: number }> {
-    throw new Error(
-      "XLSX export requires the exceljs package. Install it and implement exportXlsx."
+  private async exportXlsx(
+    projectId: string
+  ): Promise<{ content: Buffer; contentType: string; size: number }> {
+    const [activities, dependencies] = await Promise.all([
+      prisma.activity.findMany({
+        where: { projectId },
+        orderBy: { code: "asc" },
+        include: { wbsNode: { select: { code: true } } }
+      }),
+      prisma.dependency.findMany({
+        where: { successor: { projectId } },
+        include: {
+          predecessor: { select: { code: true } },
+          successor: { select: { code: true } }
+        }
+      })
+    ]);
+
+    const { buffer, omittedLinks } = await buildActivitiesXlsx(
+      activities.map((a) => ({
+        code: a.code,
+        name: a.name,
+        duration: a.duration,
+        wbs: a.wbsNode?.code ?? ""
+      })),
+      dependencies.map((d) => ({
+        predecessorCode: d.predecessor.code,
+        successorCode: d.successor.code,
+        type: d.type.toLowerCase() as "fs" | "ss" | "ff" | "sf",
+        lagDays: d.lagDays
+      }))
     );
+
+    if (omittedLinks > 0) {
+      // Say it out loud: the spreadsheet is not a complete picture of the
+      // network, and re-importing it would not rebuild these links.
+      this.logger.warn(
+        `XLSX export for project ${projectId} omitted ${omittedLinks} link(s) whose predecessor code cannot be written as a predecessor token`
+      );
+    }
+
+    return { content: buffer, contentType: XLSX_CONTENT_TYPE, size: buffer.length };
   }
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
