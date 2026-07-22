@@ -9,6 +9,7 @@ COPY packages/contracts/package.json packages/contracts/
 COPY packages/db/package.json packages/db/
 COPY packages/domain/package.json packages/domain/
 COPY packages/config/package.json packages/config/
+COPY packages/storage/package.json packages/storage/
 RUN pnpm install --frozen-lockfile --filter @schedulepro/worker...
 
 # ── Copy source + prisma generate ──────────────
@@ -17,6 +18,7 @@ COPY packages/config packages/config
 COPY packages/contracts packages/contracts
 COPY packages/db packages/db
 COPY packages/domain packages/domain
+COPY packages/storage packages/storage
 COPY apps/worker apps/worker
 RUN pnpm --filter @schedulepro/db exec prisma generate
 
