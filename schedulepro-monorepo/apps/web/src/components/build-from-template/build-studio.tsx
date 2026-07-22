@@ -408,8 +408,47 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
     }
   }, [activities, dependencies, templateId, quality, apiClient, projectId, startDate, history]);
 
+  /** Throw the working draft away and leave an empty canvas.
+   *
+   *  Lives in the header so it's reachable from every tab. It used to be
+   *  the only discard, buried at the bottom of the Setup panel, which
+   *  meant anyone working in Refine had no visible way to clear a draft
+   *  they didn't want. Delegates to the blank seed so the emptied canvas
+   *  is indistinguishable from one created via "Start blank". */
+  const handleDiscard = useCallback(() => {
+    if (
+      !window.confirm(
+        "Discard this draft? The activities and links built here will be cleared and you'll get an empty canvas. Your project's committed schedule is not affected."
+      )
+    ) {
+      return;
+    }
+    try {
+      window.localStorage.removeItem(DRAFT_KEY(projectId));
+    } catch {
+      // Storage unavailable — the in-memory reset below still applies.
+    }
+    // handleSeed covers activities/dependencies/chat/history/revision;
+    // these are studio-level and it doesn't touch them.
+    setQuality(null);
+    setInspectorCode(null);
+    handleSeed("blank");
+    // handleSeed only names an *unnamed* draft, so on its own it would
+    // leave the discarded template's label behind — an empty canvas still
+    // called "Hydro Power Plant (EPC)", which then gets committed by
+    // Build into Project. Clear it so the user names their own schedule
+    // (the build payload sends undefined for an empty label).
+    setProjectName("");
+  }, [projectId, handleSeed]);
+
+  /** Drop all the way back to the template picker.
+   *
+   *  Distinct from handleDiscard: clearing `activities` to null un-seeds
+   *  the studio, which is the only thing that brings the SeedOverlay
+   *  back. Without this, discarding to an empty canvas would leave no
+   *  route to seeding a different template. */
   const handleReset = useCallback(() => {
-    if (!window.confirm("Discard this draft and start over?")) return;
+    if (!window.confirm("Start over and choose a different template?")) return;
     try {
       window.localStorage.removeItem(DRAFT_KEY(projectId));
     } catch {
@@ -553,6 +592,14 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
                 title={history.canRedo ? `Redo: ${history.redoLabel}` : "Nothing to redo"}
               >
                 ↪ Redo
+              </button>
+              <button
+                type="button"
+                onClick={handleDiscard}
+                style={discardBtnStyle}
+                title="Discard this draft and start from an empty canvas"
+              >
+                Discard draft
               </button>
             </>
           )}
@@ -762,8 +809,13 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
                 copilot's suggestions respect your constraints.
               </p>
               {seeded && (
-                <button type="button" onClick={handleReset} style={resetBtnStyle}>
-                  Discard draft &amp; reseed
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  style={resetBtnStyle}
+                  title="Clear this draft and go back to the template picker"
+                >
+                  Start over from a template…
                 </button>
               )}
             </div>
@@ -995,6 +1047,20 @@ const gradingChipStyle: React.CSSProperties = {
   cursor: "pointer",
   color: "#64748b",
   background: "#f1f5f9",
+};
+
+/** Header sibling of Undo/Redo — same metrics, danger colouring, since
+ *  it throws work away. Matches the destructive-button convention used
+ *  for Delete elsewhere in the app. */
+const discardBtnStyle: React.CSSProperties = {
+  padding: "5px 10px",
+  fontSize: "0.75rem",
+  fontWeight: 600,
+  borderRadius: 6,
+  border: "1px solid #fecaca",
+  background: "#ffffff",
+  color: "#b91c1c",
+  cursor: "pointer",
 };
 
 function undoBtnStyle(disabled: boolean): React.CSSProperties {
