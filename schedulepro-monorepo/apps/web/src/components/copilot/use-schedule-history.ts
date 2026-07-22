@@ -3,6 +3,9 @@
 import { useCallback, useRef, useState } from "react";
 
 import { ScheduleHistory } from "../../lib/schedule-generator/schedule-history";
+import type { HistoryEntry } from "../../lib/schedule-generator/schedule-history";
+
+export type { HistoryEntry };
 
 /**
  * Thin React wrapper over ScheduleHistory (the pure, tested core).
@@ -19,6 +22,8 @@ export function useScheduleHistory<T>(cap = 20): {
   undo(current: T): T | null;
   redo(current: T): T | null;
   clear(): void;
+  recentUndo(n: number): HistoryEntry<T>[];
+  restoreUndo(entries: ReadonlyArray<HistoryEntry<T>>): void;
 } {
   const historyRef = useRef<ScheduleHistory<T> | null>(null);
   if (historyRef.current === null) {
@@ -62,6 +67,19 @@ export function useScheduleHistory<T>(cap = 20): {
     bump();
   }, [h]);
 
+  const recentUndo = useCallback(
+    (n: number): HistoryEntry<T>[] => h.recentUndo(n),
+    [h]
+  );
+
+  const restoreUndo = useCallback(
+    (entries: ReadonlyArray<HistoryEntry<T>>) => {
+      h.restoreUndo(entries);
+      bump();
+    },
+    [h]
+  );
+
   return {
     canUndo: h.canUndo,
     canRedo: h.canRedo,
@@ -71,5 +89,7 @@ export function useScheduleHistory<T>(cap = 20): {
     undo,
     redo,
     clear,
+    recentUndo,
+    restoreUndo,
   };
 }

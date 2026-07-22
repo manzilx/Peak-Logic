@@ -29,7 +29,10 @@ import {
 } from "../copilot/refine-copilot";
 import { IssuesPanel } from "../copilot/issues-panel";
 import { buildFixInstruction } from "../copilot/quick-actions";
-import { useScheduleHistory } from "../copilot/use-schedule-history";
+import {
+  useScheduleHistory,
+  type HistoryEntry,
+} from "../copilot/use-schedule-history";
 import { ActivityEditor } from "./activity-editor";
 import { ActivityFlow, type FlowActivityCpm } from "./activity-flow";
 import { NodeInspector } from "../schedule-editor/node-inspector";
@@ -70,6 +73,13 @@ const DEV_HEADERS: Record<string, string> = {
 
 const DRAFT_KEY = (projectId: string) => `pl:bfs-studio:v1:${projectId}`;
 
+/** Snapshot shape recorded by this studio's undo/redo — must match the
+ *  T instantiated below via `useScheduleHistory<...>()`. */
+type ScheduleSnapshot = {
+  activities: InstantiatedActivity[];
+  dependencies: InstantiatedDependency[];
+};
+
 interface PersistedDraft {
   templateId: string | null;
   projectName: string;
@@ -80,13 +90,18 @@ interface PersistedDraft {
   /** Optional refine context — absent in older drafts. */
   durationMonths?: number;
   notes?: string;
+  /** Last few undo entries, oldest→newest — see the autosave effect
+   *  for why only 3 are kept. Absent in older drafts. */
+  history?: HistoryEntry<ScheduleSnapshot>[];
 }
 
 /** Minimal structural check on a restored draft's `activities` /
  *  `dependencies` — enough to guarantee mount-time reads
  *  (`activities.length`, `dependencies.map(d => d.type)`, etc.) don't
  *  throw on a malformed/stale localStorage payload. Failing this
- *  discards the WHOLE draft rather than partially trusting it. */
+ *  discards the WHOLE draft rather than partially trusting it.
+ *  `history` is checked separately (see `sanitizeHistory` below) since
+ *  a bad undo entry should only cost undo/redo, not the whole draft. */
 function isValidDraftShape(draft: PersistedDraft): boolean {
   if (draft.activities != null && !Array.isArray(draft.activities)) {
     return false;
@@ -104,6 +119,21 @@ function isValidDraftShape(draft: PersistedDraft): boolean {
   return true;
 }
 
+/** Drops a malformed `history` instead of failing the whole draft —
+ *  absent (older drafts) is fine; present-but-bad is just discarded. */
+function sanitizeHistory(
+  history: unknown
+): HistoryEntry<ScheduleSnapshot>[] | undefined {
+  const validEntry = (e: unknown): e is HistoryEntry<ScheduleSnapshot> =>
+    typeof e === "object" &&
+    e !== null &&
+    typeof (e as HistoryEntry<ScheduleSnapshot>).label === "string" &&
+    typeof (e as HistoryEntry<ScheduleSnapshot>).snapshot === "object" &&
+    (e as HistoryEntry<ScheduleSnapshot>).snapshot !== null;
+  if (!Array.isArray(history) || !history.every(validEntry)) return undefined;
+  return history;
+}
+
 function loadDraft(projectId: string): Partial<PersistedDraft> | null {
   if (typeof window === "undefined") return null;
   try {
@@ -111,6 +141,7 @@ function loadDraft(projectId: string): Partial<PersistedDraft> | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as PersistedDraft;
     if (!isValidDraftShape(parsed)) return null; // malformed shape — discard the whole draft
+    parsed.history = sanitizeHistory(parsed.history);
     return parsed;
   } catch {
     return null;
@@ -122,9 +153,17 @@ type LeftTab = "refine" | "issues" | "setup";
 interface BuildStudioProps {
   projectId: string;
   apiBaseUrl: string;
+  /** The project's real start date, if known. Seeds `startDate` when
+   *  there's no persisted draft — otherwise CPM anchors on today's
+   *  date, shifting every generated activity date. */
+  projectStartDate?: string | null;
 }
 
-export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
+export function BuildStudio({
+  projectId,
+  apiBaseUrl,
+  projectStartDate,
+}: BuildStudioProps) {
   const router = useRouter();
   const initial = useMemo(() => loadDraft(projectId) ?? {}, [projectId]);
 
@@ -132,8 +171,11 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
     initial.templateId ?? null
   );
   const [projectName, setProjectName] = useState(initial.projectName ?? "");
+  // Draft wins (explicit user edit), then the project's real start
+  // date, then today as a last resort — never anchor CPM on today
+  // when the project's actual start is known.
   const [startDate, setStartDate] = useState(
-    initial.startDate ?? new Date().toISOString().slice(0, 10)
+    initial.startDate ?? projectStartDate ?? new Date().toISOString().slice(0, 10)
   );
   const [durationMonths, setDurationMonths] = useState<number | undefined>(
     initial.durationMonths
@@ -173,10 +215,7 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
    *  so responsibility/constraints/description survive undo exactly.
    *  Manual table edits don't push entries; the two-way swap keeps
    *  them recoverable across an undo→redo round trip. */
-  const history = useScheduleHistory<{
-    activities: InstantiatedActivity[];
-    dependencies: InstantiatedDependency[];
-  }>();
+  const history = useScheduleHistory<ScheduleSnapshot>();
 
   const [building, setBuilding] = useState(false);
   const [buildResult, setBuildResult] = useState<BuildFromTemplateResult | null>(
@@ -191,29 +230,53 @@ export function BuildStudio({ projectId, apiBaseUrl }: BuildStudioProps) {
 
   const seeded = activities !== null;
 
+  // ── Restore persisted undo history (once) ──
+  // Chat already persists (see `initial.chat` above), so after a
+  // reload it still lists applied refines — without this, Undo/Redo
+  // stay disabled and look broken next to that chat history. Must
+  // only run on mount: restoreUndo() replaces the whole stack, so
+  // calling it again later would clobber live undo state.
+  useEffect(() => {
+    if (initial.history && initial.history.length > 0) {
+      history.restoreUndo(initial.history);
+    }
+  }, []);
+
   // ── Draft autosave ──
   useEffect(() => {
     const handle = window.setTimeout(() => {
+      const draft: PersistedDraft = {
+        templateId,
+        projectName,
+        startDate,
+        activities,
+        dependencies,
+        chat,
+        durationMonths,
+        notes,
+        // Snapshots are whole schedules and the storage quota is
+        // ~5MB, so only the most recent 3 undo entries are kept —
+        // enough to make Undo/Redo survive a reload without risking
+        // a write large enough to fail (see the retry below).
+        history: history.recentUndo(3),
+      };
       try {
-        window.localStorage.setItem(
-          DRAFT_KEY(projectId),
-          JSON.stringify({
-            templateId,
-            projectName,
-            startDate,
-            activities,
-            dependencies,
-            chat,
-            durationMonths,
-            notes,
-          } satisfies PersistedDraft)
-        );
+        window.localStorage.setItem(DRAFT_KEY(projectId), JSON.stringify(draft));
       } catch {
-        // storage unavailable — draft just won't survive refresh
+        // A failed write here would otherwise cost the user the
+        // WHOLE draft, not just history — retry once without it.
+        try {
+          window.localStorage.setItem(
+            DRAFT_KEY(projectId),
+            JSON.stringify({ ...draft, history: [] } satisfies PersistedDraft)
+          );
+        } catch {
+          // storage unavailable — draft just won't survive refresh
+        }
       }
     }, 400);
     return () => window.clearTimeout(handle);
-  }, [projectId, templateId, projectName, startDate, activities, dependencies, chat, durationMonths, notes]);
+  }, [projectId, templateId, projectName, startDate, activities, dependencies, chat, durationMonths, notes, history]);
 
   // ── Quality recompute whenever CPM or activities change ──
   useEffect(() => {
