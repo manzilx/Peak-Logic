@@ -16,6 +16,7 @@
     "@schedulepro/contracts": "workspace:*",
     "@schedulepro/db": "workspace:*",
     "@schedulepro/domain": "workspace:*",
+    "@schedulepro/storage": "workspace:*",
     "bullmq": "^5.58.5",
     "ioredis": "^5.7.0",
     "reflect-metadata": "^0.2.2",

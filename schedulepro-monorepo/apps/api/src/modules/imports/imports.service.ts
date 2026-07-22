@@ -1,4 +1,6 @@
-import { Injectable, NotFoundException, BadRequestException } from "@nestjs/common";
+import { randomUUID } from "node:crypto";
+
+import { Injectable, Logger, NotFoundException, BadRequestException } from "@nestjs/common";
 
 import {
   CreateImportJobSchema,
@@ -6,6 +8,7 @@ import {
   type CreateImportJob
 } from "@schedulepro/contracts";
 import { prisma } from "@schedulepro/db";
+import { buildImportObjectKey, getStorage, isStorageUrl } from "@schedulepro/storage";
 
 import { ImportQueueService } from "./import-queue.service";
 
@@ -17,6 +20,8 @@ const formatMap = {
 
 @Injectable()
 export class ImportsService {
+  private readonly logger = new Logger(ImportsService.name);
+
   constructor(private readonly importQueueService: ImportQueueService) {}
 
   async listJobs(projectId: string, page = 1, pageSize = 50) {
@@ -87,7 +92,7 @@ export class ImportsService {
   async deleteJob(id: string) {
     const job = await prisma.importJob.findUnique({
       where: { id },
-      select: { id: true }
+      select: { id: true, fileUrl: true }
     });
     if (!job) throw new NotFoundException(`Import job ${id} not found`);
 
@@ -97,6 +102,27 @@ export class ImportsService {
     await this.importQueueService.remove(id);
 
     await prisma.importJob.delete({ where: { id } });
+
+    // Best-effort: release the uploaded object (COMPLETED jobs already
+    // have fileUrl "" so this is a no-op for them). Row-first ordering:
+    // an orphaned object is recoverable via bucket lifecycle rules; a
+    // dangling row pointing at a deleted object is not.
+    if (isStorageUrl(job.fileUrl)) {
+      const storage = getStorage((m) => this.logger.error(m));
+      if (storage) {
+        await storage.deleteObject(job.fileUrl).catch((error: unknown) => {
+          this.logger.warn(
+            `Failed to delete import object ${job.fileUrl}: ${error instanceof Error ? error.message : String(error)}`
+          );
+        });
+      } else {
+        // The row referenced an object but this instance can't reach storage,
+        // so the object outlives its row. Say so — otherwise it leaks silently.
+        this.logger.warn(
+          `Import job ${id} referenced ${job.fileUrl} but object storage is not configured — the object was left behind`
+        );
+      }
+    }
   }
 
   async createJob(body: CreateImportJob) {
@@ -104,6 +130,25 @@ export class ImportsService {
 
     if (!input.fileUrl && !input.fileContent) {
       throw new BadRequestException("Either fileUrl or fileContent (base64) is required");
+    }
+
+    // A caller-supplied fileUrl is stored verbatim and later dereferenced by
+    // the worker, so its scheme decides what the worker's own credentials
+    // and filesystem get pointed at. Only plain remote URLs are acceptable:
+    //   s3://   would let a caller read or DELETE another tenant's object,
+    //           since the API's credentials cover the whole bucket.
+    //   file:// would read arbitrary files off the worker container.
+    //   data:   would smuggle content past the size and magic-byte checks
+    //           below, which only run on the fileContent path.
+    // The web client never sends fileUrl at all — it always uploads
+    // fileContent — so nothing legitimate is turned away here.
+    if (input.fileUrl) {
+      const scheme = input.fileUrl.slice(0, input.fileUrl.indexOf(":") + 1).toLowerCase();
+      if (scheme !== "http:" && scheme !== "https:") {
+        throw new BadRequestException(
+          "fileUrl must be an http(s) URL. Upload the file directly with fileContent instead."
+        );
+      }
     }
 
     if (input.format === "xlsx") {
@@ -145,14 +190,35 @@ export class ImportsService {
       throw new NotFoundException(`Project ${input.projectId} was not found`);
     }
 
-    // Store file content as data URI so the worker can access it
-    // (API and Worker run in separate containers with no shared filesystem)
+    // With object storage configured, upload the file and store an
+    // s3://bucket/key reference; otherwise store the file inline as a
+    // data URI (API and worker are separate containers with no shared
+    // filesystem — the DB or the bucket is the only shared medium).
     let fileUrl = input.fileUrl ?? "";
     if (input.fileContent) {
       const ext = input.fileName.split(".").pop()?.toLowerCase() ?? "bin";
       const mimeMap: Record<string, string> = { xer: "application/octet-stream", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", csv: "text/csv" };
       const mime = mimeMap[ext] ?? "application/octet-stream";
-      fileUrl = `data:${mime};base64,${input.fileContent}`;
+
+      const storage = getStorage((m) => this.logger.error(m));
+      let uploaded = false;
+      if (storage) {
+        try {
+          const key = buildImportObjectKey(input.projectId, randomUUID(), input.fileName);
+          fileUrl = await storage.putObject(key, Buffer.from(input.fileContent, "base64"), mime);
+          uploaded = true;
+        } catch (error) {
+          // Storage outage must not block imports: the worker resolves
+          // files by URL prefix, not by config, so a data-URI row is
+          // always processable.
+          this.logger.error(
+            `Object storage upload failed — falling back to data URI: ${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+      }
+      if (!uploaded) {
+        fileUrl = `data:${mime};base64,${input.fileContent}`;
+      }
     }
 
     const job = await prisma.importJob.create({

@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import { Injectable, Logger, NotFoundException } from "@nestjs/common";
 
 import {
   CreateExportJobSchema,
@@ -6,6 +6,7 @@ import {
   type CreateExportJob
 } from "@schedulepro/contracts";
 import { prisma } from "@schedulepro/db";
+import { getStorage, isStorageUrl } from "@schedulepro/storage";
 
 import { ExportQueueService } from "./export-queue.service";
 
@@ -18,7 +19,41 @@ const formatMap = {
 
 @Injectable()
 export class ExportsService {
+  private readonly logger = new Logger(ExportsService.name);
+
   constructor(private readonly exportQueueService: ExportQueueService) {}
+
+  /**
+   * Old rows hold data: URIs (returned untouched — backward compat is
+   * forever); new rows hold s3:// references that the browser cannot
+   * open, so we mint a presigned GET URL per read. Presigning is local
+   * crypto (no network), but if it fails we hide the link rather than
+   * 500 the whole jobs panel.
+   */
+  private async resolveFileUrl(
+    fileUrl: string | null,
+    fileName: string
+  ): Promise<string | null> {
+    if (!fileUrl || !isStorageUrl(fileUrl)) return fileUrl;
+    const storage = getStorage((m) => this.logger.error(m));
+    if (!storage) {
+      this.logger.error(
+        `Export file ${fileUrl} lives in object storage but the API has no S3_* configuration — download link suppressed`
+      );
+      return null;
+    }
+    try {
+      return await storage.presignGetUrl(fileUrl, {
+        expiresInSeconds: 3600,
+        downloadFileName: fileName
+      });
+    } catch (error) {
+      this.logger.error(
+        `Failed to presign ${fileUrl}: ${error instanceof Error ? error.message : String(error)}`
+      );
+      return null;
+    }
+  }
 
   async listJobs(projectId: string) {
     const jobs = await prisma.exportJob.findMany({
@@ -28,17 +63,19 @@ export class ExportsService {
     });
 
     return ExportJobSchema.array().parse(
-      jobs.map((j) => ({
-        id: j.id,
-        projectId: j.projectId,
-        format: j.format.toLowerCase(),
-        status: j.status.toLowerCase(),
-        fileName: j.fileName,
-        fileUrl: j.fileUrl,
-        fileSize: j.fileSize,
-        errorLog: j.errorLog,
-        createdAt: j.createdAt.toISOString()
-      }))
+      await Promise.all(
+        jobs.map(async (j) => ({
+          id: j.id,
+          projectId: j.projectId,
+          format: j.format.toLowerCase(),
+          status: j.status.toLowerCase(),
+          fileName: j.fileName,
+          fileUrl: await this.resolveFileUrl(j.fileUrl, j.fileName),
+          fileSize: j.fileSize,
+          errorLog: j.errorLog,
+          createdAt: j.createdAt.toISOString()
+        }))
+      )
     );
   }
 
@@ -52,7 +89,7 @@ export class ExportsService {
       format: job.format.toLowerCase(),
       status: job.status.toLowerCase(),
       fileName: job.fileName,
-      fileUrl: job.fileUrl,
+      fileUrl: await this.resolveFileUrl(job.fileUrl, job.fileName),
       fileSize: job.fileSize,
       errorLog: job.errorLog,
       createdAt: job.createdAt.toISOString()
@@ -104,7 +141,7 @@ export class ExportsService {
         format: input.format,
         status: failedJob.status.toLowerCase(),
         fileName: failedJob.fileName,
-        fileUrl: failedJob.fileUrl,
+        fileUrl: await this.resolveFileUrl(failedJob.fileUrl, failedJob.fileName),
         fileSize: failedJob.fileSize,
         errorLog: failedJob.errorLog,
         createdAt: failedJob.createdAt.toISOString()
@@ -117,7 +154,7 @@ export class ExportsService {
       format: input.format,
       status: job.status.toLowerCase(),
       fileName: job.fileName,
-      fileUrl: job.fileUrl,
+      fileUrl: await this.resolveFileUrl(job.fileUrl, job.fileName),
       fileSize: job.fileSize,
       errorLog: job.errorLog,
       createdAt: job.createdAt.toISOString()
