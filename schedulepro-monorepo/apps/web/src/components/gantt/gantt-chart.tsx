@@ -47,7 +47,13 @@ const HEADER_HEIGHT = 56;
 const LABEL_WIDTH = 420;
 const DAY_WIDTH = 4;
 const MILESTONE_SIZE = 14;
-const MAX_CANVAS_DIM = 32000; // Safe limit for all browsers
+// Max canvas dimension. Chrome and Safari refuse to render a canvas whose
+// width OR height exceeds 16384px (device pixels) — it silently comes back
+// blank, which is exactly what happened on 500+ activity schedules: 531
+// rows x 36px = ~19k px tall > the cap. The row-height compression and the
+// dpr downscale below both key off this value to stay in bounds, so it must
+// be the *real* limit, not the 32000 it used to claim was "safe".
+const MAX_CANVAS_DIM = 16384;
 
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
