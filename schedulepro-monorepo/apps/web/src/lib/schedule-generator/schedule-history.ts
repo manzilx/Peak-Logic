@@ -59,6 +59,30 @@ export class ScheduleHistory<T> {
     this.redoStack = [];
   }
 
+  /**
+   * The most recent `n` undo entries, oldest→newest, for persistence.
+   * Only a slice is returned: snapshots are whole schedules, so writing
+   * the full stack risks exceeding the storage quota and losing the
+   * entire draft. Redo is deliberately not persisted — it exists only
+   * relative to an in-session undo.
+   */
+  recentUndo(n: number): HistoryEntry<T>[] {
+    return n <= 0 ? [] : this.undoStack.slice(-n);
+  }
+
+  /**
+   * Seed the undo stack from persisted entries (oldest→newest), e.g. on
+   * draft restore. Replaces any existing stack and clears redo, so it is
+   * only safe immediately after construction.
+   */
+  restoreUndo(entries: ReadonlyArray<HistoryEntry<T>>): void {
+    this.undoStack = entries.slice(-this.cap).map((e) => ({
+      label: e.label,
+      snapshot: structuredClone(e.snapshot),
+    }));
+    this.redoStack = [];
+  }
+
   get canUndo(): boolean {
     return this.undoStack.length > 0;
   }

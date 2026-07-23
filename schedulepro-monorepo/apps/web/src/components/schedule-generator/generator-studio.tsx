@@ -33,7 +33,10 @@ import {
 } from "../copilot/refine-copilot";
 import { IssuesPanel } from "../copilot/issues-panel";
 import { buildFixInstruction } from "../copilot/quick-actions";
-import { useScheduleHistory } from "../copilot/use-schedule-history";
+import {
+  useScheduleHistory,
+  type HistoryEntry,
+} from "../copilot/use-schedule-history";
 import { ActivityFlow, type FlowActivityCpm } from "../build-from-template/activity-flow";
 import {
   ActivityEditor,
@@ -84,6 +87,9 @@ interface PersistedGenDraft {
   /** Optional — absent in older drafts. */
   durationMonths?: number;
   notes?: string;
+  /** Optional — only the most recent few undo entries (see the autosave
+   *  effect's comment for why it's capped). Absent in older drafts. */
+  history?: HistoryEntry<GeneratedSchedule>[];
 }
 
 /** Minimal structural check on a restored draft's `schedule` — just
@@ -108,6 +114,26 @@ function isValidDraftSchedule(schedule: unknown): schedule is GeneratedSchedule 
   );
 }
 
+/** Guards the persisted `history` field the same way `isValidDraftSchedule`
+ *  guards `schedule` — but a bad history is dropped, NOT treated as
+ *  invalidating the whole draft, since undo/redo is a convenience on top
+ *  of the schedule, not the schedule itself. */
+function isValidDraftHistory(
+  history: unknown
+): history is HistoryEntry<GeneratedSchedule>[] {
+  return (
+    Array.isArray(history) &&
+    history.every(
+      (e) =>
+        typeof e === "object" &&
+        e !== null &&
+        typeof (e as { label?: unknown }).label === "string" &&
+        typeof (e as { snapshot?: unknown }).snapshot === "object" &&
+        (e as { snapshot?: unknown }).snapshot !== null
+    )
+  );
+}
+
 function loadDraft(projectId: string): Partial<PersistedGenDraft> | null {
   if (typeof window === "undefined") return null;
   try {
@@ -116,6 +142,9 @@ function loadDraft(projectId: string): Partial<PersistedGenDraft> | null {
     const parsed = JSON.parse(raw) as PersistedGenDraft;
     if (parsed.schedule && !isValidDraftSchedule(parsed.schedule)) {
       return null; // malformed schedule — discard the whole draft
+    }
+    if (parsed.history && !isValidDraftHistory(parsed.history)) {
+      delete parsed.history; // malformed history — drop it, keep the rest
     }
     return parsed;
   } catch {
@@ -129,9 +158,17 @@ type LeftTab = "config" | "refine" | "issues";
 interface GeneratorStudioProps {
   projectId: string;
   apiBaseUrl: string;
+  /** The project's real start date — the sane default for a fresh
+   *  draft's CPM anchor. A persisted draft's own `startDate` always
+   *  wins (see the `startDate` state init below). */
+  projectStartDate?: string | null;
 }
 
-export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps) {
+export function GeneratorStudio({
+  projectId,
+  apiBaseUrl,
+  projectStartDate,
+}: GeneratorStudioProps) {
   const router = useRouter();
   const initial = useMemo(() => loadDraft(projectId) ?? {}, [projectId]);
 
@@ -153,7 +190,7 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
     initial.durationMonths ?? 36
   );
   const [startDate, setStartDate] = useState(
-    initial.startDate ?? new Date().toISOString().slice(0, 10)
+    initial.startDate ?? projectStartDate ?? new Date().toISOString().slice(0, 10)
   );
   const [notes, setNotes] = useState(initial.notes ?? "");
 
@@ -182,6 +219,16 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
   /** Undo/redo over refine-applies (snapshot per applied step). */
   const history = useScheduleHistory<GeneratedSchedule>();
 
+  // Seed the undo stack from the persisted draft — once, on mount, so a
+  // reload doesn't leave Undo/Redo looking broken while the chat still
+  // shows every applied refine. Must run only once: repeating this on
+  // every render would clobber live undo state built up afterward.
+  useEffect(() => {
+    if (initial.history && initial.history.length > 0) {
+      history.restoreUndo(initial.history);
+    }
+  }, []);
+
   // ── Table drawer state ──
   const [drawerOpen, setDrawerOpen] = useState(false);
   /** Activity code shown in the floating inspector; null = closed. */
@@ -205,24 +252,36 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
   // ── Draft autosave ──
   useEffect(() => {
     const handle = window.setTimeout(() => {
+      const draft: PersistedGenDraft = {
+        schedule,
+        chat,
+        projectName,
+        startDate,
+        durationMonths,
+        notes,
+        // Only the most recent 3 — snapshots are whole schedules and the
+        // localStorage quota is ~5MB; a failed write loses the entire
+        // draft, not just the history, so we keep this slice small.
+        history: history.recentUndo(3),
+      };
       try {
-        window.localStorage.setItem(
-          DRAFT_KEY(projectId),
-          JSON.stringify({
-            schedule,
-            chat,
-            projectName,
-            startDate,
-            durationMonths,
-            notes,
-          } satisfies PersistedGenDraft)
-        );
+        window.localStorage.setItem(DRAFT_KEY(projectId), JSON.stringify(draft));
       } catch {
-        // storage unavailable — draft just won't survive refresh
+        // Write failed — likely the history snapshots pushed it over
+        // quota. Retry once without them so an oversized history can
+        // never cost the user their schedule/chat.
+        try {
+          window.localStorage.setItem(
+            DRAFT_KEY(projectId),
+            JSON.stringify({ ...draft, history: [] })
+          );
+        } catch {
+          // storage unavailable — draft just won't survive refresh
+        }
       }
     }, 400);
     return () => window.clearTimeout(handle);
-  }, [projectId, schedule, chat, projectName, startDate, durationMonths, notes]);
+  }, [projectId, schedule, chat, projectName, startDate, durationMonths, notes, history]);
 
   // ── Inline CPM + DCMA grade on every schedule change ──
   useEffect(() => {
@@ -646,6 +705,14 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
               >
                 ↪ Redo
               </button>
+              <button
+                type="button"
+                onClick={handleDiscard}
+                style={discardHeaderBtnStyle}
+                title="Discard the generated schedule and start over"
+              >
+                Discard draft
+              </button>
             </>
           )}
           {cpmStatus === "engine" && projectFinish && (
@@ -747,7 +814,6 @@ export function GeneratorStudio({ projectId, apiBaseUrl }: GeneratorStudioProps)
               phase={phase}
               hasSchedule={schedule !== null}
               onGenerate={handleGenerate}
-              onDiscard={handleDiscard}
             />
           )}
 
@@ -1018,7 +1084,6 @@ function ConfigPanel(props: {
   phase: Phase;
   hasSchedule: boolean;
   onGenerate: () => void;
-  onDiscard: () => void;
 }) {
   const {
     selectedType,
@@ -1036,7 +1101,6 @@ function ConfigPanel(props: {
     phase,
     hasSchedule,
     onGenerate,
-    onDiscard,
   } = props;
 
   return (
@@ -1172,11 +1236,6 @@ function ConfigPanel(props: {
                 ? "↻ Regenerate (replaces current)"
                 : "⚡ Generate Schedule"}
           </button>
-          {hasSchedule && (
-            <button type="button" onClick={onDiscard} style={discardBtnStyle}>
-              Discard draft
-            </button>
-          )}
         </>
       )}
     </div>
@@ -1327,6 +1386,20 @@ function undoBtnStyle(disabled: boolean): React.CSSProperties {
     cursor: disabled ? "default" : "pointer",
   };
 }
+
+/** Header sibling of Undo/Redo — same metrics, danger colouring, since
+ *  it throws work away. Matches the destructive-button convention used
+ *  for Delete elsewhere in the app (mirrors Build Studio's header). */
+const discardHeaderBtnStyle: React.CSSProperties = {
+  padding: "5px 10px",
+  fontSize: "0.75rem",
+  fontWeight: 600,
+  borderRadius: 6,
+  border: "1px solid #fecaca",
+  background: "#ffffff",
+  color: "#b91c1c",
+  cursor: "pointer",
+};
 
 const exportBtnStyle: React.CSSProperties = {
   padding: "7px 16px",
@@ -1511,17 +1584,6 @@ const generateBtnStyle: React.CSSProperties = {
   fontWeight: 700,
   fontSize: "0.9rem",
   cursor: "pointer",
-};
-
-const discardBtnStyle: React.CSSProperties = {
-  padding: "7px 12px",
-  fontSize: "0.75rem",
-  borderRadius: 6,
-  border: "1px solid #fecaca",
-  background: "#fef2f2",
-  color: "#991b1b",
-  cursor: "pointer",
-  fontWeight: 600,
 };
 
 const graphPaneStyle: React.CSSProperties = {
