@@ -184,8 +184,15 @@ export class ActivitiesService {
       }>;
     }
   ) {
+    // Idempotent by (projectId, code): exporting a generated schedule into
+    // a project that already holds some of those codes — a re-export, or a
+    // project that isn't empty — must update in place, not 500 on the first
+    // collision. This mirrors the file-import worker, which upserts on the
+    // same `projectId_code` key (see import-queue.worker.ts). A plain
+    // `create` here failed the (projectId, code) unique constraint the
+    // moment any code already existed.
     return prisma.$transaction(async (tx) => {
-      // 1. Create WBS nodes, resolving parent references
+      // 1. WBS nodes, resolving parent references.
       const wbsCodeToId = new Map<string, string>();
 
       // Sort so parents come before children (by code depth)
@@ -198,19 +205,23 @@ export class ActivitiesService {
           ? wbsCodeToId.get(wbs.parentCode) ?? null
           : null;
 
-        const node = await tx.wBSNode.create({
-          data: {
+        // `update: {}` — never clobber an existing node's name/parent on
+        // re-export, matching the import worker's WBS upsert.
+        const node = await tx.wBSNode.upsert({
+          where: { projectId_code: { projectId, code: wbs.code } },
+          create: {
             projectId,
             code: wbs.code,
             name: wbs.name,
             parentId,
             sortOrder: wbsCodeToId.size
-          }
+          },
+          update: {}
         });
         wbsCodeToId.set(wbs.code, node.id);
       }
 
-      // 2. Create activities
+      // 2. Activities.
       const actCodeToId = new Map<string, string>();
 
       for (const act of data.activities) {
@@ -218,42 +229,71 @@ export class ActivitiesService {
         const isMilestone =
           act.activityType === "milestone" || act.duration === 0;
 
-        const activity = await tx.activity.create({
-          data: {
+        // Fields the generated schedule owns. `status` and progress live
+        // only on `create`: a re-export must not reset an activity that's
+        // already in progress back to NOT_STARTED — and the generator has
+        // no status to contribute anyway.
+        const editable = {
+          wbsId,
+          name: act.name,
+          duration: act.duration,
+          activityType: (isMilestone ? "MILESTONE" : "TASK") as
+            | "MILESTONE"
+            | "TASK",
+          description: act.description ?? undefined,
+          constraintType: act.constraintType
+            ? (act.constraintType.toUpperCase() as "ASAP")
+            : null,
+          constraintDate: act.constraintDate
+            ? new Date(`${act.constraintDate}T00:00:00Z`)
+            : null
+        };
+
+        const activity = await tx.activity.upsert({
+          where: { projectId_code: { projectId, code: act.code } },
+          create: {
             projectId,
-            wbsId,
             code: act.code,
-            name: act.name,
-            duration: act.duration,
-            activityType: isMilestone ? "MILESTONE" : "TASK",
             status: "NOT_STARTED",
-            description: act.description ?? undefined,
-            constraintType: act.constraintType
-              ? (act.constraintType.toUpperCase() as "ASAP")
-              : null,
-            constraintDate: act.constraintDate
-              ? new Date(`${act.constraintDate}T00:00:00Z`)
-              : null
-          }
+            ...editable
+          },
+          update: editable
         });
         actCodeToId.set(act.code, activity.id);
       }
 
-      // 3. Create dependencies
+      // 3. Dependencies. Dedup within the payload, then find-then-write so
+      // a pair that already exists is updated rather than duplicated —
+      // the schema's unique is (pred, succ, type, lag), so a plain create
+      // could add a second edge for the same pair with a different
+      // type/lag. One link per pair, last wins. Mirrors the worker.
       let depCount = 0;
+      const seenPairs = new Set<string>();
       for (const dep of data.dependencies) {
         const predecessorId = actCodeToId.get(dep.predecessorCode);
         const successorId = actCodeToId.get(dep.successorCode);
         if (!predecessorId || !successorId) continue;
 
-        await tx.dependency.create({
-          data: {
-            predecessorId,
-            successorId,
-            type: (dep.type?.toUpperCase() ?? "FS") as "FS",
-            lagDays: dep.lag ?? 0
-          }
+        const pairKey = `${predecessorId}->${successorId}`;
+        if (seenPairs.has(pairKey)) continue;
+        seenPairs.add(pairKey);
+
+        const type = (dep.type?.toUpperCase() ?? "FS") as "FS";
+        const lagDays = dep.lag ?? 0;
+
+        const existing = await tx.dependency.findFirst({
+          where: { predecessorId, successorId }
         });
+        if (existing) {
+          await tx.dependency.update({
+            where: { id: existing.id },
+            data: { type, lagDays }
+          });
+        } else {
+          await tx.dependency.create({
+            data: { predecessorId, successorId, type, lagDays }
+          });
+        }
         depCount++;
       }
 
