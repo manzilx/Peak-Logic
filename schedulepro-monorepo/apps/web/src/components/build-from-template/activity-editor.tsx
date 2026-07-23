@@ -6,6 +6,8 @@ import type { ApiClient } from "@schedulepro/sdk";
 import type { RunInlineCpmRequest } from "@schedulepro/contracts";
 import {
   computeCpm,
+  formatPredecessorText,
+  parsePredecessorText,
   type CpmActivityInput,
   type CpmDependencyInput,
   type InstantiatedActivity,
@@ -164,65 +166,13 @@ interface Row extends InstantiatedActivity {
   predecessorsText: string;
 }
 
-function depsToPredText(
-  code: string,
-  deps: InstantiatedDependency[]
-): string {
-  return deps
-    .filter((d) => d.successorCode === code)
-    .map((d) => {
-      const lag = d.lagDays === 0 ? "" : `${d.lagDays >= 0 ? "+" : ""}${d.lagDays}`;
-      const type = d.type === "fs" ? "" : `(${d.type.toUpperCase()})`;
-      return `${d.predecessorCode}${type}${lag}`;
-    })
-    .join(", ");
-}
-
-const PRED_RE = /^([A-Za-z0-9_-]+)(?:\(([A-Z]{2})\))?([+-]\d+)?$/;
-
-interface ParsedPredecessors {
-  deps: InstantiatedDependency[];
-  /** Tokens that failed regex parsing OR referenced a non-existent code. */
-  invalidTokens: string[];
-}
-
-function predTextToDeps(
-  successorCode: string,
-  text: string,
-  knownCodes?: Set<string>
-): ParsedPredecessors {
-  const result: ParsedPredecessors = { deps: [], invalidTokens: [] };
-  if (!text.trim()) return result;
-  for (const raw of text.split(",")) {
-    const token = raw.trim();
-    if (!token) continue;
-    const m = token.match(PRED_RE);
-    if (!m) {
-      result.invalidTokens.push(token);
-      continue;
-    }
-    const [, code, type, lag] = m;
-    if (knownCodes && !knownCodes.has(code)) {
-      result.invalidTokens.push(token);
-      continue;
-    }
-    result.deps.push({
-      predecessorCode: code,
-      successorCode,
-      type: (type?.toLowerCase() ?? "fs") as "fs" | "ss" | "ff" | "sf",
-      lagDays: lag ? parseInt(lag, 10) : 0,
-    });
-  }
-  return result;
-}
-
 function rowsFromState(
   activities: InstantiatedActivity[],
   dependencies: InstantiatedDependency[]
 ): Row[] {
   return activities.map((a) => ({
     ...a,
-    predecessorsText: depsToPredText(a.code, dependencies),
+    predecessorsText: formatPredecessorText(a.code, dependencies),
   }));
 }
 
@@ -267,7 +217,7 @@ export function ActivityEditor({
   const invalidByRow = useMemo(() => {
     const map = new Map<string, string[]>();
     for (const r of rows) {
-      const parsed = predTextToDeps(r.code, r.predecessorsText, codeSet);
+      const parsed = parsePredecessorText(r.code, r.predecessorsText, codeSet);
       if (parsed.invalidTokens.length > 0) {
         map.set(r.code, parsed.invalidTokens);
       }
@@ -278,7 +228,7 @@ export function ActivityEditor({
   const dependencies = useMemo<InstantiatedDependency[]>(() => {
     const out: InstantiatedDependency[] = [];
     for (const r of rows) {
-      const parsed = predTextToDeps(r.code, r.predecessorsText, codeSet);
+      const parsed = parsePredecessorText(r.code, r.predecessorsText, codeSet);
       out.push(...parsed.deps);
     }
     out.push(...extraDeps);
@@ -515,9 +465,9 @@ export function ActivityEditor({
     setRows((prev) =>
       prev.map((r) => ({
         ...r,
-        predecessorsText: depsToPredText(
+        predecessorsText: formatPredecessorText(
           r.code,
-          predTextToDeps(r.code, r.predecessorsText).deps.filter(
+          parsePredecessorText(r.code, r.predecessorsText).deps.filter(
             (d) => d.predecessorCode !== code
           )
         ),

@@ -52,17 +52,18 @@ export function ImportUploadPanel({
     try {
       // Determine format from extension
       const ext = file.name.split(".").pop()?.toLowerCase();
-      let format: "csv" | "xer";
+      let format: "csv" | "xer" | "xlsx";
       if (ext === "csv") format = "csv";
       else if (ext === "xer") format = "xer";
-      else if (ext === "xlsx" || ext === "xls") {
+      else if (ext === "xlsx") format = "xlsx";
+      else if (ext === "xls") {
         setError(
-          "Excel import is not supported yet. Save the sheet as CSV (File > Save As > CSV) and upload that instead."
+          "Legacy .xls is not supported — save as .xlsx (File > Save As > Excel Workbook) and upload that."
         );
         setUploading(false);
         return;
       } else {
-        setError(`Unsupported file format: .${ext}. Use CSV or XER.`);
+        setError(`Unsupported file format: .${ext}. Use CSV, XLSX, or XER.`);
         setUploading(false);
         return;
       }
@@ -148,13 +149,13 @@ export function ImportUploadPanel({
         <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
           <h3 style={{ margin: 0 }}>Upload Schedule File</h3>
           <p className="muted" style={{ margin: 0, fontSize: "0.85rem" }}>
-            Supported formats: CSV, XER (Primavera P6)
+            Supported formats: CSV, XLSX (Excel), XER (Primavera P6)
           </p>
           <div style={{ display: "flex", gap: "0.75rem", alignItems: "center" }}>
             <input
               ref={fileInputRef}
               type="file"
-              accept=".csv,.xer"
+              accept=".csv,.xer,.xlsx"
               onChange={onFileChange}
               style={{ display: "none" }}
               id="import-file-input"
@@ -187,7 +188,7 @@ export function ImportUploadPanel({
         <div className="empty-state">
           <h3>No imports yet</h3>
           <p>
-            Import schedules from XER (Primavera P6) or CSV files
+            Import schedules from XER (Primavera P6), XLSX, or CSV files
             using the upload button above.
           </p>
         </div>

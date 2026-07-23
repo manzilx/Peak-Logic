@@ -20,6 +20,7 @@ import { getStorage, isStorageUrl } from "@schedulepro/storage";
 import { RedisConnection } from "../../integrations/redis/redis.connection";
 import { JobProgressService } from "../../services/job-progress.service";
 import { parseCsvActivities } from "./csv";
+import { parseXlsxActivities } from "./xlsx";
 
 @Injectable()
 export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
@@ -139,6 +140,7 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
       let activitiesCreated = 0;
       let csvSkippedDuplicates = 0;
       let csvSkippedInvalid = 0;
+      let skippedDependencyTokens = 0;
 
       switch (importJob.format) {
         case "CSV": {
@@ -151,12 +153,17 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
           csvSkippedInvalid = csvResult.skippedInvalid;
           break;
         }
-        case "XLSX":
-          activitiesCreated = await this.parseXlsx(
+        case "XLSX": {
+          const xlsxResult = await this.parseXlsx(
             importJob.projectId,
             fileBuffer
           );
+          activitiesCreated = xlsxResult.created;
+          csvSkippedDuplicates = xlsxResult.skippedDuplicates;
+          csvSkippedInvalid = xlsxResult.skippedInvalid;
+          skippedDependencyTokens = xlsxResult.skippedDependencyTokens;
           break;
+        }
         case "XER":
           activitiesCreated = await this.parseXer(
             importJob.projectId,
@@ -189,6 +196,18 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
       const totalSkipped = csvSkippedDuplicates + csvSkippedInvalid;
       const totalRows = activitiesCreated + totalSkipped;
 
+      const warnings: string[] = [];
+      if (totalSkipped > 0) {
+        warnings.push(
+          `Warning: ${totalSkipped} of ${totalRows} data rows were not imported (${csvSkippedDuplicates} duplicate activity codes, ${csvSkippedInvalid} missing code/name).`
+        );
+      }
+      if (skippedDependencyTokens > 0) {
+        warnings.push(
+          `Warning: ${skippedDependencyTokens} predecessor reference(s) were skipped (invalid token, unknown code, or self-reference).`
+        );
+      }
+
       await prisma.importJob.update({
         where: { id: importJobId },
         data: {
@@ -199,10 +218,7 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
           // Always write errorLog: a retry that succeeds must clear the
           // previous attempt's failure message, otherwise the job renders
           // as COMPLETED while still showing a stale error in the UI.
-          errorLog:
-            totalSkipped > 0
-              ? `Warning: ${totalSkipped} of ${totalRows} data rows were not imported (${csvSkippedDuplicates} duplicate activity codes, ${csvSkippedInvalid} missing code/name).`
-              : null
+          errorLog: warnings.length > 0 ? warnings.join(" ") : null
         }
       });
 
@@ -271,11 +287,127 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  private async parseXlsx(projectId: string, fileBuffer: Buffer): Promise<number> {
-    throw new Error(
-      "Excel (.xlsx) import is not supported yet. Save the sheet as CSV and upload that instead."
+  private async parseXlsx(
+    projectId: string,
+    fileBuffer: Buffer
+  ): Promise<{
+    created: number;
+    skippedDuplicates: number;
+    skippedInvalid: number;
+    skippedDependencyTokens: number;
+  }> {
+    const parsed = await parseXlsxActivities(fileBuffer);
+
+    // ── WBS: upsert distinct non-empty codes. `update: {}` is deliberate —
+    // never clobber an existing node's name on re-import.
+    const wbsCodeToId = new Map<string, string>();
+    let wbsSortOrder = 0;
+    for (const row of parsed.rows) {
+      if (!row.wbs || wbsCodeToId.has(row.wbs)) continue;
+      const wbsNode = await prisma.wBSNode.upsert({
+        where: { projectId_code: { projectId, code: row.wbs } },
+        create: { projectId, code: row.wbs, name: row.wbs, sortOrder: wbsSortOrder++ },
+        update: {}
+      });
+      wbsCodeToId.set(row.wbs, wbsNode.id);
+    }
+
+    // ── Activities ──
+    const activities = parsed.rows.map((row) => ({
+      projectId,
+      code: row.code,
+      name: row.name,
+      duration: row.duration,
+      status: "NOT_STARTED" as const,
+      ...(row.wbs && wbsCodeToId.has(row.wbs) ? { wbsId: wbsCodeToId.get(row.wbs) } : {})
+    }));
+
+    const result = await prisma.activity.createMany({
+      data: activities,
+      skipDuplicates: true
+    });
+
+    // ── Resolve every project activity's code → id in one query. This is
+    // what makes forward references, references to duplicate-skipped rows,
+    // and references to pre-existing project activities all resolve.
+    const allActivities = await prisma.activity.findMany({
+      where: { projectId },
+      select: { id: true, code: true }
+    });
+    const codeToId = new Map(allActivities.map((a) => [a.code, a.id]));
+
+    // ── Dependencies ──
+    let skippedDependencyTokens = parsed.rows.reduce(
+      (n, r) => n + r.invalidTokens.length,
+      0
     );
+
+    // Pairs already written by THIS import. A second token for the same
+    // pair collapses onto the first (one link per pair), which is silent
+    // data loss unless we count it — an exported project with parallel
+    // links between two activities re-imports as one.
+    const writtenPairs = new Set<string>();
+
+    for (const row of parsed.rows) {
+      for (const dep of row.deps) {
+        const predecessorId = codeToId.get(dep.predecessorCode);
+        const successorId = codeToId.get(dep.successorCode);
+        if (!predecessorId || !successorId || predecessorId === successorId) {
+          skippedDependencyTokens++;
+          continue;
+        }
+
+        const type = dep.type.toUpperCase() as "FS" | "SS" | "FF" | "SF";
+        const lagDays = dep.lagDays;
+        const pairKey = `${predecessorId}->${successorId}`;
+        if (writtenPairs.has(pairKey)) {
+          skippedDependencyTokens++;
+          continue;
+        }
+        writtenPairs.add(pairKey);
+
+        // Use find-then-update, not createMany({skipDuplicates}): the unique
+        // constraint is (predecessorId, successorId, type, lagDays), not the
+        // pair, so createMany could create the same pair twice with
+        // different type/lag. This enforces one link per pair, last token
+        // wins — mirrors parseXer's TASKPRED handling.
+        //
+        // The write is guarded because the pair is NOT unique in the schema:
+        // the API can already have created two rows for one pair with
+        // different type/lag, and updating one onto the other's values
+        // violates the 4-column unique. That must cost one token, not the
+        // whole import — the activities are already committed by this point.
+        try {
+          const existing = await prisma.dependency.findFirst({
+            where: { predecessorId, successorId }
+          });
+          if (existing) {
+            await prisma.dependency.update({
+              where: { id: existing.id },
+              data: { type, lagDays }
+            });
+          } else {
+            await prisma.dependency.create({
+              data: { predecessorId, successorId, type, lagDays }
+            });
+          }
+        } catch (error) {
+          skippedDependencyTokens++;
+          this.logger.warn(
+            `Skipped predecessor ${dep.predecessorCode} -> ${dep.successorCode}: ${
+              error instanceof Error ? error.message : String(error)
+            }`
+          );
+        }
+      }
+    }
+
+    return {
+      created: result.count,
+      skippedDuplicates: parsed.rows.length - result.count,
+      skippedInvalid: parsed.skippedInvalid,
+      skippedDependencyTokens
+    };
   }
 
   private async parseXer(projectId: string, fileBuffer: Buffer, importJobId?: string): Promise<number> {
