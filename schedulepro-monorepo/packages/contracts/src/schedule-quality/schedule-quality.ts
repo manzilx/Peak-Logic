@@ -25,6 +25,11 @@ export const IssueCodeSchema = z.enum([
   "excessive_hard_constraints",
   "long_duration_activities",
   "dangling_activities",
+  // Emitted by the domain scorer whenever CPM hasn't run yet — which is
+  // every freshly imported project, since floats are null until the first
+  // compute job. Omitting it here made `ScheduleQualityReportSchema.parse`
+  // throw on read-back for exactly those reports.
+  "cpm_pending",
 ]);
 export type IssueCode = z.infer<typeof IssueCodeSchema>;
 

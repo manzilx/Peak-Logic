@@ -88,9 +88,12 @@ describe("hydro_power_project_epc — degraded pre-linkage", () => {
       codes.has("excessive_high_float"),
       `expected excessive_high_float in critical issues, got: ${[...codes].join(", ")}`
     );
+    // extreme_max_float is a single-activity spot check and caps at
+    // warning by design — one activity can't condemn a whole network.
+    // It must still be REPORTED; only its severity changed.
     assert.ok(
-      codes.has("extreme_max_float"),
-      `expected extreme_max_float in critical issues, got: ${[...codes].join(", ")}`
+      report.issues.some((i) => i.code === "extreme_max_float"),
+      "expected extreme_max_float to still be reported"
     );
     // At least one structural-defect issue must fire (open ends, dangling,
     // or low logic density). They're the strongest TIA-reliability signals.
@@ -120,7 +123,29 @@ describe("hydro_power_project_epc — degraded pre-linkage", () => {
     );
   });
 
-  it("score is 0 (floored)", () => {
-    assert.equal(report.score, 0);
+  it("scores deep into F without bottoming out", () => {
+    // Scoring is multiplicative, so the score asymptotes toward 0 and
+    // never actually lands there. That's the point: a comprehensively
+    // broken schedule must still be rankable against a merely bad one,
+    // which a hard floor at 0 made impossible.
+    assert.ok(
+      report.score > 0,
+      `expected a non-zero score, got ${report.score}`
+    );
+    assert.ok(
+      report.score < 40,
+      `expected an F-range score (<40), got ${report.score}`
+    );
+  });
+
+  it("scores strictly worse than the same schedule fully linked", () => {
+    const linked = assessScheduleQuality(
+      loadHydroFixture().activities,
+      loadHydroFixture().dependencies
+    );
+    assert.ok(
+      report.score < linked.score,
+      `degraded (${report.score}) should score below linked (${linked.score})`
+    );
   });
 });

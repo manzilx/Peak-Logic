@@ -64,7 +64,9 @@ describe("assessScheduleQuality — pre-linkage network", () => {
     assert.equal(r.grade, "F");
     assert.equal(r.hasCriticalIssues, true);
     assert.equal(r.tiaReliable, false);
-    assert.equal(r.score, 0); // score floored at 0 with this many issues
+    // Multiplicative scoring asymptotes toward 0 rather than clamping to
+    // it, so badly-broken schedules stay distinguishable from each other.
+    assert.ok(r.score > 0 && r.score < 40, `expected F-range score, got ${r.score}`);
   });
 
   it("flags the three headline issues from the user's screenshot", () => {

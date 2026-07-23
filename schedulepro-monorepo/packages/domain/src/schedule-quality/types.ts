@@ -47,6 +47,14 @@ export interface ScheduleQualityIssue {
     | "granularity";
   /** Number of activities that triggered the issue. */
   count: number;
+  /**
+   * 0..1 — how far past its threshold the measurement sits. 0 means the
+   * issue only just triggered, 1 means it's saturated. Scales the score
+   * deduction so a marginal defect and an egregious one of the same
+   * severity don't cost the same. Written into `issuesJson` by the API,
+   * but absent from the wire schema, so it's stripped on read-back.
+   */
+  magnitude: number;
   /** Up to 5 example activity IDs for the UI to link to. */
   exampleActivityIds: string[];
 }
