@@ -17,10 +17,21 @@ import {
 } from "@schedulepro/domain";
 import { getStorage, isStorageUrl } from "@schedulepro/storage";
 
+import {
+  fetchWithTimeout,
+  resolveTimeoutMs
+} from "../../common/http/fetch-with-timeout";
 import { RedisConnection } from "../../integrations/redis/redis.connection";
 import { JobProgressService } from "../../services/job-progress.service";
 import { parseCsvActivities } from "./csv";
 import { parseXlsxActivities } from "./xlsx";
+
+// Hard deadline for downloading a remote import file so a hung host can
+// never wedge the import worker forever. Overridable via env.
+const IMPORT_DOWNLOAD_TIMEOUT_MS = resolveTimeoutMs(
+  "IMPORT_DOWNLOAD_TIMEOUT_MS",
+  60000
+);
 
 @Injectable()
 export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
@@ -66,6 +77,14 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
         `import-failed:${error.message}`
       );
     });
+
+    this.worker.on("error", (e) =>
+      this.logger.error(`Import worker error: ${e.message}`, e.stack)
+    );
+
+    this.queueEvents.on("error", (e) =>
+      this.logger.error(`Import queue events error: ${e.message}`, e.stack)
+    );
 
     this.logger.log("Import queue worker booted");
   }
@@ -129,7 +148,11 @@ export class ImportQueueWorker implements OnModuleInit, OnModuleDestroy {
         fileBuffer = await readFile(localPath);
       } else {
         // Remote URL
-        const fileResponse = await fetch(importJob.fileUrl);
+        const fileResponse = await fetchWithTimeout(
+          importJob.fileUrl,
+          {},
+          IMPORT_DOWNLOAD_TIMEOUT_MS
+        );
         if (!fileResponse.ok) {
           throw new Error(
             `Failed to download file: ${fileResponse.status} ${fileResponse.statusText}`

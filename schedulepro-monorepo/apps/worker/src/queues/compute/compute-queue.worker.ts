@@ -70,8 +70,26 @@ export class ComputeQueueWorker implements OnModuleInit, OnModuleDestroy {
       );
     });
 
-    const health = await this.schedulerEngineClient.getHealth();
-    this.jobProgressService.report("worker-boot", `engine=${health.status}`);
+    this.worker.on("error", (e) =>
+      this.logger.error(`Compute worker error: ${e.message}`, e.stack)
+    );
+
+    this.queueEvents.on("error", (e) =>
+      this.logger.error(`Compute queue events error: ${e.message}`, e.stack)
+    );
+
+    // Remote-dependency probe — a down engine must not take the worker
+    // process down, so this is best-effort: warn and boot anyway. Jobs
+    // that need the engine will fail with a readable error until it's up.
+    try {
+      const health = await this.schedulerEngineClient.getHealth();
+      this.jobProgressService.report("worker-boot", `engine=${health.status}`);
+    } catch (err) {
+      this.logger.warn(
+        `Scheduler engine unreachable at boot (${err instanceof Error ? err.message : err}) — compute jobs will fail until it is up`
+      );
+    }
+
     this.logger.log("Compute queue worker booted");
   }
 

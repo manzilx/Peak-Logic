@@ -27,6 +27,7 @@ export class ImportQueueService implements OnModuleDestroy {
     await this.queue.add(RUN_IMPORT_JOB, parsed, {
       jobId: parsed.importJobId,
       attempts: 2,
+      backoff: { type: "exponential", delay: 10000 },
       removeOnComplete: 100,
       removeOnFail: 100
     });

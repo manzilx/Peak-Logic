@@ -27,6 +27,7 @@ export class ExportQueueService implements OnModuleDestroy {
     await this.queue.add(RUN_EXPORT_JOB, parsed, {
       jobId: parsed.exportJobId,
       attempts: 2,
+      backoff: { type: "exponential", delay: 5000 },
       removeOnComplete: 100,
       removeOnFail: 100
     });

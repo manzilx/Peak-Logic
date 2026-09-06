@@ -59,6 +59,14 @@ export class ExportQueueWorker implements OnModuleInit, OnModuleDestroy {
       );
     });
 
+    this.worker.on("error", (e) =>
+      this.logger.error(`Export worker error: ${e.message}`, e.stack)
+    );
+
+    this.queueEvents.on("error", (e) =>
+      this.logger.error(`Export queue events error: ${e.message}`, e.stack)
+    );
+
     this.logger.log("Export queue worker booted");
   }
 
