@@ -27,6 +27,7 @@ export class ComputeQueueService implements OnModuleDestroy {
     await this.queue.add(RUN_COMPUTE_JOB, parsed, {
       jobId: parsed.computeJobId,
       attempts: 3,
+      backoff: { type: "exponential", delay: 5000 },
       removeOnComplete: 100,
       removeOnFail: 100
     });

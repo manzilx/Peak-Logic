@@ -1,5 +1,10 @@
 import { Injectable, Logger } from "@nestjs/common";
 
+import {
+  fetchWithTimeout,
+  resolveTimeoutMs,
+} from "../../common/http/fetch-with-timeout";
+
 /**
  * Tiny synchronous CPM client for the build-from-template flow.
  *
@@ -27,14 +32,24 @@ export class BuildEngineClient {
   private readonly logger = new Logger(BuildEngineClient.name);
   private readonly baseUrl =
     process.env.SCHEDULER_ENGINE_URL ?? "http://localhost:8000";
+  // Request-bound in-line CPM: 60 s default so a hung engine can't wedge
+  // the build-from-template request forever.
+  private readonly inlineTimeoutMs = resolveTimeoutMs(
+    "ENGINE_INLINE_TIMEOUT_MS",
+    60000
+  );
 
   async runCpm(projectId: string): Promise<RunCpmResponse> {
     const url = `${this.baseUrl}/cpm/run`;
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ project_id: projectId }),
-    });
+    const response = await fetchWithTimeout(
+      url,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ project_id: projectId }),
+      },
+      this.inlineTimeoutMs
+    );
     if (!response.ok) {
       const errorBody = await response.text().catch(() => "<no body>");
       this.logger.error(`CPM ${url} → ${response.status}: ${errorBody}`);

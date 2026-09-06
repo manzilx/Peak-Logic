@@ -31,6 +31,7 @@ from datetime import date
 from typing import Dict, List, Optional
 
 import chromadb
+import httpx
 import voyageai
 from openai import OpenAI
 from sqlalchemy.orm import Session
@@ -47,10 +48,27 @@ from app.adapters.postgres_models import (
 
 logger = logging.getLogger(__name__)
 
+
+def _env_int(name: str, default: int) -> int:
+    """Parse an int env var, falling back to `default` on a bad value.
+
+    A typo like DEEPSEEK_TIMEOUT_SECONDS=18O must not crash the engine at
+    import — the TS side deliberately falls back rather than throwing, so
+    Python matches.
+    """
+    try:
+        return int(os.environ.get(name, str(default)))
+    except (ValueError, TypeError):
+        logger.warning("Invalid int for %s; falling back to %d", name, default)
+        return default
+
+
 # ── Config ────────────────────────────────────────────────────────
 
 VOYAGE_API_KEY = os.environ.get("VOYAGE_API_KEY", "")
 VOYAGE_MODEL = os.environ.get("VOYAGE_EMBED_MODEL", "voyage-3-lite")
+# Embeds are quick — a stuck request should surface fast, not hang a chat.
+VOYAGE_TIMEOUT_SECONDS = _env_int("VOYAGE_TIMEOUT_SECONDS", 30)
 
 DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
 DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
@@ -63,6 +81,10 @@ DEEPSEEK_GENERATION_MODEL = os.environ.get("DEEPSEEK_GENERATION_MODEL", "deepsee
 # for parity with the old three-tier config; no call site enables
 # thinking for it yet (see health.py) since none was wired up before.
 DEEPSEEK_REASONING_MODEL = os.environ.get("DEEPSEEK_REASONING_MODEL", "deepseek-v4-flash")
+# openai's read timeout applies BETWEEN stream chunks, not to the whole
+# stream — 180s is per-gap, correct for /ai/chat. generate-schedule uses
+# max_tokens=16000, so don't drop below ~120s.
+DEEPSEEK_TIMEOUT_SECONDS = _env_int("DEEPSEEK_TIMEOUT_SECONDS", 180)
 
 CHROMA_PERSIST_DIR = os.environ.get(
     "CHROMA_PERSIST_DIR",
@@ -79,7 +101,13 @@ _deepseek_client: Optional[OpenAI] = None
 def _get_voyage() -> voyageai.Client:
     global _voyage_client
     if _voyage_client is None:
-        _voyage_client = voyageai.Client(api_key=VOYAGE_API_KEY)
+        _voyage_client = voyageai.Client(
+            api_key=VOYAGE_API_KEY,
+            timeout=VOYAGE_TIMEOUT_SECONDS,
+            # Intentional retry policy (Voyage's default is 0): embeds are
+            # idempotent, so retrying guards transient failures.
+            max_retries=2,
+        )
     return _voyage_client
 
 
@@ -93,7 +121,12 @@ def _get_chroma() -> chromadb.PersistentClient:
 def _get_deepseek() -> OpenAI:
     global _deepseek_client
     if _deepseek_client is None:
-        _deepseek_client = OpenAI(api_key=DEEPSEEK_API_KEY, base_url=DEEPSEEK_BASE_URL)
+        _deepseek_client = OpenAI(
+            api_key=DEEPSEEK_API_KEY,
+            base_url=DEEPSEEK_BASE_URL,
+            timeout=httpx.Timeout(DEEPSEEK_TIMEOUT_SECONDS, connect=10.0),
+            max_retries=2,
+        )
     return _deepseek_client
 
 

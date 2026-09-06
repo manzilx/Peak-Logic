@@ -2,6 +2,11 @@ import { Injectable, Logger } from "@nestjs/common";
 
 import { HealthStatusSchema } from "@schedulepro/contracts";
 
+import {
+  fetchWithTimeout,
+  resolveTimeoutMs,
+} from "../../common/http/fetch-with-timeout";
+
 // ── API Response Types (snake_case from Python) ──
 
 interface RunCpmApiResponse {
@@ -123,16 +128,32 @@ export class SchedulerEngineClient {
   private readonly logger = new Logger(SchedulerEngineClient.name);
   private readonly baseUrl =
     process.env.SCHEDULER_ENGINE_URL ?? "http://localhost:8000";
+  // Compute posts (Monte Carlo, optioneering) run minutes. undici's global
+  // dispatcher caps the response-header wait at ~300s (headersTimeout default
+  // 300000), so we default just under that and clamp the effective value to
+  // 295000: our AbortSignal.timeout then wins and surfaces a clean
+  // FetchTimeoutError instead of an unmapped HeadersTimeoutError. Raising the
+  // ceiling past ~5 min would need setGlobalDispatcher(new Agent({
+  // headersTimeout: 0, bodyTimeout: 0 })) — deferred as an enhancement, not
+  // this pass.
+  private readonly computeTimeoutMs = Math.min(
+    resolveTimeoutMs("ENGINE_COMPUTE_TIMEOUT_MS", 290000),
+    295000
+  );
 
   private async post<T>(path: string, body: Record<string, unknown>): Promise<T> {
     const url = `${this.baseUrl}${path}`;
     this.logger.debug(`POST ${url} body=${JSON.stringify(body)}`);
 
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body)
-    });
+    const response = await fetchWithTimeout(
+      url,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      },
+      this.computeTimeoutMs
+    );
 
     if (!response.ok) {
       const errorBody = await response.text().catch(() => "<no body>");
@@ -148,7 +169,11 @@ export class SchedulerEngineClient {
   }
 
   async getHealth() {
-    const response = await fetch(`${this.baseUrl}/health`);
+    // Parse the body regardless of HTTP status — the engine returns 503
+    // with a valid { status: "down" } body that we must read as down. 8s
+    // clears the engine's own 5s DB-connect probe, so a DB-down engine is
+    // read as 503/down rather than misreported "unreachable".
+    const response = await fetchWithTimeout(`${this.baseUrl}/health`, {}, 8000);
     const payload = await response.json();
     return HealthStatusSchema.parse(payload);
   }

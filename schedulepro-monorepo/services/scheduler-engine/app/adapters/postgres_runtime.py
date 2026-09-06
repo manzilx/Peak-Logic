@@ -5,11 +5,27 @@ activity dates directly.
 
 from __future__ import annotations
 
+import logging
 import os
 from functools import lru_cache
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+
+logger = logging.getLogger(__name__)
+
+
+def _env_int(name: str, default: int) -> int:
+    """Parse an int env var, falling back to `default` on a bad value.
+
+    A typo must not crash every session-factory call — the TS side
+    deliberately falls back rather than throwing, so Python matches.
+    """
+    try:
+        return int(os.environ.get(name, str(default)))
+    except (ValueError, TypeError):
+        logger.warning("Invalid int for %s; falling back to %d", name, default)
+        return default
 
 
 @lru_cache(maxsize=1)
@@ -18,5 +34,10 @@ def postgres_session_factory():
         "DATABASE_URL",
         "postgresql://schedulepro:schedulepro@localhost:5432/schedulepro",
     )
-    engine = create_engine(database_url, echo=False, pool_pre_ping=True)
+    engine = create_engine(
+        database_url,
+        echo=False,
+        pool_pre_ping=True,
+        connect_args={"connect_timeout": _env_int("DB_CONNECT_TIMEOUT_SECONDS", 5)},
+    )
     return sessionmaker(bind=engine)
