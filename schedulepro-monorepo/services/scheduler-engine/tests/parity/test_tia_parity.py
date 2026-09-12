@@ -20,12 +20,22 @@ from app.services.postgres_tia_service import run_tia_postgres
 from tests.parity.conftest import load_fixture
 
 
-@pytest.fixture
-def tia_result(monkeypatch, session_factory, tia_session):
-    """Run the TIA once against the fixture-loaded in-memory database."""
+@pytest.fixture(params=[True, False], ids=["anchor_on", "anchor_off"])
+def tia_result(request, monkeypatch, session_factory, tia_session):
+    """Run the TIA once against the fixture-loaded in-memory database.
+
+    Run twice, once with the DB-float anchoring heuristics on (the
+    production default) and once with them off. This scenario's stored
+    floats agree with the in-memory CPM, so the two modes must produce
+    identical numbers — if they ever diverge here, the heuristics are
+    changing results they have no business changing.
+    """
     monkeypatch.setattr(
         "app.services.postgres_tia_service.postgres_session_factory",
         lambda: session_factory,
+    )
+    monkeypatch.setattr(
+        "app.services.postgres_tia_service.TIA_DB_FLOAT_ANCHOR", request.param
     )
     return run_tia_postgres(RunTiaRequest(project_id="4"))
 
@@ -56,6 +66,7 @@ class TestTiaBasicScenario:
         expected_impact = load_fixture("tia_scenario")["expected"]["tia"]["delay_impacts"][0]
         impact = tia_result.delay_impacts[0]
 
+        assert impact.delay_event_id == "1"  # the fixture event's own id
         assert impact.delay_event_name == expected_impact["delay_event_name"]
         assert impact.impact_days == expected_impact["impact_days"]
         assert impact.was_critical is True
@@ -80,3 +91,12 @@ class TestTiaBasicScenario:
     def test_data_date_source(self, tia_result):
         """No actuals and no Project.dataDate — the TIA falls back to today."""
         assert tia_result.data_date_source == "today"
+
+    def test_no_db_anchor_override_warning(self, tia_result):
+        """The DB-anchored residual must not override the CPM here.
+
+        A single duration extension on a critical activity gives a
+        residual of 0 against a CPM finish delta of 10 — the anchor has
+        nothing to add, so it must stay silent.
+        """
+        assert [w for w in tia_result.warnings if "overrode" in w] == []

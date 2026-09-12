@@ -55,7 +55,10 @@ class ActivityImpact(BaseModel):
 
 
 class DelayImpactResponse(BaseModel):
-    delay_event_id: int
+    # The DelayEvent's own CUID (Postgres ids are strings, not ints) — the
+    # response used to hardcode 0 here, so a client had no way to link an
+    # impact row back to the event it came from.
+    delay_event_id: str
     delay_event_name: str
     responsibility: str
     category: str

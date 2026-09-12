@@ -20,6 +20,7 @@ Malmaison approach for concurrent delays:
 from __future__ import annotations
 
 import logging
+import os
 from copy import deepcopy
 from datetime import date
 from typing import Dict, List, Optional, Set
@@ -52,6 +53,18 @@ from app.services.project_loader import load_project_data as _load_project_data
 
 
 CURRENT_SCHEDULE_SENTINEL = "__CURRENT__"
+
+# Master switch for the DB-float "anchoring" heuristics — the blocks that
+# override the in-memory CPM's float/criticality with P6's stored values,
+# derive impact from a DB-anchored residual instead of the CPM finish
+# delta, and project the finish push onto DB-critical activities the CPM
+# left alone. They exist because the in-memory CPM diverges from P6 on
+# real imports (see the HYDRO_EPC case documented at each site), but they
+# make the engine's own arithmetic invisible. Default ON (unchanged
+# behaviour); set TIA_DB_FLOAT_ANCHOR=0 to run pure CPM and compare.
+TIA_DB_FLOAT_ANCHOR: bool = os.environ.get(
+    "TIA_DB_FLOAT_ANCHOR", "1"
+).lower() not in ("0", "false", "off")
 
 
 def _load_baseline_activities(
@@ -340,27 +353,40 @@ def _apply_delay_to_activities(
                 act["plannedStart"] = new_start
 
 
+def _event_span(
+    ev: dict, cal_cache=None, cal_id: Optional[str] = None
+) -> tuple[int, int]:
+    """Half-open ``[start, end)`` ordinal span of a delay event.
+
+    Without a calendar cache the end is plain calendar-day arithmetic
+    (start + durationDays), which is what concurrency detection has
+    always used. With one, the duration is walked in WORKING days — a
+    2d delay starting on a Friday runs to Tuesday, not Sunday — so two
+    events separated by a weekend are correctly seen as concurrent.
+    """
+    start = ev["startDate"]
+    if isinstance(start, str):
+        start = date.fromisoformat(start)
+    duration = ev["durationDays"]
+    if cal_cache is not None:
+        return start.toordinal(), cal_cache.add_days(start, duration, cal_id).toordinal()
+    return start.toordinal(), start.toordinal() + duration
+
+
 def _detect_concurrency(
-    events: List[dict], current_idx: int
+    events: List[dict], current_idx: int, cal_cache=None, cal_id: Optional[str] = None
 ) -> List[str]:
     """Find delay events that overlap in time with the current one (Malmaison)."""
-    current = events[current_idx]
-    c_start = current["startDate"]
-    if isinstance(c_start, str):
-        c_start = date.fromisoformat(c_start)
-    c_end_ord = c_start.toordinal() + current["durationDays"]
+    c_start_ord, c_end_ord = _event_span(events[current_idx], cal_cache, cal_id)
 
     concurrent = []
     for i, ev in enumerate(events):
         if i == current_idx:
             continue
-        ev_start = ev["startDate"]
-        if isinstance(ev_start, str):
-            ev_start = date.fromisoformat(ev_start)
-        ev_end_ord = ev_start.toordinal() + ev["durationDays"]
+        ev_start_ord, ev_end_ord = _event_span(ev, cal_cache, cal_id)
 
         # Check overlap
-        if ev_start.toordinal() < c_end_ord and ev_end_ord > c_start.toordinal():
+        if ev_start_ord < c_end_ord and ev_end_ord > c_start_ord:
             concurrent.append(ev["name"])
 
     return concurrent
@@ -375,11 +401,21 @@ def _validate_events(events: List[dict]) -> tuple[List[dict], List[str]]:
     bare `status="failed"` with no hint which event was broken.
     Non-positive durations were similarly undefined. Skipped events are
     reported in RunTiaResponse.warnings so nothing disappears silently.
+
+    REJECTED events are dropped for a different reason: the run loads
+    every event on the project, so an event the team explicitly threw
+    out still inflated the EOT. DRAFT and APPROVED events both stay —
+    a TIA on drafts is the point of running one.
     """
     valid: List[dict] = []
     warnings: List[str] = []
     for ev in events:
-        if ev.get("startDate") is None:
+        if (ev.get("status") or "").upper() == "REJECTED":
+            warnings.append(
+                f'Delay event "{ev["name"]}" was skipped — its status is '
+                "REJECTED."
+            )
+        elif ev.get("startDate") is None:
             warnings.append(
                 f'Delay event "{ev["name"]}" was skipped — it has no start date. '
                 "Set a start date to include it in the analysis."
@@ -395,7 +431,11 @@ def _validate_events(events: List[dict]) -> tuple[List[dict], List[str]]:
 
 
 def _classify_entitlement(
-    events: List[dict], current_idx: int, impact_days: int
+    events: List[dict],
+    current_idx: int,
+    impact_days: int,
+    cal_cache=None,
+    cal_id: Optional[str] = None,
 ) -> tuple[int, bool, str]:
     """EOT entitlement + Malmaison concurrency classification for one event.
 
@@ -407,7 +447,7 @@ def _classify_entitlement(
     """
     event = events[current_idx]
     resp = event["responsibility"]
-    concurrent = _detect_concurrency(events, current_idx)
+    concurrent = _detect_concurrency(events, current_idx, cal_cache, cal_id)
 
     # EOT entitlement per SCL Protocol.
     if resp == "EMPLOYER":
@@ -422,19 +462,15 @@ def _classify_entitlement(
         # Neutral/force majeure — EOT per contract terms.
         eot_entitled = impact_days
 
-    # Concurrent employer delay check (Malmaison dominant cause).
+    # Concurrent employer delay check (Malmaison dominant cause). Same
+    # half-open [start, end) overlap rule as _detect_concurrency, so it
+    # shares the span helper rather than repeating the arithmetic.
     concurrent_employer = False
-    ev_start = event["startDate"]
-    if isinstance(ev_start, str):
-        ev_start = date.fromisoformat(ev_start)
-    ev_end = ev_start.toordinal() + event["durationDays"]
+    ev_start_ord, ev_end_ord = _event_span(event, cal_cache, cal_id)
     for ci, cev in enumerate(events):
         if ci != current_idx and cev["responsibility"] == "EMPLOYER":
-            cev_start = cev["startDate"]
-            if isinstance(cev_start, str):
-                cev_start = date.fromisoformat(cev_start)
-            cev_end = cev_start.toordinal() + cev["durationDays"]
-            if cev_start.toordinal() < ev_end and cev_end > ev_start.toordinal():
+            cev_start_ord, cev_end_ord = _event_span(cev, cal_cache, cal_id)
+            if cev_start_ord < ev_end_ord and cev_end_ord > ev_start_ord:
                 concurrent_employer = True
                 break
 
@@ -635,6 +671,11 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
     factory = postgres_session_factory()
     session = factory()
 
+    # Declared out here so the failure paths below can still report the
+    # non-fatal warnings collected before the run went wrong — a failed
+    # TIA used to drop every skipped-event message on the floor.
+    event_warnings: List[str] = []
+
     try:
         # Load all project data
         data = _load_project_data(session, payload.project_id)
@@ -729,6 +770,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 project_id=payload.project_id,
                 status="failed",
                 errors=baseline_cpm.errors,
+                warnings=event_warnings,
             )
 
         # ── Reconcile baseline_cpm with the DB's stored totalFloat /
@@ -744,14 +786,17 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
         # `total_float` and `is_critical` maps with DB values where
         # available; downstream code (per-event impact, residual
         # delay, EOT calc) reads from these maps.
-        for a in baseline_activities:
-            aid = a["id"]
-            db_tf = a.get("totalFloat")
-            if db_tf is not None:
-                baseline_cpm.total_float[aid] = int(db_tf)
-                baseline_cpm.is_critical[aid] = (
-                    int(db_tf) <= 0 or bool(a.get("isCritical"))
-                )
+        # Gated on TIA_DB_FLOAT_ANCHOR — with the switch off the CPM's
+        # own backward pass stands.
+        if TIA_DB_FLOAT_ANCHOR:
+            for a in baseline_activities:
+                aid = a["id"]
+                db_tf = a.get("totalFloat")
+                if db_tf is not None:
+                    baseline_cpm.total_float[aid] = int(db_tf)
+                    baseline_cpm.is_critical[aid] = (
+                        int(db_tf) <= 0 or bool(a.get("isCritical"))
+                    )
 
         baseline_finish = baseline_cpm.project_finish
 
@@ -849,24 +894,27 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             # This keeps the downstream code (residual delay, EOT calc,
             # per-activity bucket classification) working with values
             # that match P6 + the actual movement the CPM computed.
-            for a in current_activities:
-                aid = a["id"]
-                pre_es = pre_cpm.early_start.get(aid)
-                post_es = post_cpm.early_start.get(aid)
-                pre_tf = pre_cpm.total_float.get(aid, 0)
-                if pre_es and post_es:
-                    cid = a.get("calendarId")
-                    try:
-                        if post_es > pre_es:
-                            shift_d = cal_cache.days_between(pre_es, post_es, cid)
-                        elif post_es < pre_es:
-                            shift_d = -cal_cache.days_between(post_es, pre_es, cid)
-                        else:
+            # Gated on TIA_DB_FLOAT_ANCHOR — off, post_cpm keeps the
+            # floats its own backward pass produced.
+            if TIA_DB_FLOAT_ANCHOR:
+                for a in current_activities:
+                    aid = a["id"]
+                    pre_es = pre_cpm.early_start.get(aid)
+                    post_es = post_cpm.early_start.get(aid)
+                    pre_tf = pre_cpm.total_float.get(aid, 0)
+                    if pre_es and post_es:
+                        cid = a.get("calendarId")
+                        try:
+                            if post_es > pre_es:
+                                shift_d = cal_cache.days_between(pre_es, post_es, cid)
+                            elif post_es < pre_es:
+                                shift_d = -cal_cache.days_between(post_es, pre_es, cid)
+                            else:
+                                shift_d = 0
+                        except Exception:
                             shift_d = 0
-                    except Exception:
-                        shift_d = 0
-                    post_cpm.total_float[aid] = max(0, pre_tf - shift_d)
-                    post_cpm.is_critical[aid] = post_cpm.total_float[aid] <= 0
+                        post_cpm.total_float[aid] = max(0, pre_tf - shift_d)
+                        post_cpm.is_critical[aid] = post_cpm.total_float[aid] <= 0
 
             prev_cpm = post_cpm
 
@@ -881,34 +929,37 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             # the activity's pre-state float (per the DB-anchored map we
             # populated above). For a critical activity (TF=0), residual =
             # moved_days. That's the EOT.
+            # Gated on TIA_DB_FLOAT_ANCHOR — off, the residual stays 0 and
+            # impact is the CPM's own finish delta (below).
             cascade_residual = 0
-            for aid in affected_ids:
-                pre_es = pre_cpm.early_start.get(aid)
-                post_es = post_cpm.early_start.get(aid)
-                if not pre_es or not post_es:
-                    continue
-                cid = next(
-                    (a.get("calendarId") for a in current_activities if a["id"] == aid),
-                    None,
-                )
-                try:
-                    if post_es > pre_es:
-                        moved = cal_cache.days_between(pre_es, post_es, cid)
-                    elif post_es < pre_es:
-                        moved = -cal_cache.days_between(post_es, pre_es, cid)
-                    else:
+            if TIA_DB_FLOAT_ANCHOR:
+                for aid in affected_ids:
+                    pre_es = pre_cpm.early_start.get(aid)
+                    post_es = post_cpm.early_start.get(aid)
+                    if not pre_es or not post_es:
+                        continue
+                    cid = next(
+                        (a.get("calendarId") for a in current_activities if a["id"] == aid),
+                        None,
+                    )
+                    try:
+                        if post_es > pre_es:
+                            moved = cal_cache.days_between(pre_es, post_es, cid)
+                        elif post_es < pre_es:
+                            moved = -cal_cache.days_between(post_es, pre_es, cid)
+                        else:
+                            moved = 0
+                    except Exception:
                         moved = 0
-                except Exception:
-                    moved = 0
-                pre_tf = pre_cpm.total_float.get(aid, 0)
-                # Activities NOT critical in DB don't push project finish
-                # even if moved — their float absorbs. DB-critical ones do.
-                if pre_cpm.is_critical.get(aid, False):
-                    residual = max(0, moved - pre_tf)
-                else:
-                    residual = 0
-                if residual > cascade_residual:
-                    cascade_residual = residual
+                    pre_tf = pre_cpm.total_float.get(aid, 0)
+                    # Activities NOT critical in DB don't push project finish
+                    # even if moved — their float absorbs. DB-critical ones do.
+                    if pre_cpm.is_critical.get(aid, False):
+                        residual = max(0, moved - pre_tf)
+                    else:
+                        residual = 0
+                    if residual > cascade_residual:
+                        cascade_residual = residual
 
             # Reconcile: the *higher* of (DB-anchored residual) and the
             # in-memory CPM's project-finish delta. Using max() means we
@@ -920,15 +971,29 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                     naive_delta = cal_cache.days_between(finish_before, cpm_finish, None)
                 elif cpm_finish < finish_before:
                     naive_delta = -cal_cache.days_between(cpm_finish, finish_before, None)
-            impact_days = max(cascade_residual, naive_delta)
+            if TIA_DB_FLOAT_ANCHOR:
+                impact_days = max(cascade_residual, naive_delta)
 
-            # Update current_finish + finish_after to reflect the corrected
-            # impact so the next iteration's finish_before is accurate.
-            if impact_days > naive_delta and finish_before:
-                current_finish = cal_cache.add_days(
-                    finish_before, impact_days, None
-                )
+                # Update current_finish + finish_after to reflect the corrected
+                # impact so the next iteration's finish_before is accurate.
+                if impact_days > naive_delta and finish_before:
+                    current_finish = cal_cache.add_days(
+                        finish_before, impact_days, None
+                    )
+                else:
+                    current_finish = cpm_finish
+                if impact_days != naive_delta:
+                    # Make the override visible: when the two signals
+                    # disagree the reported EOT is NOT what the CPM
+                    # computed, and the user deserves to know which
+                    # number they're looking at.
+                    event_warnings.append(
+                        f"Delay event '{event['name']}': DB-anchored residual "
+                        f"{cascade_residual}d overrode the CPM finish delta "
+                        f"{naive_delta}d (impact reported as {impact_days}d)."
+                    )
             else:
+                impact_days = naive_delta
                 current_finish = cpm_finish
             finish_after = current_finish
 
@@ -968,14 +1033,19 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 len(affected_ids) > 0 and moved_count == 0 and impact_days == 0
             )
 
-            # Detect concurrency (Malmaison)
-            concurrent = _detect_concurrency(events, idx)
+            # Detect concurrency (Malmaison). Spans are measured in the
+            # project's default calendar (cal_id=None) — a delay's
+            # duration is working days like any other duration, so two
+            # events split by a weekend are still concurrent.
+            concurrent = _detect_concurrency(events, idx, cal_cache=cal_cache, cal_id=None)
 
             # EOT entitlement + Malmaison classification (pure helper —
             # see _classify_entitlement); responsibility totals stay here.
             resp = event["responsibility"]
             eot_entitled, concurrent_employer, concurrency_note = (
-                _classify_entitlement(events, idx, impact_days)
+                _classify_entitlement(
+                    events, idx, impact_days, cal_cache=cal_cache, cal_id=None
+                )
             )
             if resp == "EMPLOYER":
                 total_employer += impact_days
@@ -1169,7 +1239,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             )
 
             delay_impacts.append(DelayImpactResponse(
-                delay_event_id=0,  # Schema expects int; use index
+                delay_event_id=event["id"],
                 delay_event_name=event["name"],
                 responsibility=resp.lower(),
                 category=event["category"].lower(),
@@ -1223,7 +1293,10 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
         # their baseline ES, project the cumulative finish push onto them
         # in their own calendar. Their post-state ES/EF then reflect
         # what P6's CPM would have done given the delay events.
-        if (
+        # Gated on TIA_DB_FLOAT_ANCHOR — off, the Gantt shows exactly what
+        # the in-memory CPM produced, projections and all.
+        projected_count = 0
+        if TIA_DB_FLOAT_ANCHOR and (
             baseline_cpm is not None
             and prev_cpm is not None
             and baseline_finish is not None
@@ -1284,6 +1357,16 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                     # post-cascade — they all moved by the same finish push.
                     prev_cpm.is_critical[aid] = True
                     prev_cpm.total_float[aid] = 0
+                    projected_count += 1
+
+        if projected_count:
+            # These rows' impacted dates are an extrapolation, not CPM
+            # output — say so rather than letting the Gantt imply the
+            # engine computed them.
+            event_warnings.append(
+                f"{projected_count} activities' impacted dates were projected "
+                "from DB criticality rather than CPM output."
+            )
 
         def _critical_ids(cpm) -> list[str]:
             if cpm is None:
@@ -1387,6 +1470,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             project_id=payload.project_id,
             status="failed",
             errors=[str(e)],
+            warnings=event_warnings,
         )
     except Exception as e:
         # Don't let an engine bug surface as an opaque 500. Log the traceback,
@@ -1399,6 +1483,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             project_id=payload.project_id,
             status="failed",
             errors=[f"{type(e).__name__}: {e}"],
+            warnings=event_warnings,
         )
     finally:
         session.close()
