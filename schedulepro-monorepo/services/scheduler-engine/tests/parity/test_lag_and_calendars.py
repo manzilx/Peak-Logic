@@ -111,3 +111,29 @@ def test_mon_fri_calendar_skips_weekend():
     )
     assert r.early_start["A"] == date(2026, 1, 5)
     assert r.early_finish["A"] == date(2026, 1, 12)
+
+
+def test_long_duration_near_holiday_backward_pass_matches_forward():
+    # A lone dur-30 activity is by definition critical: the backward pass
+    # must hand back exactly the forward pass's dates. On a 7-day
+    # calendar with 2026-01-10 non-working, 30 working days from
+    # 2026-01-01 run to 2026-01-31 (31 dates minus the holiday).
+    #
+    # The backward pass subtracts those 30 days again, which takes the
+    # long-jump fast path in _add_working_days. While that jump counted
+    # the wrong boundary it lost a day to the holiday and returned an
+    # LS of 2026-01-02, giving this activity TF = 1 and dropping it off
+    # the critical path.
+    cal = [{
+        "id": "c",
+        "workDays": 127,
+        "isDefault": True,
+        "exceptions": [{"date": date(2026, 1, 10), "isWorking": False}],
+    }]
+    r = run_inmemory_cpm([_act("A", 30)], [], cal, date(2026, 1, 1))
+    assert r.early_start["A"] == date(2026, 1, 1)
+    assert r.early_finish["A"] == date(2026, 1, 31)
+    assert r.late_start["A"] == date(2026, 1, 1)
+    assert r.late_finish["A"] == date(2026, 1, 31)
+    assert r.total_float["A"] == 0
+    assert r.is_critical["A"] is True

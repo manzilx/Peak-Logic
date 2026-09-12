@@ -56,14 +56,24 @@ def _add_working_days(
         if estimated_weeks > 1:
             jump = (estimated_weeks - 1) * 7 * step
             candidate = date.fromordinal(current.toordinal() + jump)
-            # Count actual working days in the jump
-            lo, hi = (current, candidate) if step > 0 else (candidate, current)
-            jumped = 0
-            d = date.fromordinal(lo.toordinal() + 1)
-            while d <= hi:
-                if _is_working_day(d, work_days, holidays, extra_work):
-                    jumped += 1
-                d = date.fromordinal(d.toordinal() + 1)
+            # Count actual working days in the jump — exactly the dates
+            # the loop below would have stepped on. That loop moves first
+            # and tests after, so a forward walk visits (current,
+            # candidate] and a backward walk visits [candidate, current).
+            cur_ord, cand_ord = current.toordinal(), candidate.toordinal()
+            if step > 0:
+                ordinals = range(cur_ord + 1, cand_ord + 1)
+            else:
+                ordinals = range(cand_ord, cur_ord)
+            jumped = sum(
+                1 for o in ordinals
+                if _is_working_day(
+                    date.fromordinal(o), work_days, holidays, extra_work
+                )
+            )
+            # Strict: when jumped == remaining the answer is the last
+            # working day at-or-before candidate (at-or-after, going
+            # backward), which only the loop below can land on.
             if jumped < remaining:
                 current = candidate
                 remaining -= jumped
@@ -80,6 +90,20 @@ def _next_working_day(
 ) -> date:
     while not _is_working_day(d, work_days, holidays, extra_work):
         d = date.fromordinal(d.toordinal() + 1)
+    return d
+
+
+def _floor_working_day(
+    d: date, work_days: Set[int], holidays: Set[date], extra_work: Set[date]
+) -> date:
+    """Latest working day at or before ``d`` — the mirror of `_next_working_day`.
+
+    Needed by the backward pass: a late date handed to an activity has to
+    land on a day that activity can actually work, otherwise a Mon–Fri
+    activity ends up with a Saturday late finish (and phantom float).
+    """
+    while not _is_working_day(d, work_days, holidays, extra_work):
+        d = date.fromordinal(d.toordinal() - 1)
     return d
 
 
@@ -105,7 +129,10 @@ def _working_days_between(
                 count += 1
         # Adjust for holidays and extra work days in the range
         for h in holidays:
-            if start < h <= end and h.weekday() in work_days:
+            # A date in both sets is working: extra_work is checked
+            # first in _is_working_day, so it wins over the holiday.
+            if (start < h <= end and h.weekday() in work_days
+                    and h not in extra_work):
                 count -= 1
         for e in extra_work:
             if start < e <= end and e.weekday() not in work_days:
@@ -177,9 +204,75 @@ class InMemoryCalCache:
         wd, hols, extra = self.get(cal_id)
         return _next_working_day(d, wd, hols, extra)
 
+    def floor_working(self, d: date, cal_id: Optional[str]) -> date:
+        wd, hols, extra = self.get(cal_id)
+        return _floor_working_day(d, wd, hols, extra)
+
     def days_between(self, start: date, end: date, cal_id: Optional[str]) -> int:
         wd, hols, extra = self.get(cal_id)
         return _working_days_between(start, end, wd, hols, extra)
+
+
+# ── Relationship Inversion ────────────────────────────────────────
+
+def _signed_days(
+    cal: InMemoryCalCache, a: date, b: date, cal_id: Optional[str]
+) -> int:
+    """Working days from ``a`` to ``b``, negative when ``b`` precedes ``a``.
+
+    ``_working_days_between`` clamps to 0 for a reversed span, so float has
+    to be signed by hand. This is the expression the float loop already
+    used, factored out so the backward pass and the free-float loop cannot
+    drift apart.
+    """
+    if b >= a:
+        return cal.days_between(a, b, cal_id)
+    return -cal.days_between(b, a, cal_id)
+
+
+def _pred_limit(
+    cal: InMemoryCalCache,
+    dep_type: str,
+    lag: int,
+    limit_date: date,
+    succ_cid: Optional[str],
+    pred_cid: Optional[str],
+) -> date:
+    """Invert one relationship: the latest predecessor working date X such
+    that the forward map for this edge, evaluated at X, leaves the
+    successor's early date at or before ``limit_date``.
+
+    Both the backward pass and free float need this inverse, and both used
+    to compute it with the PREDECESSOR's calendar throughout. That is wrong
+    the moment the two ends of a link work different days: the lag is
+    counted in the successor's calendar on the way forward, so it must be
+    un-counted in the successor's calendar on the way back. Only the final
+    "one day before" / "floor onto a day I can work" step belongs to the
+    predecessor.
+
+    ``cal.add_days(d, 0, ...)`` returns ``d`` unchanged, so the lag-0 cases
+    below fall out of the same expressions.
+    """
+    # A limit that isn't a successor working day can't be a successor early
+    # date either; floor it first so the arithmetic below counts real days.
+    lim = cal.floor_working(limit_date, succ_cid)
+
+    if dep_type == "FS":
+        # Forward: succ.ES >= add_S(add_S(pred.EF, 1), lag).
+        return cal.add_days(cal.add_days(lim, -lag, succ_cid), -1, pred_cid)
+
+    # SS / FF / SF — forward: succ date >= add_S(pred date, lag).
+    if lag >= 1:
+        # X must be strictly before the (lag-1)th successor working day back
+        # from the limit, hence the extra step in the predecessor calendar.
+        return cal.add_days(
+            cal.add_days(lim, -(lag - 1), succ_cid), -1, pred_cid
+        )
+    if lag == 0:
+        # X may equal the limit itself; only floor it onto a working day.
+        return cal.floor_working(lim, pred_cid)
+    # A lead lets X sit AFTER the limit by |lag| successor working days.
+    return cal.floor_working(cal.add_days(lim, -lag, succ_cid), pred_cid)
 
 
 # ── In-Memory CPM Result ──────────────────────────────────────────
@@ -239,6 +332,31 @@ def run_inmemory_cpm(
     portion — so a delay event inserted after the data date correctly
     pushes work-in-progress. Without ``data_date``, legacy behaviour
     applies (IN_PROGRESS activities are pinned and immovable).
+
+    Three further data-date/progress rules, all inert when
+    ``data_date is None``:
+
+      D5 — data date as a floor. NOT_STARTED work cannot start before the
+      data date: its early start is floored to ``max(predecessor and
+      plannedStart candidates, data_date)``, or to ``max(project_start,
+      data_date)`` when it has none. A data date EARLIER than the project
+      start never pulls anything forward.
+
+      D6 — in-progress float. An IN_PROGRESS activity's start is historic,
+      so it cannot be moved by the backward pass: its late start is pinned
+      to ``actualStart`` (P6 convention) and its total float is measured on
+      the FINISH (``LF - EF``). Its remaining work has its own late start,
+      which is what predecessors are held back by. SS/SF links out of it
+      are ignored in both the backward pass and free float. An activity
+      that is fully progressed (no remaining duration) is pinned outright
+      with zero total AND free float, exactly like a COMPLETE one.
+
+      D7 — out-of-sequence logic. The backward pass may only use a link
+      whose SUCCESSOR actually derived its early dates from its
+      predecessors in the forward pass. Links into completed, fully
+      progressed or legacy-pinned activities are dead logic: honouring
+      them drags predecessors into the past and manufactures negative
+      float on work that hasn't started.
     """
     result = InMemoryCPMResult()
     cal = InMemoryCalCache(calendars)
@@ -249,8 +367,11 @@ def run_inmemory_cpm(
 
     act_map: Dict[str, dict] = {a["id"]: a for a in activities}
 
-    # Build graph
-    G = nx.DiGraph()
+    # Build graph. MultiDiGraph, not DiGraph: a pair of activities may be
+    # joined by more than one relationship (the SS+FF "ladder" is standard
+    # EPC logic) and DiGraph silently keeps only the last edge added, so
+    # whichever link happened to be listed second won outright.
+    G = nx.MultiDiGraph()
     for a in activities:
         G.add_node(a["id"])
     for dep in dependencies:
@@ -259,7 +380,16 @@ def run_inmemory_cpm(
             G.add_edge(pid, sid, dep=dep)
 
     if not nx.is_directed_acyclic_graph(G):
-        result.errors.append("Circular dependencies detected")
+        # simple_cycles wants a plain DiGraph — on a multigraph it would
+        # report the same node cycle once per parallel edge. Collapse to the
+        # node view for the message and name activities by code so the user
+        # can find the loop without reading ids.
+        cycles = list(nx.simple_cycles(nx.DiGraph(G)))
+        cycle_str = ", ".join(
+            " -> ".join(act_map[n].get("code") or n for n in c)
+            for c in cycles[:3]
+        )
+        result.errors.append(f"Circular dependencies detected: {cycle_str}")
         return result
 
     topo_order = list(nx.topological_sort(G))
@@ -267,6 +397,21 @@ def run_inmemory_cpm(
     # ── Forward Pass ──
     es: Dict[str, date] = {}
     ef: Dict[str, date] = {}
+
+    # Bookkeeping the backward pass and the float loop need (D6/D7). These
+    # stay empty for an unprogressed network with no data date, which is
+    # what keeps the plain-CPM behaviour byte-for-byte unchanged.
+    #
+    #   logic_driven          — the forward pass derived these early dates
+    #                           from predecessor logic, so the backward pass
+    #                           is allowed to invert links INTO them.
+    #   pinned                — immovable: zero total and free float.
+    #   remaining_of          — remaining duration of in-progress work.
+    #   early_remaining_start — where that remaining work starts today.
+    logic_driven: Set[str] = set()
+    pinned: Set[str] = set()
+    remaining_of: Dict[str, int] = {}
+    early_remaining_start: Dict[str, date] = {}
 
     for act_id in topo_order:
         act = act_map[act_id]
@@ -284,6 +429,7 @@ def run_inmemory_cpm(
                 actual_finish = date.fromisoformat(actual_finish)
             es[act_id] = actual_start
             ef[act_id] = actual_finish
+            pinned.add(act_id)
             continue
 
         # ── In-progress activity with a data_date: ES is historic (actualStart),
@@ -311,13 +457,17 @@ def run_inmemory_cpm(
 
             if remaining <= 0:
                 # Fully progressed but not marked complete — finish on data_date.
+                # There is no work left to move, so this is as immovable as a
+                # COMPLETE activity (D6).
                 ef[act_id] = data_date
+                pinned.add(act_id)
                 continue
 
             # Collect predecessor / planned-start constraints that apply to
             # the REMAINING work. We express them as "remaining can't start
             # earlier than X" — i.e. treat them like a SNET for the remaining
             # portion.
+            logic_driven.add(act_id)
             remain_start_constraints: List[date] = [data_date]
 
             for pred_id, _, data_edge in G.in_edges(act_id, data=True):
@@ -355,6 +505,8 @@ def run_inmemory_cpm(
 
             remain_start = cal.next_working(max(remain_start_constraints), cid)
             ef[act_id] = cal.add_days(remain_start, remaining - 1, cid)
+            remaining_of[act_id] = remaining
+            early_remaining_start[act_id] = remain_start
             continue
 
         # ── Legacy pin-it behaviour when data_date isn't supplied. ──
@@ -368,6 +520,8 @@ def run_inmemory_cpm(
                 ef[act_id] = cal.add_days(es[act_id], dur - 1, cid)
             continue
 
+        # ── NOT_STARTED: early dates come from the logic. ──
+        logic_driven.add(act_id)
         start_constraints: List[date] = []
         finish_constraints: List[date] = []
 
@@ -411,10 +565,14 @@ def run_inmemory_cpm(
                 ps = date.fromisoformat(ps)
             candidates.append(ps)
 
-        if candidates:
-            es[act_id] = cal.next_working(max(candidates), cid)
-        else:
-            es[act_id] = cal.next_working(project_start, cid)
+        # D5: the data date is a floor on work that hasn't started. Nothing
+        # can be scheduled into the past relative to the as-of date, no
+        # matter how early its predecessors finished. A data date BEFORE the
+        # project start is ignored — it must never pull work earlier.
+        base = max(candidates) if candidates else project_start
+        if data_date is not None and data_date > base:
+            base = data_date
+        es[act_id] = cal.next_working(base, cid)
 
         if dur == 0:
             ef_candidate = es[act_id]
@@ -432,6 +590,10 @@ def run_inmemory_cpm(
     # ── Backward Pass ──
     ls: Dict[str, date] = {}
     lf: Dict[str, date] = {}
+    # Where the REMAINING work of an in-progress activity can start at the
+    # latest. This — not its (historic) late start — is what its
+    # predecessors are held back by (D6).
+    late_remaining_start: Dict[str, date] = {}
     project_end = result.project_finish
 
     for act_id in reversed(topo_order):
@@ -439,75 +601,97 @@ def run_inmemory_cpm(
         cid = act.get("calendarId")
         dur = act.get("duration", 0) or 0
 
-        # ── Pin completed activities ──
-        # An activity that has both actualStart and actualFinish is DONE. Its
-        # late dates equal its actual dates — float is zero by definition.
-        # Without this pin the backward pass derives LF from project_end (or
-        # the activity's successors), which for completed work is years in
-        # the future while ES is in the past, producing fictitious float of
+        # ── Pin immovable activities ──
+        # An activity that is COMPLETE (actualStart + actualFinish), or
+        # fully progressed against a data date, is DONE. Its late dates
+        # equal its early dates — float is zero by definition. Without this
+        # pin the backward pass derives LF from project_end (or the
+        # activity's successors), which for completed work is years in the
+        # future while ES is in the past, producing fictitious float of
         # hundreds of days. That collapsed the diagnostic's critical-path
         # count to ~2 even when Primavera's own float showed 200+ critical.
-        actual_start = act.get("actualStart")
-        actual_finish = act.get("actualFinish")
-        if actual_start and actual_finish:
-            if isinstance(actual_finish, str):
-                actual_finish = date.fromisoformat(actual_finish)
-            if isinstance(actual_start, str):
-                actual_start = date.fromisoformat(actual_start)
-            lf[act_id] = actual_finish
-            ls[act_id] = actual_start
+        if act_id in pinned:
+            lf[act_id] = ef[act_id]
+            ls[act_id] = es[act_id]
             continue
 
         finish_bw: List[date] = []
         start_bw: List[date] = []
 
         for _, succ_id, data in G.out_edges(act_id, data=True):
-            dep = data["dep"]
-            s_ls = ls.get(succ_id)
-            s_lf = lf.get(succ_id)
-            if s_ls is None or s_lf is None:
+            # D7: only invert links the forward pass actually used. A
+            # successor that is complete, fully progressed or legacy-pinned
+            # took its dates from actuals, so this link is dead logic —
+            # honouring it would drag this activity back into the past.
+            if succ_id not in logic_driven:
                 continue
+            if succ_id not in ls or succ_id not in lf:
+                continue
+            dep = data["dep"]
             lag = dep.get("lagDays", 0) or 0
             dep_type = (dep.get("type", "FS") or "FS").upper()
+            succ_cid = act_map[succ_id].get("calendarId")
 
-            if dep_type == "FS":
-                d = cal.add_days(s_ls, -1, cid)
-                d = cal.add_days(d, -lag, cid) if lag else d
-                finish_bw.append(d)
-            elif dep_type == "SS":
-                d = cal.add_days(s_ls, -lag, cid) if lag else s_ls
-                start_bw.append(d)
-            elif dep_type == "FF":
-                d = cal.add_days(s_lf, -lag, cid) if lag else s_lf
-                finish_bw.append(d)
-            elif dep_type == "SF":
-                d = cal.add_days(s_lf, -lag, cid) if lag else s_lf
-                start_bw.append(d)
+            if dep_type in ("FS", "SS"):
+                # D6: for in-progress work the start that still has to be
+                # protected is the remaining work's, not the historic one.
+                limit_date = (
+                    late_remaining_start[succ_id]
+                    if succ_id in remaining_of
+                    else ls[succ_id]
+                )
+            elif dep_type in ("FF", "SF"):
+                limit_date = lf[succ_id]
+            else:
+                continue
 
-        lf_candidates = [project_end]
-        if finish_bw:
-            lf_candidates.append(min(finish_bw))
+            limit = _pred_limit(cal, dep_type, lag, limit_date, succ_cid, cid)
+            if dep_type in ("FS", "FF"):
+                finish_bw.append(limit)
+            else:
+                start_bw.append(limit)
 
-        required_ls = min(start_bw) if start_bw else None
-        lf[act_id] = min(lf_candidates)
+        # project_end belongs to whichever activity finishes last, on ITS
+        # calendar. Floor it onto a day this activity can work, or a Mon–Fri
+        # activity inherits a Saturday late finish and a day of phantom float.
+        lf[act_id] = min([cal.floor_working(project_end, cid)] + finish_bw)
+
+        if act_id in remaining_of:
+            # D6: the start is historic and cannot move, so P6 pins LS to
+            # actualStart and measures this activity's float on the finish.
+            # start_bw is deliberately dropped — SS/SF links out of
+            # in-progress work constrain nothing.
+            late_remaining_start[act_id] = cal.add_days(
+                lf[act_id], -(remaining_of[act_id] - 1), cid
+            )
+            ls[act_id] = es[act_id]
+            continue
 
         if dur == 0:
             ls[act_id] = lf[act_id]
         else:
             ls[act_id] = cal.add_days(lf[act_id], -(dur - 1), cid)
 
-        if required_ls is not None and required_ls < ls[act_id]:
-            ls[act_id] = required_ls
+        if start_bw and min(start_bw) < ls[act_id]:
+            ls[act_id] = min(start_bw)
 
     # ── Float Calculation ──
     for act_id in topo_order:
         cid = act_map[act_id].get("calendarId")
 
-        if act_id in ls and act_id in es:
-            if ls[act_id] >= es[act_id]:
-                tf = cal.days_between(es[act_id], ls[act_id], cid)
-            else:
-                tf = -cal.days_between(ls[act_id], es[act_id], cid)
+        if act_id in pinned:
+            # Done is done: no total float, and nothing left that could slip
+            # into a successor either (D6).
+            result.total_float[act_id] = 0
+            result.is_critical[act_id] = True
+            result.free_float[act_id] = 0
+            continue
+
+        if act_id in remaining_of:
+            # D6: the start is historic, so float is measured on the finish.
+            tf = _signed_days(cal, ef[act_id], lf[act_id], cid)
+        elif act_id in ls and act_id in es:
+            tf = _signed_days(cal, es[act_id], ls[act_id], cid)
         else:
             tf = 0
 
@@ -518,29 +702,39 @@ def run_inmemory_cpm(
         # successor's early start/finish. Must account for dependency type
         # and lag, otherwise SS/FF/SF or FS-with-lag chains report wrong FF.
         # Mirrors postgres_cpm_service._run_cpm so the inline/preview engine
-        # and the authoritative DB engine agree on FF.
+        # and the authoritative DB engine agree on FF. Same relationship
+        # inverse as the backward pass, run against EARLY successor dates.
         ff_candidates: List[int] = []
         for _, succ_id, data in G.out_edges(act_id, data=True):
+            if succ_id not in logic_driven:
+                continue
             if succ_id not in es or succ_id not in ef:
                 continue
             dep = data["dep"]
             lag = dep.get("lagDays", 0) or 0
             dep_type = (dep.get("type", "FS") or "FS").upper()
-            if dep_type == "FS":
-                # succ.es >= pred.ef + 1wd + lag
-                slack = cal.days_between(ef[act_id], es[succ_id], cid) - 1 - lag
-            elif dep_type == "SS":
-                # succ.es >= pred.es + lag
-                slack = cal.days_between(es[act_id], es[succ_id], cid) - lag
-            elif dep_type == "FF":
-                # succ.ef >= pred.ef + lag
-                slack = cal.days_between(ef[act_id], ef[succ_id], cid) - lag
-            elif dep_type == "SF":
-                # succ.ef >= pred.es + lag
-                slack = cal.days_between(es[act_id], ef[succ_id], cid) - lag
+            succ_cid = act_map[succ_id].get("calendarId")
+
+            if act_id in remaining_of and dep_type in ("SS", "SF"):
+                # D6: this activity's start already happened — it cannot
+                # slip, so a start-driven link gives it no free float.
+                continue
+
+            if dep_type in ("FS", "SS"):
+                early = (
+                    early_remaining_start[succ_id]
+                    if succ_id in remaining_of
+                    else es[succ_id]
+                )
+                origin = ef[act_id] if dep_type == "FS" else es[act_id]
+            elif dep_type in ("FF", "SF"):
+                early = ef[succ_id]
+                origin = ef[act_id] if dep_type == "FF" else es[act_id]
             else:
                 continue
-            ff_candidates.append(slack)
+
+            limit = _pred_limit(cal, dep_type, lag, early, succ_cid, cid)
+            ff_candidates.append(_signed_days(cal, origin, limit, cid))
 
         if ff_candidates:
             ff = min(ff_candidates)

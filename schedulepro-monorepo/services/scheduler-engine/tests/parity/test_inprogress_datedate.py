@@ -159,6 +159,17 @@ def test_delayed_predecessor_pushes_inprogress_remaining_work():
     assert r.early_finish["P"] == date(2026, 1, 29)
     assert r.early_start["Q"] == date(2026, 1, 1)
     assert r.early_finish["Q"] == date(2026, 2, 3)
+    # P drives Q's REMAINING work, so both are critical. The backward pass
+    # has to hold P against the late start of that remaining work
+    # (2026-01-30), not against Q's own late start -- Q's start is historic
+    # and cannot move. Measuring P against Q.LS = add(Feb 3, -9) = 2026-01-25
+    # capped P's late finish at 01-24 and its late start at 01-20, five days
+    # before P's own early start: TF -5 on the activity doing the driving.
+    assert r.late_finish["P"] == date(2026, 1, 29)
+    assert r.total_float["P"] == 0
+    assert r.total_float["Q"] == 0
+    assert r.is_critical["P"] is True
+    assert r.is_critical["Q"] is True
 
 
 def test_legacy_pin_ignores_percent_without_data_date():
@@ -239,3 +250,197 @@ def test_inprogress_remaining_skips_holiday():
         date(2026, 1, 20),
     )
     assert r.early_finish["H"] == date(2026, 1, 25)
+
+
+# ── The data date as a floor (D5) ──────────────────────────────────
+#
+# Work that hasn't started cannot be scheduled into the past. The
+# forward pass used to derive early starts purely from predecessor
+# logic and plannedStart, so a NOT_STARTED activity whose predecessor
+# completed a month ago was shown starting a month ago too — and the
+# TIA then measured delay against a schedule that had already "run"
+# in the past. The data date is now a floor on every NOT_STARTED
+# early start. It is inert when no data date is supplied.
+
+
+def test_data_date_floors_not_started_successor_of_completed_pred():
+    # P completed 01-01..01-05, so FS logic alone would start S on
+    # 2026-01-06. With a data date of 2026-02-01 the unstarted successor
+    # is floored to the data date instead.
+    r = run_inmemory_cpm(
+        [
+            _act(
+                "P",
+                5,
+                actualStart=date(2026, 1, 1),
+                actualFinish=date(2026, 1, 5),
+                status="COMPLETE",
+            ),
+            _act("S", 5),
+        ],
+        [_dep("P", "S")],
+        _CAL7,
+        _START,
+        date(2026, 2, 1),
+    )
+    assert r.early_start["S"] == date(2026, 2, 1)
+    assert r.early_finish["S"] == date(2026, 2, 5)
+
+
+def test_data_date_floors_not_started_without_predecessors():
+    # No predecessors and no plannedStart: the floor applies against the
+    # project start rather than against a predecessor date.
+    r = run_inmemory_cpm(
+        [_act("A", 3)], [], _CAL7, _START, date(2026, 1, 15)
+    )
+    assert r.early_start["A"] == date(2026, 1, 15)
+
+
+def test_data_date_floors_milestone():
+    # Milestones take the same branch, so they are floored too. A
+    # zero-duration activity starts and finishes on the same day.
+    r = run_inmemory_cpm(
+        [_act("M", 0)], [], _CAL7, _START, date(2026, 1, 15)
+    )
+    assert r.early_start["M"] == date(2026, 1, 15)
+    assert r.early_finish["M"] == date(2026, 1, 15)
+
+
+def test_planned_start_after_data_date_unchanged():
+    # The floor never pulls anything earlier: a plannedStart beyond the
+    # data date still wins.
+    r = run_inmemory_cpm(
+        [_act("A", 3, plannedStart=date(2026, 3, 1))],
+        [],
+        _CAL7,
+        _START,
+        date(2026, 2, 1),
+    )
+    assert r.early_start["A"] == date(2026, 3, 1)
+
+
+def test_data_date_before_project_start_does_not_pull_earlier():
+    # A data date earlier than the project start is a no-op — it must not
+    # drag the schedule back before the project begins.
+    r = run_inmemory_cpm(
+        [_act("A", 3)],
+        [],
+        _CAL7,
+        date(2026, 1, 10),
+        date(2026, 1, 5),
+    )
+    assert r.early_start["A"] == date(2026, 1, 10)
+
+
+def test_no_data_date_no_floor():
+    # Without a data date the forward pass is byte-for-byte as before.
+    r = run_inmemory_cpm([_act("A", 3)], [], _CAL7, _START, None)
+    assert r.early_start["A"] == date(2026, 1, 1)
+
+
+# ── Float on in-progress work (D6) ─────────────────────────────────
+#
+# An in-progress activity's start already happened: it cannot slip, so
+# P6 pins its late start to actualStart and measures its total float on
+# the FINISH (LF - EF). The engine measured LS - ES instead, which
+# compares a late date derived from the REMAINING work against a start
+# weeks in the past — so the activity most likely to be driving the
+# project reported the most float and dropped off the critical path.
+
+
+def test_inprogress_driving_finish_is_critical():
+    # A is 40% of 10 days with a data date of 2026-01-20: 6 days remain,
+    # running 01-20..01-25. That is the project finish, so A is critical.
+    # B is unstarted, floored to the data date, and finishes a day earlier
+    # with one day of float.
+    #
+    # Measuring A's float as LS - ES gave add(01-25, -9) = 2026-01-16
+    # against ES 2026-01-01 -- TF 15 on the driving activity.
+    r = run_inmemory_cpm(
+        [
+            _act(
+                "A",
+                10,
+                actualStart=date(2026, 1, 1),
+                status="IN_PROGRESS",
+                percentComplete=40,
+            ),
+            _act("B", 5),
+        ],
+        [],
+        _CAL7,
+        _START,
+        date(2026, 1, 20),
+    )
+    assert r.early_finish["A"] == date(2026, 1, 25)
+    assert r.early_start["B"] == date(2026, 1, 20)
+    assert r.early_finish["B"] == date(2026, 1, 24)
+
+    assert r.total_float["A"] == 0
+    assert r.is_critical["A"] is True
+    assert r.late_start["A"] == date(2026, 1, 1)
+    assert r.late_finish["A"] == date(2026, 1, 25)
+    assert r.total_float["B"] == 1
+
+
+def test_inprogress_with_longer_parallel_has_finish_float():
+    # Same A, but an 11-day unstarted activity now carries the project to
+    # 2026-01-30. A's remaining work can finish five days later than
+    # planned without moving the project, so it has five days of float —
+    # measured on the finish. Its late start stays on actualStart.
+    r = run_inmemory_cpm(
+        [
+            _act(
+                "A",
+                10,
+                actualStart=date(2026, 1, 1),
+                status="IN_PROGRESS",
+                percentComplete=40,
+            ),
+            _act("G", 11),
+        ],
+        [],
+        _CAL7,
+        _START,
+        date(2026, 1, 20),
+    )
+    assert r.early_finish["A"] == date(2026, 1, 25)
+    assert r.early_finish["G"] == date(2026, 1, 30)
+
+    assert r.late_finish["A"] == date(2026, 1, 30)
+    assert r.total_float["A"] == 5
+    assert r.is_critical["A"] is False
+    assert r.late_start["A"] == date(2026, 1, 1)
+
+
+def test_fully_progressed_inprogress_has_zero_float():
+    # 100% progressed with no COMPLETE flag: there is no remaining work to
+    # move, so the activity is as immovable as a completed one — zero
+    # total AND free float, late dates equal to its early dates.
+    #
+    # It used to float against the project finish like unstarted work:
+    # add(01-20, -9) = 2026-01-11 against ES 2026-01-01, TF 10.
+    r = run_inmemory_cpm(
+        [
+            _act(
+                "A",
+                10,
+                actualStart=date(2026, 1, 1),
+                status="IN_PROGRESS",
+                percentComplete=100,
+            ),
+            _act("G", 20),
+        ],
+        [],
+        _CAL7,
+        _START,
+        date(2026, 1, 20),
+    )
+    assert r.early_finish["A"] == date(2026, 1, 20)
+    assert r.early_finish["G"] == date(2026, 2, 8)
+
+    assert r.late_finish["A"] == date(2026, 1, 20)
+    assert r.late_start["A"] == date(2026, 1, 1)
+    assert r.total_float["A"] == 0
+    assert r.free_float["A"] == 0
+    assert r.is_critical["A"] is True
