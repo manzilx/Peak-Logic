@@ -28,7 +28,7 @@ from app.schemas.diagnostics import (
     ScheduleQualityResponse,
 )
 from app.services.inmemory_cpm import run_inmemory_cpm
-from app.services.postgres_tia_service import _load_project_data
+from app.services.project_loader import load_project_data
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +125,7 @@ def run_schedule_quality(payload: ScheduleQualityRequest) -> ScheduleQualityResp
     session = factory()
 
     try:
-        data = _load_project_data(session, payload.project_id)
+        data = load_project_data(session, payload.project_id)
 
         if not data["activities"]:
             return ScheduleQualityResponse(
@@ -139,7 +139,7 @@ def run_schedule_quality(payload: ScheduleQualityRequest) -> ScheduleQualityResp
             data["dependencies"],
             data["calendars"],
             data["project_start"],
-            data_date=data.get("data_date"),
+            data_date=data["cpm_data_date"],
         )
 
         if cpm.errors:

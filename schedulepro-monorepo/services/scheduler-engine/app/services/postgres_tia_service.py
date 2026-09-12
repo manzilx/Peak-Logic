@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 from copy import deepcopy
-from datetime import date, timedelta
+from datetime import date
 from typing import Dict, List, Optional, Set
 
 logger = logging.getLogger(__name__)
@@ -30,15 +30,10 @@ from sqlalchemy.orm import Session
 
 from app.adapters.postgres_runtime import postgres_session_factory
 from app.adapters.postgres_models import (
-    Activity,
     Baseline,
     BaselineActivity,
-    Calendar,
-    CalendarException,
     DelayEvent,
     DelayEventActivity,
-    Dependency,
-    Project,
 )
 from app.schemas.tia import (
     ActivityDates,
@@ -50,131 +45,10 @@ from app.schemas.tia import (
     WaterfallStep,
 )
 from app.services.inmemory_cpm import run_inmemory_cpm
-
-
-def _load_project_data(session: Session, project_id: str) -> dict:
-    """Load all schedule data needed for TIA into plain dicts."""
-    project = session.query(Project).filter(Project.id == project_id).first()
-    if not project:
-        raise ValueError(f"Project {project_id} not found")
-
-    activities_orm = (
-        session.query(Activity)
-        .filter(Activity.projectId == project_id)
-        .all()
-    )
-    act_ids = {a.id for a in activities_orm}
-
-    dependencies_orm = (
-        session.query(Dependency)
-        .filter(
-            Dependency.predecessorId.in_(act_ids),
-            Dependency.successorId.in_(act_ids),
-        )
-        .all()
-    )
-
-    calendars_orm = (
-        session.query(Calendar)
-        .filter(Calendar.projectId == project_id)
-        .all()
-    )
-
-    activities = []
-    for a in activities_orm:
-        activities.append({
-            "id": a.id,
-            "code": a.code,
-            "name": a.name,
-            "calendarId": a.calendarId,
-            "duration": a.duration or 0,
-            "actualStart": a.actualStart,
-            "actualFinish": a.actualFinish,
-            "plannedStart": a.plannedStart,
-            "plannedFinish": a.plannedFinish,
-            "earlyStart": a.earlyStart,
-            "earlyFinish": a.earlyFinish,
-            "totalFloat": a.totalFloat,
-            "isCritical": a.isCritical or False,
-            "status": a.status or "NOT_STARTED",
-            "percentComplete": getattr(a, "percentComplete", 0.0) or 0.0,
-            "constraintType": a.constraintType,
-            "constraintDate": a.constraintDate,
-        })
-
-    dependencies = []
-    for d in dependencies_orm:
-        dependencies.append({
-            "id": d.id,
-            "predecessorId": d.predecessorId,
-            "successorId": d.successorId,
-            "type": d.type or "FS",
-            "lagDays": d.lagDays or 0,
-        })
-
-    calendars = []
-    for c in calendars_orm:
-        exceptions = []
-        for exc in c.exceptions:
-            exceptions.append({
-                "date": exc.date,
-                "isWorking": exc.isWorking or False,
-            })
-        calendars.append({
-            "id": c.id,
-            "workDays": c.workDays or 63,
-            "isDefault": bool(getattr(c, "isDefault", False)),
-            "exceptions": exceptions,
-        })
-
-    project_start = project.startDate or date.today()
-    data_date = getattr(project, "dataDate", None)
-    # Provenance for the response: the user should see WHICH data date
-    # the TIA ran with when it wasn't the one they set on the project.
-    data_date_source = "project" if data_date is not None else "today"
-    # ── Auto-derive data_date when it's missing ──
-    # Without `data_date` the in-memory CPM falls back to its legacy
-    # "pin every in-progress activity to actualStart" branch
-    # (inmemory_cpm.py around line 274). That makes a delay applied to
-    # an in-progress activity look no-impact even when the underlying
-    # float-driven math says otherwise — the user's hydro_power case
-    # showed +100d on EM-PRO-05 collapsing to 0d for exactly this
-    # reason. Auto-derive a sensible "as-of" date so in-progress work
-    # rejoins the schedule:
-    #   1. Latest actualFinish + 1 calendar day (work has clearly
-    #      progressed past that date).
-    #   2. Latest actualStart (something is in flight as of this date).
-    #   3. Today (best guess; better than None).
-    if data_date is None:
-        latest_actual_finish: Optional[date] = None
-        latest_actual_start: Optional[date] = None
-        for a in activities_orm:
-            af = a.actualFinish
-            if af is not None:
-                if latest_actual_finish is None or af > latest_actual_finish:
-                    latest_actual_finish = af
-            asd = a.actualStart
-            if asd is not None:
-                if latest_actual_start is None or asd > latest_actual_start:
-                    latest_actual_start = asd
-        if latest_actual_finish is not None:
-            data_date = latest_actual_finish + timedelta(days=1)
-            data_date_source = "derived_actuals"
-        elif latest_actual_start is not None:
-            data_date = latest_actual_start
-            data_date_source = "derived_actuals"
-        else:
-            data_date = date.today()
-            data_date_source = "today"
-
-    return {
-        "project_start": project_start,
-        "data_date": data_date,
-        "data_date_source": data_date_source,
-        "activities": activities,
-        "dependencies": dependencies,
-        "calendars": calendars,
-    }
+# The loader now lives in `project_loader` so the CPM run, the TIA and the
+# schedule-quality diagnostics all read the schedule the same way. Re-exported
+# under its old private name for the callers already importing it from here.
+from app.services.project_loader import load_project_data as _load_project_data
 
 
 CURRENT_SCHEDULE_SENTINEL = "__CURRENT__"
@@ -834,6 +708,12 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                     act["actualStart"] = None
                     act["actualFinish"] = None
 
+        # The baseline overlay has just wiped every actual, so the schedule
+        # is as-planned again — feeding it a data date would re-schedule
+        # "remaining" work that the overlay says hasn't started. Only a
+        # contemporaneous (no-overlay) run gets the progress-gated date.
+        tia_data_date = None if bl0_map else data["cpm_data_date"]
+
         # Step 1: Run baseline CPM (pre-delay state from BL-0)
         baseline_activities = deepcopy(data["activities"])
         baseline_cpm = run_inmemory_cpm(
@@ -841,7 +721,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             data["dependencies"],
             data["calendars"],
             data["project_start"],
-            data_date=data.get("data_date"),
+            data_date=tia_data_date,
         )
 
         if baseline_cpm.errors:
@@ -935,7 +815,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 deepcopy(current_dependencies),
                 data["calendars"],
                 data["project_start"],
-                data_date=data.get("data_date"),
+                data_date=tia_data_date,
             )
 
             if post_cpm.errors:
@@ -1159,7 +1039,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                         f"Cannot be re-scheduled by a future delay."
                     )
                 elif act_static.get("actualStart") and not act_static.get("actualFinish"):
-                    if data.get("data_date") is None:
+                    if tia_data_date is None:
                         pinned = True
                         pinned_reason = (
                             f"In-progress (started {act_static['actualStart']}) "
@@ -1198,7 +1078,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 elif (
                     act_static.get("actualStart")
                     and not act_static.get("actualFinish")
-                    and data.get("data_date") is None
+                    and tia_data_date is None
                 ):
                     no_impact_reason = "in_progress_pinned"
                 else:
