@@ -1,146 +1,112 @@
-"""CPM engine parity tests against hand-calculated golden fixtures."""
+"""CPM engine parity tests against hand-calculated golden fixtures.
+
+These drive the pure in-memory engine (``run_inmemory_cpm``) directly from
+the fixture JSON — no database — and compare every value the fixture's
+``expected`` block pins down. Activities are matched by activity code via
+``code_by_id`` so the goldens stay readable.
+
+The ``_comment`` strings inside the fixtures are prose, not assertions;
+some are stale (milestone_constraints). Only ``expected`` is authoritative.
+"""
 
 from __future__ import annotations
 
 from datetime import date
 
-import pytest
+from app.services.inmemory_cpm import run_inmemory_cpm
+from tests.parity.conftest import fixture_as_dicts
 
-from engine.cpm import run_cpm
-from tests.parity.conftest import load_fixture
+_DATE_KEYS = ("early_start", "early_finish", "late_start", "late_finish")
+
+
+def _run(name: str):
+    """Load a fixture and run the engine over it."""
+    d = fixture_as_dicts(name)
+    result = run_inmemory_cpm(
+        d["activities"],
+        d["dependencies"],
+        d["calendars"],
+        d["project_start"],
+    )
+    assert not result.errors, f"CPM errors: {result.errors}"
+    return d, result
+
+
+def _assert_expected_activities(d: dict, result) -> None:
+    """Assert every expectation present in the fixture's ``expected.activities``."""
+    id_by_code = {code: aid for aid, code in d["code_by_id"].items()}
+
+    for code, exp in d["expected"]["activities"].items():
+        aid = id_by_code[code]
+
+        for key in _DATE_KEYS:
+            if key in exp:
+                got = getattr(result, key)[aid]
+                assert got == date.fromisoformat(exp[key]), \
+                    f"{code} {key}: got {got}, expected {exp[key]}"
+
+        if "total_float" in exp:
+            assert result.total_float[aid] == exp["total_float"], \
+                f"{code} TF: got {result.total_float[aid]}, expected {exp['total_float']}"
+
+        if "is_critical" in exp:
+            assert result.is_critical[aid] == exp["is_critical"], \
+                f"{code} critical: got {result.is_critical[aid]}, expected {exp['is_critical']}"
+
+
+def _assert_critical_path(d: dict, result) -> None:
+    """Compare the critical activity codes in fixture (topological) order."""
+    critical_codes = [
+        a["code"] for a in d["activities"] if result.is_critical[a["id"]]
+    ]
+    assert critical_codes == d["expected"]["critical_path_codes"]
 
 
 class TestDiamondNetwork:
     """Diamond: A -> B,C -> D. All FS, no lags."""
 
-    def test_project_finish(self, diamond_session):
-        result = run_cpm(diamond_session, project_id=1)
-        assert not result.errors, f"CPM errors: {result.errors}"
-        assert result.project_finish == date(2026, 1, 30)
+    def test_project_finish(self):
+        d, result = _run("diamond_network")
+        assert result.project_finish == date.fromisoformat(
+            d["expected"]["project_finish"]
+        )
 
-    def test_early_dates(self, diamond_session):
-        result = run_cpm(diamond_session, project_id=1)
-        expected = load_fixture("diamond_network")["expected"]["activities"]
+    def test_activity_dates_and_float(self):
+        d, result = _run("diamond_network")
+        _assert_expected_activities(d, result)
 
-        act_map = {a.activity_code: a for a in diamond_session.query(
-            __import__("db.models", fromlist=["Activity"]).Activity
-        ).all()}
-
-        for code, exp in expected.items():
-            act = act_map[code]
-            assert act.early_start == date.fromisoformat(exp["early_start"]), \
-                f"{code} ES: got {act.early_start}, expected {exp['early_start']}"
-            assert act.early_finish == date.fromisoformat(exp["early_finish"]), \
-                f"{code} EF: got {act.early_finish}, expected {exp['early_finish']}"
-
-    def test_late_dates(self, diamond_session):
-        result = run_cpm(diamond_session, project_id=1)
-        expected = load_fixture("diamond_network")["expected"]["activities"]
-
-        act_map = {a.activity_code: a for a in diamond_session.query(
-            __import__("db.models", fromlist=["Activity"]).Activity
-        ).all()}
-
-        for code, exp in expected.items():
-            if "late_start" in exp:
-                act = act_map[code]
-                assert act.late_start == date.fromisoformat(exp["late_start"]), \
-                    f"{code} LS: got {act.late_start}, expected {exp['late_start']}"
-                assert act.late_finish == date.fromisoformat(exp["late_finish"]), \
-                    f"{code} LF: got {act.late_finish}, expected {exp['late_finish']}"
-
-    def test_total_float(self, diamond_session):
-        result = run_cpm(diamond_session, project_id=1)
-        expected = load_fixture("diamond_network")["expected"]["activities"]
-
-        act_map = {a.activity_code: a for a in diamond_session.query(
-            __import__("db.models", fromlist=["Activity"]).Activity
-        ).all()}
-
-        for code, exp in expected.items():
-            act = act_map[code]
-            assert act.total_float == exp["total_float"], \
-                f"{code} TF: got {act.total_float}, expected {exp['total_float']}"
-
-    def test_critical_path(self, diamond_session):
-        result = run_cpm(diamond_session, project_id=1)
-        expected = load_fixture("diamond_network")["expected"]
-
-        act_map = {a.activity_code: a for a in diamond_session.query(
-            __import__("db.models", fromlist=["Activity"]).Activity
-        ).all()}
-
-        for code, exp in expected["activities"].items():
-            act = act_map[code]
-            assert act.is_critical == exp["is_critical"], \
-                f"{code} critical: got {act.is_critical}, expected {exp['is_critical']}"
-
-        # Verify critical path activity codes
-        code_by_id = {a.id: a.activity_code for a in act_map.values()}
-        critical_codes = [code_by_id[aid] for aid in result.critical_path]
-        assert critical_codes == expected["critical_path_codes"]
+    def test_critical_path(self):
+        d, result = _run("diamond_network")
+        _assert_critical_path(d, result)
 
 
 class TestAllDependencyTypes:
     """SS, FF, FS dependencies with lags."""
 
-    def test_project_finish(self, all_dep_types_session):
-        result = run_cpm(all_dep_types_session, project_id=2)
-        assert not result.errors, f"CPM errors: {result.errors}"
-        expected = load_fixture("all_dep_types")["expected"]
-        assert result.project_finish == date.fromisoformat(expected["project_finish"])
+    def test_project_finish(self):
+        d, result = _run("all_dep_types")
+        assert result.project_finish == date.fromisoformat(
+            d["expected"]["project_finish"]
+        )
 
-    def test_early_starts(self, all_dep_types_session):
-        result = run_cpm(all_dep_types_session, project_id=2)
-        expected = load_fixture("all_dep_types")["expected"]["activities"]
-
-        act_map = {a.activity_code: a for a in all_dep_types_session.query(
-            __import__("db.models", fromlist=["Activity"]).Activity
-        ).all()}
-
-        for code, exp in expected.items():
-            act = act_map[code]
-            assert act.early_start == date.fromisoformat(exp["early_start"]), \
-                f"{code} ES: got {act.early_start}, expected {exp['early_start']}"
-            assert act.early_finish == date.fromisoformat(exp["early_finish"]), \
-                f"{code} EF: got {act.early_finish}, expected {exp['early_finish']}"
+    def test_activity_dates_and_float(self):
+        d, result = _run("all_dep_types")
+        _assert_expected_activities(d, result)
 
 
 class TestMilestones:
     """Zero-duration milestones in a chain."""
 
-    def test_project_finish(self, milestone_session):
-        result = run_cpm(milestone_session, project_id=3)
-        assert not result.errors, f"CPM errors: {result.errors}"
-        expected = load_fixture("milestone_constraints")["expected"]
-        assert result.project_finish == date.fromisoformat(expected["project_finish"])
+    def test_project_finish(self):
+        d, result = _run("milestone_constraints")
+        assert result.project_finish == date.fromisoformat(
+            d["expected"]["project_finish"]
+        )
 
-    def test_milestone_dates(self, milestone_session):
-        result = run_cpm(milestone_session, project_id=3)
-        expected = load_fixture("milestone_constraints")["expected"]["activities"]
+    def test_activity_dates_and_float(self):
+        d, result = _run("milestone_constraints")
+        _assert_expected_activities(d, result)
 
-        act_map = {a.activity_code: a for a in milestone_session.query(
-            __import__("db.models", fromlist=["Activity"]).Activity
-        ).all()}
-
-        for code, exp in expected.items():
-            act = act_map[code]
-            assert act.early_start == date.fromisoformat(exp["early_start"]), \
-                f"{code} ES: got {act.early_start}, expected {exp['early_start']}"
-            assert act.early_finish == date.fromisoformat(exp["early_finish"]), \
-                f"{code} EF: got {act.early_finish}, expected {exp['early_finish']}"
-
-    def test_all_critical(self, milestone_session):
-        result = run_cpm(milestone_session, project_id=3)
-        expected = load_fixture("milestone_constraints")["expected"]["activities"]
-
-        act_map = {a.activity_code: a for a in milestone_session.query(
-            __import__("db.models", fromlist=["Activity"]).Activity
-        ).all()}
-
-        for code, exp in expected.items():
-            act = act_map[code]
-            assert act.is_critical == exp["is_critical"], \
-                f"{code} critical: got {act.is_critical}, expected {exp['is_critical']}"
-            assert act.total_float == exp["total_float"], \
-                f"{code} TF: got {act.total_float}, expected {exp['total_float']}"
+    def test_critical_path(self):
+        d, result = _run("milestone_constraints")
+        _assert_critical_path(d, result)

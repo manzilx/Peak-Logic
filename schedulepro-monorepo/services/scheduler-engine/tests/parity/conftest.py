@@ -1,44 +1,51 @@
-"""Parity test fixtures — loads golden JSON into in-memory SQLite with legacy models."""
+"""Parity test fixtures — loads golden JSON into in-memory SQLite with the Postgres models."""
 
 from __future__ import annotations
 
 import json
-import sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
-from typing import Any
 
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
 
-# Ensure legacy project root is importable
-_LEGACY_ROOT = Path(__file__).resolve().parents[5]  # schedulepro-monorepo -> Scheduling App TS
-if str(_LEGACY_ROOT) not in sys.path:
-    sys.path.insert(0, str(_LEGACY_ROOT))
-
-from db.models import (
+from app.adapters.postgres_models import (
     Activity,
+    Base,
     Baseline,
     BaselineActivity,
-    Base,
     Calendar,
     CalendarException,
     DelayEvent,
     DelayEventActivity,
     Dependency,
     Project,
-    Resource,
     WBSNode,
 )
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+# The fixtures carry the legacy title-case status wording; Postgres stores
+# the Prisma enum spelling.
+_STATUS_MAP = {
+    "Not Started": "NOT_STARTED",
+    "In Progress": "IN_PROGRESS",
+    "Complete": "COMPLETE",
+    "Completed": "COMPLETE",
+}
 
 
 def _parse_date(s: str | None) -> date | None:
     if not s:
         return None
     return date.fromisoformat(s)
+
+
+def _status(raw: str | None) -> str:
+    """Map a fixture status onto the Prisma enum, defaulting to NOT_STARTED."""
+    return _STATUS_MAP.get(raw or "", "NOT_STARTED")
 
 
 def load_fixture(name: str) -> dict:
@@ -49,121 +56,214 @@ def load_fixture(name: str) -> dict:
 
 
 def populate_session(session: Session, data: dict) -> None:
-    """Populate a SQLAlchemy session from fixture data."""
+    """Populate a SQLAlchemy session from fixture data.
+
+    The fixtures are snake_case with integer ids (the shape the retired
+    SQLite engine used); the Postgres models use camelCase columns and
+    string ids, so every id is stringified on the way in.
+    """
     # Project
     p = data["project"]
-    project = Project(
-        id=p["id"],
+    project_id = str(p["id"])
+    session.add(Project(
+        id=project_id,
+        organizationId="test-org",
         name=p["name"],
-        start_date=_parse_date(p["start_date"]),
-    )
-    session.add(project)
+        startDate=_parse_date(p["start_date"]),
+    ))
 
     # Calendar
     c = data["calendar"]
-    calendar = Calendar(
-        id=c["id"],
-        project_id=c["project_id"],
+    session.add(Calendar(
+        id=str(c["id"]),
+        projectId=str(c["project_id"]),
         name=c["name"],
-        work_days=c["work_days"],
-        hours_per_day=c["hours_per_day"],
-        is_default=c["is_default"],
-    )
-    session.add(calendar)
+        workDays=c["work_days"],
+        hoursPerDay=c["hours_per_day"],
+        isDefault=c["is_default"],
+    ))
 
-    # Calendar exceptions
-    for exc in data.get("calendar_exceptions", []):
+    # Calendar exceptions — the fixtures carry no id, so synthesise one.
+    for n, exc in enumerate(data.get("calendar_exceptions", [])):
         session.add(CalendarException(
-            calendar_id=exc["calendar_id"],
+            id=f"exc-{n}",
+            calendarId=str(exc["calendar_id"]),
             date=_parse_date(exc["date"]),
-            is_working=exc.get("is_working", False),
+            isWorking=exc.get("is_working", False),
             description=exc.get("description", ""),
         ))
 
     # WBS nodes
     for w in data.get("wbs_nodes", []):
         session.add(WBSNode(
-            id=w["id"],
-            project_id=w["project_id"],
-            parent_id=w.get("parent_id"),
+            id=str(w["id"]),
+            projectId=str(w["project_id"]),
+            parentId=str(w["parent_id"]) if w.get("parent_id") else None,
             code=w["code"],
             name=w["name"],
-            sort_order=w.get("sort_order", 0),
+            sortOrder=w.get("sort_order", 0),
         ))
 
     # Activities
     for a in data.get("activities", []):
         session.add(Activity(
-            id=a["id"],
-            wbs_id=a["wbs_id"],
-            calendar_id=a.get("calendar_id"),
-            activity_code=a["activity_code"],
+            id=str(a["id"]),
+            projectId=project_id,
+            wbsId=str(a["wbs_id"]) if a.get("wbs_id") else None,
+            calendarId=str(a["calendar_id"]) if a.get("calendar_id") else None,
+            code=a["activity_code"],
             name=a["name"],
+            activityType=a.get("activity_type", "Task").upper(),
             duration=a.get("duration", 0),
-            activity_type=a.get("activity_type", "Task"),
-            status=a.get("status", "Not Started"),
-            percent_complete=a.get("percent_complete", 0.0),
-            planned_start=_parse_date(a.get("planned_start")),
-            planned_finish=_parse_date(a.get("planned_finish")),
+            status=_status(a.get("status")),
+            percentComplete=a.get("percent_complete", 0.0),
+            plannedStart=_parse_date(a.get("planned_start")),
+            plannedFinish=_parse_date(a.get("planned_finish")),
+            actualStart=_parse_date(a.get("actual_start")),
+            actualFinish=_parse_date(a.get("actual_finish")),
         ))
 
     # Dependencies
     for d in data.get("dependencies", []):
         session.add(Dependency(
-            id=d["id"],
-            predecessor_id=d["predecessor_id"],
-            successor_id=d["successor_id"],
-            dependency_type=d["dependency_type"],
-            lag=d.get("lag", 0),
+            id=str(d["id"]),
+            predecessorId=str(d["predecessor_id"]),
+            successorId=str(d["successor_id"]),
+            type=d["dependency_type"],
+            lagDays=d.get("lag", 0),
         ))
 
     # Baseline (if present)
     if "baseline" in data:
         bl = data["baseline"]
+        baseline_id = str(bl["id"])
         session.add(Baseline(
-            id=bl["id"],
-            project_id=bl["project_id"],
+            id=baseline_id,
+            projectId=str(bl["project_id"]),
             name=bl["name"],
+            baselineType="ORIGINAL",
+            isActive=True,
+            createdAt=datetime(2026, 1, 1),
         ))
-        for ba in bl.get("activities", []):
+        for n, ba in enumerate(bl.get("activities", [])):
             session.add(BaselineActivity(
-                baseline_id=bl["id"],
-                activity_id=ba["activity_id"],
-                planned_start=_parse_date(ba["planned_start"]),
-                planned_finish=_parse_date(ba["planned_finish"]),
+                id=f"ba-{n}",
+                baselineId=baseline_id,
+                activityId=str(ba["activity_id"]),
+                plannedStart=_parse_date(ba["planned_start"]),
+                plannedFinish=_parse_date(ba["planned_finish"]),
                 duration=ba["duration"],
-                total_float=ba.get("total_float"),
-                is_critical=ba.get("is_critical", False),
+                totalFloat=ba.get("total_float"),
+                isCritical=ba.get("is_critical", False),
             ))
 
     # Delay events (if present)
+    dea_n = 0
     for de in data.get("delay_events", []):
-        delay = DelayEvent(
-            id=de["id"],
-            project_id=de["project_id"],
+        delay_event_id = str(de["id"])
+        session.add(DelayEvent(
+            id=delay_event_id,
+            projectId=str(de["project_id"]),
             name=de["name"],
             description=de.get("description", ""),
-            delay_type=de["delay_type"],
-            responsibility=de["responsibility"],
-            category=de.get("category", "other"),
-            start_date=_parse_date(de["start_date"]),
-            duration_days=de["duration_days"],
-            status=de.get("status", "draft"),
-        )
-        session.add(delay)
+            delayType=de["delay_type"].upper(),
+            responsibility=de["responsibility"].upper(),
+            category=de.get("category", "other").upper(),
+            startDate=_parse_date(de["start_date"]),
+            durationDays=de["duration_days"],
+            status=(de.get("status") or "APPROVED").upper(),
+        ))
         for aid in de.get("affected_activity_ids", []):
             session.add(DelayEventActivity(
-                delay_event_id=de["id"],
-                activity_id=aid,
+                id=f"dea-{dea_n}",
+                delayEventId=delay_event_id,
+                activityId=str(aid),
             ))
+            dea_n += 1
 
     session.commit()
 
 
+def fixture_as_dicts(name: str) -> dict:
+    """Load a fixture into the plain-dict shape ``run_inmemory_cpm`` consumes.
+
+    Mirrors the payload ``postgres_tia_service._load_project_data`` builds
+    from the database, so the pure-engine parity tests exercise exactly the
+    keys the production path feeds the engine.
+    """
+    data = load_fixture(name)
+    p = data["project"]
+
+    activities = [
+        {
+            "id": str(a["id"]),
+            "code": a["activity_code"],
+            "name": a["name"],
+            "calendarId": str(a["calendar_id"]) if a.get("calendar_id") else None,
+            "duration": a.get("duration", 0),
+            "actualStart": _parse_date(a.get("actual_start")),
+            "actualFinish": _parse_date(a.get("actual_finish")),
+            "plannedStart": _parse_date(a.get("planned_start")),
+            "constraintType": a.get("constraint_type"),
+            "constraintDate": _parse_date(a.get("constraint_date")),
+            "status": _status(a.get("status")),
+            "percentComplete": a.get("percent_complete", 0.0),
+        }
+        for a in data.get("activities", [])
+    ]
+
+    dependencies = [
+        {
+            "predecessorId": str(d["predecessor_id"]),
+            "successorId": str(d["successor_id"]),
+            "type": d["dependency_type"],
+            "lagDays": d.get("lag", 0),
+        }
+        for d in data.get("dependencies", [])
+    ]
+
+    c = data["calendar"]
+    calendars = [
+        {
+            "id": str(c["id"]),
+            "workDays": c["work_days"],
+            "isDefault": c["is_default"],
+            "exceptions": [
+                {
+                    "date": _parse_date(exc["date"]),
+                    "isWorking": exc.get("is_working", False),
+                }
+                for exc in data.get("calendar_exceptions", [])
+                if str(exc["calendar_id"]) == str(c["id"])
+            ],
+        }
+    ]
+
+    return {
+        "project_id": str(p["id"]),
+        "project_start": _parse_date(p["start_date"]),
+        "activities": activities,
+        "dependencies": dependencies,
+        "calendars": calendars,
+        "code_by_id": {a["id"]: a["code"] for a in activities},
+        "expected": data["expected"],
+    }
+
+
 @pytest.fixture
 def engine():
-    """Create an in-memory SQLite engine with all tables."""
-    eng = create_engine("sqlite:///:memory:", echo=False)
+    """Create an in-memory SQLite engine with all tables.
+
+    StaticPool + check_same_thread=False so every session created from the
+    factory — including one a service opens for itself — shares the SAME
+    in-memory database rather than getting a fresh empty one.
+    """
+    eng = create_engine(
+        "sqlite:///:memory:",
+        echo=False,
+        poolclass=StaticPool,
+        connect_args={"check_same_thread": False},
+    )
     Base.metadata.create_all(eng)
     return eng
 
