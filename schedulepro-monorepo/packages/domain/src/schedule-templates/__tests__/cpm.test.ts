@@ -305,3 +305,43 @@ describe("computeCpm — ALAP is not yet implemented (documents the gap)", () =>
     assert.equal(alap.activities.get("B")?.earlyStart, 3);
   });
 });
+
+describe("computeCpm — SS-only successor cannot lift LF above projectFinish", () => {
+  // A(20d) --SS,lag0--> B(2d). B's SS edge only constrains A's start, so
+  // A drives the project finish (day 20) while B finishes early (day 2)
+  // and has slack. The old backward pass seeded `lf = +Infinity` for any
+  // activity with successors, so A's late finish came from the SS
+  // candidate alone: LF = B.LS - 0 + 20 = 18 + 20 = 38, giving a bogus
+  // total float of 18 and no critical path at all. LF must never exceed
+  // projectFinish, so A's late finish has to be capped at 20.
+  const result = computeCpm(
+    [
+      { code: "A", duration: 20 },
+      { code: "B", duration: 2 },
+    ],
+    [{ predecessorCode: "A", successorCode: "B", type: "ss", lagDays: 0 }]
+  );
+
+  it("project finish is 20 working days", () => {
+    assert.equal(result.projectFinish, 20);
+  });
+
+  it("A's late finish is capped at projectFinish, making it critical", () => {
+    const a = result.activities.get("A");
+    assert.equal(a?.lateFinish, 20);
+    assert.equal(a?.lateStart, 0);
+    assert.equal(a?.totalFloat, 0);
+    assert.ok(a?.isCritical);
+  });
+
+  it("B carries the slack instead (LF 20, LS 18, total float 18)", () => {
+    const b = result.activities.get("B");
+    assert.equal(b?.lateFinish, 20);
+    assert.equal(b?.lateStart, 18);
+    assert.equal(b?.totalFloat, 18);
+  });
+
+  it("A's free float is 0 (its SS successor starts at the same day)", () => {
+    assert.equal(result.activities.get("A")?.freeFloat, 0);
+  });
+});

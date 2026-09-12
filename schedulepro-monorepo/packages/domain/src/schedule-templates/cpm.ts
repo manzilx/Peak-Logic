@@ -174,32 +174,34 @@ export function computeCpm(
   const LF = new Map<string, number>();
   for (const c of [...topo].reverse()) {
     const a = byCode.get(c)!;
+    // LF = min(projectFinish, all successor-derived candidates). Seeding
+    // at projectFinish (rather than +Infinity) ensures an activity whose
+    // only successors are looser than the project end (e.g. an SS link
+    // that lets the successor start well before this activity finishes)
+    // can't have its late finish pushed past the project finish.
     let lf = projectFinish;
     const succsHere = succs.get(c)!;
-    if (succsHere.length > 0) {
-      lf = Number.POSITIVE_INFINITY;
-      for (const d of succsHere) {
-        const sLS = LS.get(d.successorCode) ?? projectFinish;
-        const sLF = LF.get(d.successorCode) ?? projectFinish;
-        let candidate = lf;
-        switch (d.type) {
-          case "fs":
-            candidate = sLS - d.lagDays;
-            break;
-          case "ss":
-            // pred LS = succ LS - lag, so pred LF = pred LS + dur
-            candidate = sLS - d.lagDays + a.duration;
-            break;
-          case "ff":
-            candidate = sLF - d.lagDays;
-            break;
-          case "sf":
-            // pred LS = succ LF - lag, so pred LF = pred LS + dur
-            candidate = sLF - d.lagDays + a.duration;
-            break;
-        }
-        if (candidate < lf) lf = candidate;
+    for (const d of succsHere) {
+      const sLS = LS.get(d.successorCode) ?? projectFinish;
+      const sLF = LF.get(d.successorCode) ?? projectFinish;
+      let candidate = lf;
+      switch (d.type) {
+        case "fs":
+          candidate = sLS - d.lagDays;
+          break;
+        case "ss":
+          // pred LS = succ LS - lag, so pred LF = pred LS + dur
+          candidate = sLS - d.lagDays + a.duration;
+          break;
+        case "ff":
+          candidate = sLF - d.lagDays;
+          break;
+        case "sf":
+          // pred LS = succ LF - lag, so pred LF = pred LS + dur
+          candidate = sLF - d.lagDays + a.duration;
+          break;
       }
+      if (candidate < lf) lf = candidate;
     }
     // Apply finish-side constraints.
     if (a.constraintType && a.constraintDay !== undefined) {
