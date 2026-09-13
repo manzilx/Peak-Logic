@@ -403,3 +403,19 @@ def test_tia_forces_none_under_baseline_overlay(
     )
     assert contemporaneous.status == "completed"
     assert seen and all(dd == date(2026, 1, 5) for dd in seen), seen
+
+
+@pytest.mark.parametrize("project_date", [None, date(2026, 1, 20)])
+def test_derived_date_includes_actual_starts_after_latest_finish(session_factory, project_date):
+    session = session_factory()
+    pid = _build_project(session, [
+        {"code": "A", "duration": 1, "actualStart": date(2026, 1, 5),
+         "actualFinish": date(2026, 1, 5), "status": "COMPLETE"},
+        {"code": "B", "duration": 10, "actualStart": date(2026, 1, 20),
+         "percentComplete": 50, "status": "IN_PROGRESS"},
+    ], data_date=project_date)
+    data = load_project_data(session, pid)
+    result = run_inmemory_cpm(data["activities"], data["dependencies"],
+        data["calendars"], data["project_start"], data_date=data["cpm_data_date"])
+    assert result.early_finish[f"{pid}-B"] == date(2026, 1, 26)
+    assert data["cpm_data_date"] == date(2026, 1, 20)

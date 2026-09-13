@@ -369,6 +369,9 @@ def _event_span(
         start = date.fromisoformat(start)
     duration = ev["durationDays"]
     if cal_cache is not None:
+        # Match CPM: a blocker beginning on a weekend or holiday starts
+        # consuming its duration on the next working day.
+        start = cal_cache.next_working(start, cal_id)
         return start.toordinal(), cal_cache.add_days(start, duration, cal_id).toordinal()
     return start.toordinal(), start.toordinal() + duration
 

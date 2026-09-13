@@ -274,3 +274,25 @@ def test_detect_concurrency_working_days_vs_calendar_days():
     )
     assert concurrent_employer_wd is True
     assert "not liable for LDs" in note
+
+
+def test_nonworking_event_starts_overlap_on_first_working_day():
+    from app.services.inmemory_cpm import InMemoryCalCache
+    cache = InMemoryCalCache([{
+        "id": "wd", "workDays": 31, "isDefault": True,
+        "exceptions": [{"date": date(2026, 1, 13), "isWorking": False}],
+    }])
+    for start, working_start, following in [
+        (date(2026, 1, 10), date(2026, 1, 12), date(2026, 1, 14)),
+        (date(2026, 1, 13), date(2026, 1, 14), date(2026, 1, 15)),
+    ]:
+        events = [
+            _event("Employer", start, 1, "EMPLOYER"),
+            _event("Contractor", working_start, 1, "CONTRACTOR"),
+            _event("Following", following, 1),
+        ]
+        assert _detect_concurrency(events, 0, cal_cache=cache) == ["Contractor"]
+        assert _detect_concurrency(events, 1, cal_cache=cache) == ["Employer"]
+        assert _detect_concurrency(events, 2, cal_cache=cache) == []
+        eot, concurrent, note = _classify_entitlement(events, 1, 1, cal_cache=cache)
+        assert eot == 0 and concurrent and "not liable for LDs" in note

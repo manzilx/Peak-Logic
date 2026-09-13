@@ -128,16 +128,16 @@ def load_project_data(session: Session, project_id: str) -> dict:
         if asd is not None:
             if latest_actual_start is None or asd > latest_actual_start:
                 latest_actual_start = asd
+    # Every recorded actual is evidence of progress. An older completion
+    # must not move the status date behind a more recent actual start.
+    actual_dates = [d for d in (
+        latest_actual_finish + timedelta(days=1) if latest_actual_finish else None,
+        latest_actual_start,
+    ) if d is not None]
+    cpm_data_date = max(actual_dates, default=None)
     if data_date is None:
-        if latest_actual_finish is not None:
-            data_date = latest_actual_finish + timedelta(days=1)
-            data_date_source = "derived_actuals"
-        elif latest_actual_start is not None:
-            data_date = latest_actual_start
-            data_date_source = "derived_actuals"
-        else:
-            data_date = date.today()
-            data_date_source = "today"
+        data_date = cpm_data_date or date.today()
+        data_date_source = "derived_actuals" if cpm_data_date else "today"
 
     # ── Data date the CPM should actually schedule against ──
     # `data_date` above is provenance for the response and always resolves
@@ -150,16 +150,8 @@ def load_project_data(session: Session, project_id: str) -> dict:
     #     date, and flooring remaining work at it would move dates on
     #     every recompute.
     # So the engine's data date is derived from recorded progress only —
-    # the day after the latest actual finish, else the latest actual
-    # start — which is the status date the actuals themselves imply.
-    # Without any actuals it stays None (legacy pin-in-progress behaviour).
-    cpm_data_date: Optional[date]
-    if latest_actual_finish is not None:
-        cpm_data_date = latest_actual_finish + timedelta(days=1)
-    elif latest_actual_start is not None:
-        cpm_data_date = latest_actual_start
-    else:
-        cpm_data_date = None
+    # the later of the day after the latest actual finish and the latest
+    # actual start. Without any actuals it stays None.
 
     return {
         "project_start": project_start,
