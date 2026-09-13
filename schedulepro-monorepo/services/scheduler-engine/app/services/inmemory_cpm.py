@@ -212,6 +212,10 @@ class InMemoryCalCache:
         wd, hols, extra = self.get(cal_id)
         return _working_days_between(start, end, wd, hols, extra)
 
+    def signed_days(self, a: date, b: date, cal_id: Optional[str]) -> int:
+        """Working days from ``a`` to ``b``; negative when ``b`` precedes ``a``."""
+        return _signed_days(self, a, b, cal_id)
+
 
 # ── Relationship Inversion ────────────────────────────────────────
 
@@ -680,10 +684,14 @@ def run_inmemory_cpm(
         cid = act_map[act_id].get("calendarId")
 
         if act_id in pinned:
-            # Done is done: no total float, and nothing left that could slip
-            # into a successor either (D6).
+            # Done is done: zero float, and nothing left that could slip
+            # into a successor either (D6). Criticality, though, is a
+            # property of REMAINING work ("delaying this delays the
+            # project"); a finished activity cannot be delayed, so it is
+            # never flagged critical — otherwise every completed row would
+            # paint red and inflate the critical count.
             result.total_float[act_id] = 0
-            result.is_critical[act_id] = True
+            result.is_critical[act_id] = False
             result.free_float[act_id] = 0
             continue
 

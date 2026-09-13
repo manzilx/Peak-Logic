@@ -194,7 +194,8 @@ def test_completed_activity_persists_zero_float(session_factory):
     assert rows["A"].totalFloat == 0
     assert rows["A"].lateStart == date(2026, 1, 5)
     assert rows["A"].lateFinish == date(2026, 1, 7)
-    assert rows["A"].isCritical is True
+    # Zero float is persisted, but a finished activity is never critical.
+    assert rows["A"].isCritical is False
     # The 20d driving activity still sets the finish.
     assert rows["G"].totalFloat == 0
 
@@ -307,7 +308,10 @@ def test_cpm_data_date_rule(session_factory):
     assert data["data_date_source"] == "project"
     assert data["cpm_data_date"] is None
 
-    # (c) Project data date + progress → the engine uses the project's date.
+    # (c) Project data date + progress → the engine uses the date the
+    #     actuals imply (latest actual start here), NOT Project.dataDate:
+    #     the worker overwrites that column with the compute timestamp
+    #     after every CPM run, so it is not a status date.
     project_id = _build_project(
         session,
         [{
@@ -320,7 +324,8 @@ def test_cpm_data_date_rule(session_factory):
         project_id="PC",
     )
     data = load_project_data(session, project_id)
-    assert data["cpm_data_date"] == date(2026, 2, 1)
+    assert data["data_date_source"] == "project"
+    assert data["cpm_data_date"] == date(2026, 1, 5)
 
     # (d) No data date but actuals → derived, and the engine uses it.
     project_id = _build_project(
@@ -338,14 +343,35 @@ def test_cpm_data_date_rule(session_factory):
     assert data["data_date_source"] == "derived_actuals"
     assert data["cpm_data_date"] == date(2026, 1, 21)
 
+    # (e) Project data date AND a recorded finish → provenance still says
+    #     "project", but the engine schedules from the day after the
+    #     latest actual finish.
+    project_id = _build_project(
+        session,
+        [{
+            "code": "A",
+            "duration": 5,
+            "status": "COMPLETE",
+            "actualStart": date(2026, 1, 15),
+            "actualFinish": date(2026, 1, 20),
+        }],
+        data_date=date(2026, 2, 1),
+        project_id="PE",
+    )
+    data = load_project_data(session, project_id)
+    assert data["data_date_source"] == "project"
+    assert data["data_date"] == date(2026, 2, 1)
+    assert data["cpm_data_date"] == date(2026, 1, 21)
+
 
 def test_tia_forces_none_under_baseline_overlay(
     monkeypatch, session_factory, tia_session
 ):
     """A baseline overlay wipes the actuals, so its CPM runs date-less.
 
-    Contemporaneous TIA (``__CURRENT__``, no overlay) keeps the project's
-    data date instead.
+    Contemporaneous TIA (``__CURRENT__``, no overlay) schedules from the
+    data date the actuals imply (the latest actual start here), not from
+    the worker-stamped ``Project.dataDate``.
     """
     monkeypatch.setattr(
         "app.services.postgres_tia_service.postgres_session_factory",
@@ -376,4 +402,4 @@ def test_tia_forces_none_under_baseline_overlay(
         RunTiaRequest(project_id="4", baseline_id=CURRENT_SCHEDULE_SENTINEL)
     )
     assert contemporaneous.status == "completed"
-    assert seen and all(dd == date(2026, 2, 1) for dd in seen), seen
+    assert seen and all(dd == date(2026, 1, 5) for dd in seen), seen

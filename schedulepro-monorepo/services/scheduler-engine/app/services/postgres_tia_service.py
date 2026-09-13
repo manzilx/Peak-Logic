@@ -905,12 +905,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                     if pre_es and post_es:
                         cid = a.get("calendarId")
                         try:
-                            if post_es > pre_es:
-                                shift_d = cal_cache.days_between(pre_es, post_es, cid)
-                            elif post_es < pre_es:
-                                shift_d = -cal_cache.days_between(post_es, pre_es, cid)
-                            else:
-                                shift_d = 0
+                            shift_d = cal_cache.signed_days(pre_es, post_es, cid)
                         except Exception:
                             shift_d = 0
                         post_cpm.total_float[aid] = max(0, pre_tf - shift_d)
@@ -943,12 +938,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                         None,
                     )
                     try:
-                        if post_es > pre_es:
-                            moved = cal_cache.days_between(pre_es, post_es, cid)
-                        elif post_es < pre_es:
-                            moved = -cal_cache.days_between(post_es, pre_es, cid)
-                        else:
-                            moved = 0
+                        moved = cal_cache.signed_days(pre_es, post_es, cid)
                     except Exception:
                         moved = 0
                     pre_tf = pre_cpm.total_float.get(aid, 0)
@@ -967,10 +957,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             cpm_finish = post_cpm.project_finish
             naive_delta = 0
             if finish_before and cpm_finish:
-                if cpm_finish > finish_before:
-                    naive_delta = cal_cache.days_between(finish_before, cpm_finish, None)
-                elif cpm_finish < finish_before:
-                    naive_delta = -cal_cache.days_between(cpm_finish, finish_before, None)
+                naive_delta = cal_cache.signed_days(finish_before, cpm_finish, None)
             if TIA_DB_FLOAT_ANCHOR:
                 impact_days = max(cascade_residual, naive_delta)
 
@@ -1091,10 +1078,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 if pre_es and post_es and post_es != pre_es:
                     cid = act_static.get("calendarId")
                     try:
-                        if post_es > pre_es:
-                            shift = cal_cache.days_between(pre_es, post_es, cid)
-                        else:
-                            shift = -cal_cache.days_between(post_es, pre_es, cid)
+                        shift = cal_cache.signed_days(pre_es, post_es, cid)
                     except Exception:
                         shift = 0
                 # Pinned reason — explain WHY a row didn't move.
@@ -1426,12 +1410,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                         continue
                 cid = cal_of.get(aid)
                 try:
-                    if s > b:
-                        shift = cal_cache.days_between(b, s, cid)
-                    elif s < b:
-                        shift = -cal_cache.days_between(s, b, cid)
-                    else:
-                        shift = 0
+                    shift = cal_cache.signed_days(b, s, cid)
                 except Exception:
                     logger.warning(
                         "activity_shifts: skipping %s due to calendar error",

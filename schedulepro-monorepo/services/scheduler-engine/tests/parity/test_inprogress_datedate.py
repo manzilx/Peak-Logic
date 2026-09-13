@@ -217,7 +217,8 @@ def test_completed_activity_pinned_with_zero_float():
     assert r.early_start["F"] == date(2026, 1, 1)
     assert r.early_finish["F"] == date(2026, 1, 3)
     assert r.total_float["F"] == 0
-    assert r.is_critical["F"] is True
+    # Zero float, but never critical: criticality belongs to remaining work.
+    assert r.is_critical["F"] is False
 
 
 def test_inprogress_remaining_skips_holiday():
@@ -443,4 +444,4 @@ def test_fully_progressed_inprogress_has_zero_float():
     assert r.late_start["A"] == date(2026, 1, 1)
     assert r.total_float["A"] == 0
     assert r.free_float["A"] == 0
-    assert r.is_critical["A"] is True
+    assert r.is_critical["A"] is False  # pinned: zero float, not critical

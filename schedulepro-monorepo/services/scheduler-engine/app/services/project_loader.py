@@ -22,7 +22,10 @@ from app.adapters.postgres_models import (
 
 
 def load_project_data(session: Session, project_id: str) -> dict:
-    """Load all schedule data needed for TIA into plain dicts."""
+    """Load a project into the plain-dict shape ``run_inmemory_cpm`` consumes.
+
+    Shared by the persisted CPM run, TIA and schedule quality.
+    """
     project = session.query(Project).filter(Project.id == project_id).first()
     if not project:
         raise ValueError(f"Project {project_id} not found")
@@ -114,18 +117,18 @@ def load_project_data(session: Session, project_id: str) -> dict:
     #      progressed past that date).
     #   2. Latest actualStart (something is in flight as of this date).
     #   3. Today (best guess; better than None).
+    latest_actual_finish: Optional[date] = None
+    latest_actual_start: Optional[date] = None
+    for a in activities_orm:
+        af = a.actualFinish
+        if af is not None:
+            if latest_actual_finish is None or af > latest_actual_finish:
+                latest_actual_finish = af
+        asd = a.actualStart
+        if asd is not None:
+            if latest_actual_start is None or asd > latest_actual_start:
+                latest_actual_start = asd
     if data_date is None:
-        latest_actual_finish: Optional[date] = None
-        latest_actual_start: Optional[date] = None
-        for a in activities_orm:
-            af = a.actualFinish
-            if af is not None:
-                if latest_actual_finish is None or af > latest_actual_finish:
-                    latest_actual_finish = af
-            asd = a.actualStart
-            if asd is not None:
-                if latest_actual_start is None or asd > latest_actual_start:
-                    latest_actual_start = asd
         if latest_actual_finish is not None:
             data_date = latest_actual_finish + timedelta(days=1)
             data_date_source = "derived_actuals"
@@ -137,18 +140,26 @@ def load_project_data(session: Session, project_id: str) -> dict:
             data_date_source = "today"
 
     # ── Data date the CPM should actually schedule against ──
-    # `data_date` above always resolves to SOMETHING (it falls back to
-    # today) because the response shows it as provenance. Feeding that
-    # fallback to the engine would re-schedule an as-planned project's
-    # remaining work from today, quietly moving dates on a schedule that
-    # has no progress recorded at all. So the engine only gets a data
-    # date when progress justifies it: derived from actuals, or set on
-    # the project AND backed by at least one actual start.
-    has_actual_start = any(a.actualStart is not None for a in activities_orm)
-    cpm_data_date = data_date if (
-        data_date_source == "derived_actuals"
-        or (data_date_source == "project" and has_actual_start)
-    ) else None
+    # `data_date` above is provenance for the response and always resolves
+    # to SOMETHING. The engine must not schedule against either fallback:
+    #   * "today" would re-schedule an as-planned project's remaining work
+    #     from today although no progress is recorded at all;
+    #   * `Project.dataDate` is overwritten with the compute timestamp by
+    #     the worker after every CPM run (compute-queue.worker.ts), so on a
+    #     progressed project it is "last compute time", not the status
+    #     date, and flooring remaining work at it would move dates on
+    #     every recompute.
+    # So the engine's data date is derived from recorded progress only —
+    # the day after the latest actual finish, else the latest actual
+    # start — which is the status date the actuals themselves imply.
+    # Without any actuals it stays None (legacy pin-in-progress behaviour).
+    cpm_data_date: Optional[date]
+    if latest_actual_finish is not None:
+        cpm_data_date = latest_actual_finish + timedelta(days=1)
+    elif latest_actual_start is not None:
+        cpm_data_date = latest_actual_start
+    else:
+        cpm_data_date = None
 
     return {
         "project_start": project_start,

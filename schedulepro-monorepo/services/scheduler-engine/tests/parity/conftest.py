@@ -187,7 +187,7 @@ def populate_session(session: Session, data: dict) -> None:
 def fixture_as_dicts(name: str) -> dict:
     """Load a fixture into the plain-dict shape ``run_inmemory_cpm`` consumes.
 
-    Mirrors the payload ``postgres_tia_service._load_project_data`` builds
+    Mirrors the payload ``project_loader.load_project_data`` builds
     from the database, so the pure-engine parity tests exercise exactly the
     keys the production path feeds the engine.
     """
