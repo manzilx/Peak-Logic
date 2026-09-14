@@ -1,11 +1,12 @@
 """Characterization tests for the in-memory engine's constraint handling.
 
 These pin a deliberate, easy-to-misread aspect of the Python CPM
-backend: of the user-facing scheduling anchors, only ``plannedStart`` is
-enforced (as a Start-Not-Earlier-Than). The ``constraintType`` /
-``constraintDate`` fields are accepted on the activity payload — they
-flow in from the DB model and the inline request schema — but are NOT
-applied by ``run_inmemory_cpm`` (nor by postgres_cpm_service). Hard
+backend: ``plannedStart`` is descriptive imported metadata. Only the
+internal ``startNotBefore`` key is enforced as a Start-Not-Earlier-Than
+anchor. The ``constraintType`` / ``constraintDate`` fields are accepted
+on the activity payload — they flow in from the DB model and the inline
+request schema — but are NOT applied by ``run_inmemory_cpm`` (nor by
+postgres_cpm_service). Hard
 constraints (MSO/MFO/SNET/SNLT/FNET/FNLT) are thus a backend gap; only
 the in-browser preview engine (packages/domain/.../cpm.ts) implements
 them today.
@@ -48,30 +49,105 @@ def _act(act_id: str, duration: int, calendar_id: str = "c", **overrides) -> dic
     return base
 
 
-def test_planned_start_acts_as_snet():
-    # plannedStart 2026-01-10 holds the activity back even though it has no
-    # predecessors and could otherwise start on the project start date.
+def test_planned_start_is_descriptive_metadata_with_or_without_data_date():
+    # The inline activity shape still accepts plannedStart, but imported dates
+    # alone must never affect any CPM result map.
+    for data_date in (None, date(2026, 1, 20)):
+        plain = run_inmemory_cpm([_act("A", 5)], [], _CAL7, _START, data_date)
+        imported = run_inmemory_cpm(
+            [_act("A", 5, plannedStart=date(2030, 1, 10))],
+            [],
+            _CAL7,
+            _START,
+            data_date,
+        )
+        for name in (
+            "early_start", "early_finish", "late_start", "late_finish",
+            "total_float", "free_float", "is_critical",
+        ):
+            assert getattr(imported, name) == getattr(plain, name), name
+
+
+def test_start_not_before_floor_yields_to_later_dependency_and_data_date():
     r = run_inmemory_cpm(
-        [_act("A", 5, plannedStart=date(2026, 1, 10))],
+        [_act("A", 3, startNotBefore=date(2026, 1, 10))],
         [],
         _CAL7,
         _START,
     )
     assert r.early_start["A"] == date(2026, 1, 10)
-    assert r.early_finish["A"] == date(2026, 1, 14)
 
-
-def test_planned_start_does_not_pull_earlier_than_predecessor():
-    # plannedStart is a floor, never a pin: a later predecessor still wins.
-    # A (dur 12) finishes 2026-01-12, so B can't start until 2026-01-13
-    # despite its earlier plannedStart of 2026-01-05.
+    # startNotBefore is a floor, never a pin: a later predecessor or data date
+    # still wins. A (dur 12) finishes 2026-01-12, so B starts 2026-01-13
+    # despite its earlier internal floor.
     r = run_inmemory_cpm(
-        [_act("A", 12), _act("B", 3, plannedStart=date(2026, 1, 5))],
+        [_act("A", 12), _act("B", 3, startNotBefore="2026-01-05")],
         [{"predecessorId": "A", "successorId": "B", "type": "FS", "lagDays": 0}],
         _CAL7,
         _START,
     )
     assert r.early_start["B"] == date(2026, 1, 13)
+
+    r = run_inmemory_cpm(
+        [_act("A", 3, startNotBefore=date(2026, 1, 10))],
+        [],
+        _CAL7,
+        _START,
+        date(2026, 1, 20),
+    )
+    assert r.early_start["A"] == date(2026, 1, 20)
+
+
+def test_start_not_before_moves_inprogress_remaining_work_not_actual_start():
+    r = run_inmemory_cpm(
+        [_act(
+            "A", 10, actualStart=date(2026, 1, 1), status="IN_PROGRESS",
+            percentComplete=50, plannedStart=date(2030, 1, 1),
+            startNotBefore=date(2026, 1, 24),
+        )],
+        [],
+        _CAL7,
+        _START,
+        date(2026, 1, 20),
+    )
+    assert r.early_start["A"] == date(2026, 1, 1)
+    assert r.early_finish["A"] == date(2026, 1, 28)
+
+
+def test_inline_fraction_one_remains_fully_progressed():
+    r = run_inmemory_cpm(
+        [_act(
+            "A", 10, actualStart=date(2026, 1, 1), status="IN_PROGRESS",
+            percentComplete=1,
+        )],
+        [],
+        _CAL7,
+        _START,
+        date(2026, 1, 20),
+    )
+    assert r.early_finish["A"] == date(2026, 1, 20)
+
+
+def test_inline_route_keeps_planned_dates_descriptive_and_progress_fractional():
+    from app.api.routes.cpm import run_cpm_inline
+    from app.schemas.cpm import RunInlineCpmRequest
+
+    result = run_cpm_inline(RunInlineCpmRequest.model_validate({
+        "activities": [
+            {"id": "A", "duration": 5, "calendar_id": "c", "planned_start": "2030-01-01"},
+            {"id": "B", "duration": 10, "calendar_id": "c", "actual_start": "2026-01-01",
+             "percent_complete": 1, "status": "IN_PROGRESS"},
+        ],
+        "dependencies": [],
+        "calendars": [{"id": "c", "work_days": 127}],
+        "project_start": "2026-01-01",
+        "data_date": "2026-01-20",
+    }))
+    rows = {a.id: a for a in result.activities}
+    assert result.status == "completed"
+    assert rows["A"].early_start == date(2026, 1, 20)
+    assert rows["B"].early_start == date(2026, 1, 1)
+    assert rows["B"].early_finish == date(2026, 1, 20)
 
 
 def test_constraint_type_mso_is_ignored():

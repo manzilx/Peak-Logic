@@ -35,15 +35,15 @@ def _run_cpm(session: Session, project_id: str) -> InMemoryCPMResult:
         result.errors.append("No activities found in project")
         return result
 
-    # `data_date` is deliberately NOT passed: a committed CPM run schedules
-    # the as-planned network, it does not re-baseline in-progress work from
-    # an as-of date. Only TIA / schedule quality use the data date.
+    # `cpm_data_date` is derived only from recorded actuals, never from the
+    # worker-stamped Project.dataDate or today. It floors remaining work on
+    # progressed schedules while leaving as-planned schedules date-less.
     result = run_inmemory_cpm(
         data["activities"],
         data["dependencies"],
         data["calendars"],
         data["project_start"],
-        data_date=None,
+        data_date=data["cpm_data_date"],
     )
 
     if result.errors:

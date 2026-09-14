@@ -69,7 +69,9 @@ def load_project_data(session: Session, project_id: str) -> dict:
             "totalFloat": a.totalFloat,
             "isCritical": a.isCritical or False,
             "status": a.status or "NOT_STARTED",
-            "percentComplete": getattr(a, "percentComplete", 0.0) or 0.0,
+            # Persisted progress is a percentage; the engine also accepts fractions.
+            # Normalize here so stored 1% cannot be mistaken for fully complete.
+            "percentComplete": min(100.0, max(0.0, a.percentComplete or 0.0)) / 100.0,
             "constraintType": a.constraintType,
             "constraintDate": a.constraintDate,
         })

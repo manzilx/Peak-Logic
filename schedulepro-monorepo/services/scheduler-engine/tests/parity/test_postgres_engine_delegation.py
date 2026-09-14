@@ -5,8 +5,9 @@ algorithm; it now loads the schedule through ``project_loader`` and hands
 it to ``run_inmemory_cpm``, then writes the result back to Postgres. These
 tests pin the delegation (same goldens, same maps, id-for-id) and the
 behaviours the old DB copy got wrong: completed work keeping its float,
-``plannedStart`` acting as SNET, and a null ``calendarId`` falling back to
-the PROJECT's default calendar rather than a hard-coded Mon–Sat.
+imported ``plannedStart`` staying descriptive, and a null ``calendarId``
+falling back to the PROJECT's default calendar rather than a hard-coded
+Mon–Sat.
 
 They also pin the loader's ``cpm_data_date`` rule — the data date the
 engine is allowed to schedule against, as opposed to the always-populated
@@ -200,12 +201,8 @@ def test_completed_activity_persists_zero_float(session_factory):
     assert rows["G"].totalFloat == 0
 
 
-def test_planned_start_is_snet_in_db_engine(session_factory):
-    """``plannedStart`` is a start-not-earlier-than anchor.
-
-    The old DB engine ignored plannedStart once a predecessor existed and
-    started B on Jan 12 (the working day after A finishes).
-    """
+def test_planned_start_is_descriptive_in_db_engine(session_factory):
+    """Imported ``plannedStart`` does not constrain the persisted engine."""
     session = session_factory()
     project_id = _build_project(
         session,
@@ -226,7 +223,84 @@ def test_planned_start_is_snet_in_db_engine(session_factory):
 
     rows = _rows_by_code(session, project_id)
     assert rows["A"].earlyFinish == date(2026, 1, 9)
-    assert rows["B"].earlyStart == date(2026, 1, 20)
+    assert rows["B"].earlyStart == date(2026, 1, 12)
+
+
+def test_progressed_persisted_run_matches_direct_and_keeps_imported_dates(session_factory):
+    """Actuals-derived data dates floor work without mutating imported dates."""
+    session = session_factory()
+    project_id = _build_project(
+        session,
+        [
+            {
+                "code": "A", "duration": 5, "status": "COMPLETE",
+                "actualStart": date(2026, 1, 5), "actualFinish": date(2026, 1, 9),
+            },
+            {"code": "OLD", "duration": 3, "status": "NOT_STARTED", "plannedStart": date(2025, 1, 1)},
+            {"code": "FUTURE", "duration": 3, "status": "NOT_STARTED", "plannedStart": date(2030, 1, 1)},
+        ],
+        project_id="PP",
+    )
+    data = load_project_data(session, project_id)
+    direct = run_inmemory_cpm(
+        data["activities"], data["dependencies"], data["calendars"],
+        data["project_start"], data_date=data["cpm_data_date"],
+    )
+
+    persisted = _run_cpm(session, project_id)
+    assert data["cpm_data_date"] == date(2026, 1, 10)
+    for name in _RESULT_MAPS:
+        assert getattr(persisted, name) == getattr(direct, name), name
+    assert persisted.project_finish == direct.project_finish
+
+    rows = _rows_by_code(session, project_id)
+    assert rows["OLD"].earlyStart == rows["FUTURE"].earlyStart == date(2026, 1, 12)
+    assert rows["OLD"].plannedStart == date(2025, 1, 1)
+    assert rows["FUTURE"].plannedStart == date(2030, 1, 1)
+
+    repeated = _run_cpm(session, project_id)
+    for name in _RESULT_MAPS:
+        assert getattr(repeated, name) == getattr(persisted, name), name
+    assert rows["OLD"].plannedStart == date(2025, 1, 1)
+    assert rows["FUTURE"].plannedStart == date(2030, 1, 1)
+
+
+@pytest.mark.parametrize(
+    ("stored_percent", "normalized_percent"),
+    [(0.5, 0.005), (1, 0.01), (50, 0.5), (100, 1.0)],
+)
+def test_loader_normalizes_persisted_percent_complete_for_cpm(
+    session_factory, stored_percent, normalized_percent
+):
+    session = session_factory()
+    project_id = _build_project(
+        session,
+        [{
+            "code": "A", "duration": 100, "status": "IN_PROGRESS",
+            "actualStart": date(2026, 1, 5), "percentComplete": stored_percent,
+        }],
+        project_id="PCT",
+    )
+    data = load_project_data(session, project_id)
+    direct_activities = [
+        dict(a, percentComplete=normalized_percent) for a in data["activities"]
+    ]
+    direct = run_inmemory_cpm(
+        direct_activities, data["dependencies"], data["calendars"],
+        data["project_start"], data_date=data["cpm_data_date"],
+    )
+
+    assert data["activities"][0]["percentComplete"] == normalized_percent
+    persisted = _run_cpm(session, project_id)
+    assert persisted.early_finish[f"{project_id}-A"] == direct.early_finish[f"{project_id}-A"]
+    if stored_percent == 1:
+        # 99 remaining weekdays, inclusive of Monday January 5.
+        assert persisted.early_finish[f"{project_id}-A"] == date(2026, 5, 21)
+        assert persisted.is_critical[f"{project_id}-A"] is True
+    if normalized_percent < 1:
+        assert persisted.early_finish[f"{project_id}-A"] > data["cpm_data_date"]
+    else:
+        assert persisted.early_finish[f"{project_id}-A"] == data["cpm_data_date"]
 
 
 def test_null_calendar_uses_project_default(session_factory):

@@ -11,7 +11,7 @@ work cannot silently regress it:
 
   - With a data_date, an IN_PROGRESS activity keeps its historic
     early-start (actualStart) but reschedules its REMAINING duration
-    forward from the data date, subject to predecessor + plannedStart
+    forward from the data date, subject to predecessor + startNotBefore
     constraints. This is what lets a delay event pushing an upstream
     activity also push in-progress remaining work (the core of an
     honest TIA).
@@ -142,7 +142,7 @@ def test_delayed_predecessor_pushes_inprogress_remaining_work():
     # propagated into in-progress work. Q.ES stays historic.
     r = run_inmemory_cpm(
         [
-            _act("P", 5, plannedStart=date(2026, 1, 25)),
+            _act("P", 5, startNotBefore=date(2026, 1, 25)),
             _act(
                 "Q",
                 10,
@@ -289,7 +289,7 @@ def test_data_date_floors_not_started_successor_of_completed_pred():
 
 
 def test_data_date_floors_not_started_without_predecessors():
-    # No predecessors and no plannedStart: the floor applies against the
+    # No predecessors and no startNotBefore: the floor applies against the
     # project start rather than against a predecessor date.
     r = run_inmemory_cpm(
         [_act("A", 3)], [], _CAL7, _START, date(2026, 1, 15)
@@ -307,11 +307,11 @@ def test_data_date_floors_milestone():
     assert r.early_finish["M"] == date(2026, 1, 15)
 
 
-def test_planned_start_after_data_date_unchanged():
-    # The floor never pulls anything earlier: a plannedStart beyond the
+def test_start_not_before_after_data_date_unchanged():
+    # The floor never pulls anything earlier: a startNotBefore beyond the
     # data date still wins.
     r = run_inmemory_cpm(
-        [_act("A", 3, plannedStart=date(2026, 3, 1))],
+        [_act("A", 3, startNotBefore=date(2026, 3, 1))],
         [],
         _CAL7,
         _START,

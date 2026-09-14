@@ -309,15 +309,14 @@ def run_inmemory_cpm(
       id, calendarId, duration, actualStart, actualFinish, plannedStart,
       constraintType, constraintDate, status
     Optional:
-      percentComplete (float 0.0–1.0)
+      percentComplete (float 0.0–1.0), startNotBefore (date or ISO string)
 
     Scheduling anchors — IMPORTANT:
-      ``plannedStart`` is the ONLY user constraint this engine enforces:
-      it acts as a Start-Not-Earlier-Than (SNET) anchor (see the forward
-      pass). ``constraintType`` / ``constraintDate`` are accepted for
-      payload compatibility but are NOT applied here — mirroring
-      postgres_cpm_service, which also derives early dates from
-      predecessor logic + plannedStart only. Hard constraints
+      ``plannedStart`` is descriptive imported metadata and does not affect
+      scheduling. ``startNotBefore`` is the internal Start-Not-Earlier-Than
+      anchor used for an intentional TIA delay. ``constraintType`` /
+      ``constraintDate`` are accepted for payload compatibility but are NOT
+      applied here. Hard constraints
       (MSO/MFO/SNET/SNLT/FNET/FNLT) are therefore NOT honoured by the
       Python backend; only the in-browser preview engine
       (packages/domain/.../cpm.ts) currently implements them. Any future
@@ -332,7 +331,7 @@ def run_inmemory_cpm(
     ``data_date`` is the "as-of" date for schedule status. When supplied,
     IN_PROGRESS activities (actualStart set, actualFinish None) have their
     remaining duration re-scheduled forward from ``data_date`` and are
-    subject to predecessor/plannedStart constraints for that remaining
+    subject to predecessor/startNotBefore constraints for that remaining
     portion — so a delay event inserted after the data date correctly
     pushes work-in-progress. Without ``data_date``, legacy behaviour
     applies (IN_PROGRESS activities are pinned and immovable).
@@ -342,7 +341,7 @@ def run_inmemory_cpm(
 
       D5 — data date as a floor. NOT_STARTED work cannot start before the
       data date: its early start is floored to ``max(predecessor and
-      plannedStart candidates, data_date)``, or to ``max(project_start,
+      startNotBefore candidates, data_date)``, or to ``max(project_start,
       data_date)`` when it has none. A data date EARLIER than the project
       start never pulls anything forward.
 
@@ -438,7 +437,7 @@ def run_inmemory_cpm(
 
         # ── In-progress activity with a data_date: ES is historic (actualStart),
         #    but the REMAINING portion after data_date still participates in
-        #    predecessor/plannedStart constraint resolution so a delay event
+        #    predecessor/startNotBefore constraint resolution so a delay event
         #    inserted after the data date can push the remaining work. Without
         #    data_date we fall back to the legacy pin-it-all behaviour. ──
         if actual_start and data_date is not None:
@@ -467,7 +466,7 @@ def run_inmemory_cpm(
                 pinned.add(act_id)
                 continue
 
-            # Collect predecessor / planned-start constraints that apply to
+            # Collect predecessor / start-not-before constraints that apply to
             # the REMAINING work. We express them as "remaining can't start
             # earlier than X" — i.e. treat them like a SNET for the remaining
             # portion.
@@ -501,11 +500,11 @@ def run_inmemory_cpm(
                     rem_start = cal.add_days(required_ef, -(remaining - 1), cid)
                     remain_start_constraints.append(rem_start)
 
-            ps = act.get("plannedStart")
-            if ps:
-                if isinstance(ps, str):
-                    ps = date.fromisoformat(ps)
-                remain_start_constraints.append(ps)
+            snb = act.get("startNotBefore")
+            if snb:
+                if isinstance(snb, str):
+                    snb = date.fromisoformat(snb)
+                remain_start_constraints.append(snb)
 
             remain_start = cal.next_working(max(remain_start_constraints), cid)
             ef[act_id] = cal.add_days(remain_start, remaining - 1, cid)
@@ -561,13 +560,13 @@ def run_inmemory_cpm(
 
         candidates = [d for d in [es_from_start, es_from_finish] if d is not None]
 
-        # plannedStart acts as a SNET (Start Not Earlier Than) constraint —
+        # startNotBefore acts as a SNET (Start Not Earlier Than) constraint —
         # the activity cannot start before this date regardless of predecessors.
-        ps = act.get("plannedStart")
-        if ps:
-            if isinstance(ps, str):
-                ps = date.fromisoformat(ps)
-            candidates.append(ps)
+        snb = act.get("startNotBefore")
+        if snb:
+            if isinstance(snb, str):
+                snb = date.fromisoformat(snb)
+            candidates.append(snb)
 
         # D5: the data date is a floor on work that hasn't started. Nothing
         # can be scheduled into the past relative to the as-of date, no

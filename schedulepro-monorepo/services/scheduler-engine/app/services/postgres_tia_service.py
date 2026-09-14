@@ -253,7 +253,7 @@ def _apply_delay_to_activities(
     # AFTER `delay_start + delay_days` are unchanged. For an EOT claim
     # like "Client Suspension of Work" the user's mental model is "every
     # affected activity slips by delay_days", which is exactly what
-    # per-activity LATE_START does (each activity's plannedStart pushed
+    # per-activity LATE_START does (each activity's startNotBefore pushed
     # by delay_days from its OWN current_start). Forcing SUSPENSION
     # here previously regressed real claim outputs from ~150d EOT to 0d.
 
@@ -284,7 +284,8 @@ def _apply_delay_to_activities(
             "duration": delay_days,
             "actualStart": None,
             "actualFinish": None,
-            "plannedStart": delay_start,  # SNET constraint via plannedStart
+            "plannedStart": delay_start,
+            "startNotBefore": delay_start,
             "plannedFinish": None,
             "earlyStart": None,
             "earlyFinish": None,
@@ -347,10 +348,10 @@ def _apply_delay_to_activities(
 
             if current_start:
                 new_start = cal_cache.add_days(current_start, delay_days, cid)
-                act["plannedStart"] = new_start
+                act["startNotBefore"] = new_start
             else:
                 new_start = cal_cache.add_days(delay_start, delay_days, cid)
-                act["plannedStart"] = new_start
+                act["startNotBefore"] = new_start
 
 
 def _event_span(
@@ -713,8 +714,8 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
 
         # Hard date constraints (SNET/SNLT/FNET/FNLT/MSO/MFO) aren't
         # modelled by the in-memory CPM (see
-        # tests/parity/test_constraint_behavior.py) — only plannedStart
-        # is honoured. Warn once up front so results carrying such
+        # tests/parity/test_constraint_behavior.py). Warn once up front so
+        # results carrying such
         # activities aren't mistaken for a P6-identical forensic result.
         HARD_CONSTRAINTS = {"SNET", "SNLT", "FNET", "FNLT", "MSO", "MFO"}
         constrained_count = sum(
@@ -737,6 +738,8 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
         # If BL-0 exists, overlay baseline dates onto activities for the
         # "pre-delay" state — this ensures TIA measures impact relative to
         # the original as-planned schedule, not the current (possibly updated) one.
+        # Those planned dates remain metadata; the overlay never derives a
+        # startNotBefore constraint from them.
         if bl0_map:
             for act in data["activities"]:
                 bl_data = bl0_map.get(act["id"])

@@ -16,8 +16,41 @@ from datetime import date
 import pytest
 
 from app.schemas.tia import RunTiaRequest
-from app.services.postgres_tia_service import run_tia_postgres
+from app.services.inmemory_cpm import InMemoryCalCache, run_inmemory_cpm
+from app.services.postgres_tia_service import (
+    _apply_delay_to_activities,
+    run_tia_postgres,
+)
 from tests.parity.conftest import load_fixture
+
+
+_CAL7 = [{"id": "c", "workDays": 127, "isDefault": True, "exceptions": []}]
+
+
+def _act(act_id: str, duration: int, **overrides) -> dict:
+    act = {
+        "id": act_id,
+        "code": act_id,
+        "calendarId": "c",
+        "duration": duration,
+        "actualStart": None,
+        "actualFinish": None,
+        "plannedStart": None,
+        "status": "NOT_STARTED",
+    }
+    act.update(overrides)
+    return act
+
+
+def _late_start(event_id: str, duration: int) -> dict:
+    return {
+        "id": event_id,
+        "name": f"Late {event_id}",
+        "affectedActivityIds": ["A"],
+        "delayType": "LATE_START",
+        "durationDays": duration,
+        "startDate": date(2026, 2, 1),
+    }
 
 
 @pytest.fixture(params=[True, False], ids=["anchor_on", "anchor_off"])
@@ -100,3 +133,68 @@ class TestTiaBasicScenario:
         nothing to add, so it must stay silent.
         """
         assert [w for w in tia_result.warnings if "overrode" in w] == []
+
+
+def test_late_start_delays_critical_chain_without_rewriting_planned_start():
+    activities = [_act("A", 5, plannedStart=date(2025, 1, 1)), _act("B", 5)]
+    dependencies = [
+        {"predecessorId": "A", "successorId": "B", "type": "FS", "lagDays": 0}
+    ]
+    cal_cache = InMemoryCalCache(_CAL7)
+    baseline = run_inmemory_cpm(activities, dependencies, _CAL7, date(2026, 1, 5))
+
+    _apply_delay_to_activities(
+        activities, dependencies, _late_start("one", 3), cal_cache, baseline
+    )
+    delayed = run_inmemory_cpm(activities, dependencies, _CAL7, date(2026, 1, 5))
+
+    assert activities[0]["plannedStart"] == date(2025, 1, 1)
+    assert activities[0]["startNotBefore"] == date(2026, 1, 8)
+    assert delayed.project_finish == date(2026, 1, 17)
+
+
+def test_late_start_events_accumulate_from_refreshed_cpm():
+    activities = [_act("A", 5, plannedStart=date(2025, 1, 1)), _act("B", 5)]
+    dependencies = [
+        {"predecessorId": "A", "successorId": "B", "type": "FS", "lagDays": 0}
+    ]
+    cal_cache = InMemoryCalCache(_CAL7)
+    first_cpm = run_inmemory_cpm(activities, dependencies, _CAL7, date(2026, 1, 5))
+
+    _apply_delay_to_activities(
+        activities, dependencies, _late_start("one", 3), cal_cache, first_cpm
+    )
+    second_cpm = run_inmemory_cpm(activities, dependencies, _CAL7, date(2026, 1, 5))
+    _apply_delay_to_activities(
+        activities, dependencies, _late_start("two", 2), cal_cache, second_cpm
+    )
+    delayed = run_inmemory_cpm(activities, dependencies, _CAL7, date(2026, 1, 5))
+
+    assert activities[0]["plannedStart"] == date(2025, 1, 1)
+    assert activities[0]["startNotBefore"] == date(2026, 1, 10)
+    assert delayed.project_finish == date(2026, 1, 19)
+
+
+@pytest.mark.parametrize("delay_type", ["SUSPENSION", "ADDED_ACTIVITY"])
+def test_future_blocker_honors_event_start_not_before(delay_type):
+    activities = [_act("A", 3)]
+    dependencies: list[dict] = []
+    _apply_delay_to_activities(
+        activities,
+        dependencies,
+        {
+            "id": delay_type,
+            "name": delay_type,
+            "affectedActivityIds": ["A"],
+            "delayType": delay_type,
+            "durationDays": 4,
+            "startDate": date(2026, 2, 1),
+        },
+        InMemoryCalCache(_CAL7),
+    )
+    delayed = run_inmemory_cpm(activities, dependencies, _CAL7, date(2026, 1, 5))
+
+    blocker = next(a for a in activities if a["id"].startswith("__DELAY_"))
+    assert blocker["plannedStart"] == blocker["startNotBefore"] == date(2026, 2, 1)
+    assert delayed.early_start[blocker["id"]] == date(2026, 2, 1)
+    assert delayed.early_start["A"] == date(2026, 2, 5)

@@ -136,7 +136,7 @@ def test_mon_sat_predecessor_finishing_saturday_keeps_saturday_late_finish():
 
 
 def test_ss_lag_across_weekend():
-    # A (Mon–Fri, dur 2) is held to Fri 01-09 by plannedStart and finishes
+    # A (Mon–Fri, dur 2) is held to Fri 01-09 by startNotBefore and finishes
     # Mon 01-12. B works every day and starts SS+2 after A -- 01-10,
     # 01-11 -> Sun 01-11, finishing 01-14.
     #
@@ -145,7 +145,7 @@ def test_ss_lag_across_weekend():
     # Mon–Fri time reached 01-08 and gave A TF -1.
     r = run_inmemory_cpm(
         [
-            _act("A", 2, "wd", plannedStart=date(2026, 1, 9)),
+            _act("A", 2, "wd", startNotBefore=date(2026, 1, 9)),
             _act("B", 4, "all"),
         ],
         [_dep("A", "B", "SS", 2)],
