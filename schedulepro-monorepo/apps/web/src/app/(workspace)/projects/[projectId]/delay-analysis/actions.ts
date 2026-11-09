@@ -1,18 +1,16 @@
 "use server";
 
-const ENGINE_URL = process.env.SCHEDULER_ENGINE_URL ?? "http://localhost:8000";
+import { postToSchedulingEngine } from "../../../../../lib/scheduling-engine";
 
 export async function runTiaAction(input: {
   projectId: string;
   delayEventIds: string[];
+  useCurrentSchedule: boolean;
 }) {
-  const res = await fetch(`${ENGINE_URL}/tia/run`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      project_id: input.projectId,
-      delay_event_ids: input.delayEventIds,
-    }),
+  const res = await postToSchedulingEngine("/tia/run", {
+    project_id: input.projectId,
+    delay_event_ids: input.delayEventIds,
+    use_current_schedule: input.useCurrentSchedule,
   });
 
   if (!res.ok) {

@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from sqlalchemy import Column, String, Integer, Float, Boolean, Date, DateTime, ForeignKey
+from sqlalchemy import Column, String, Integer, Float, Boolean, Date, DateTime, ForeignKey, JSON
 from sqlalchemy.orm import relationship, declarative_base
 
 Base = declarative_base()
@@ -306,6 +306,7 @@ class Baseline(Base):
     baselineType = Column("baselineType", String, default="ORIGINAL")
     isActive = Column("isActive", Boolean, default=False)
     createdAt = Column("createdAt", DateTime)
+    scheduleSnapshot = Column("scheduleSnapshot", JSON)
 
     activities = relationship("BaselineActivity", back_populates="baseline", foreign_keys="BaselineActivity.baselineId")
 

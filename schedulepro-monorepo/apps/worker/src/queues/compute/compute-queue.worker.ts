@@ -195,6 +195,11 @@ export class ComputeQueueWorker implements OnModuleInit, OnModuleDestroy {
         return;
       }
 
+      if (forecast.scheduleSnapshot) {
+        this.logger.log("FORECAST has a frozen schedule snapshot — skipping auto-update");
+        return;
+      }
+
       const activities = await prisma.activity.findMany({
         where: { projectId },
         select: {

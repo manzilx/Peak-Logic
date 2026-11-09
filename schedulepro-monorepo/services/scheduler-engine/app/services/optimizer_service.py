@@ -20,9 +20,9 @@ def _run_legacy_what_if(
     delay_activity_id: int | None,
     delay_days: int,
 ):
+    session_factory = legacy_session_factory("optimizer")
     from engine.optimizer import run_what_if as legacy_run_what_if
 
-    session_factory = legacy_session_factory()
     session = session_factory()
     try:
         return legacy_run_what_if(session, project_id, duration_changes, delay_activity_id, delay_days)
@@ -99,9 +99,9 @@ def run_what_if(payload: RunWhatIfRequest) -> RunWhatIfResponse:
 # ── Crash Analysis ──────────────────────────────
 
 def _get_legacy_crash_options(project_id: int, max_crash_pct: float):
+    session_factory = legacy_session_factory("optimizer")
     from engine.optimizer import get_crash_options as legacy_get_crash_options
 
-    session_factory = legacy_session_factory()
     session = session_factory()
     try:
         return legacy_get_crash_options(session, project_id, max_crash_pct)

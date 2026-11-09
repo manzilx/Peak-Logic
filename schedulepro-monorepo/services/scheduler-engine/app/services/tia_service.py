@@ -10,9 +10,9 @@ from app.schemas.tia import (
 
 
 def _run_legacy_tia(project_id: int, baseline_id: int, delay_event_ids: list[int] | None):
+    session_factory = legacy_session_factory("tia")
     from engine.tia import run_tia as legacy_run_tia
 
-    session_factory = legacy_session_factory()
     session = session_factory()
     try:
         return legacy_run_tia(session, project_id, baseline_id, delay_event_ids)
@@ -21,6 +21,9 @@ def _run_legacy_tia(project_id: int, baseline_id: int, delay_event_ids: list[int
 
 
 def run_tia(payload: RunTiaRequest) -> RunTiaResponse:
+    if payload.baseline_id is None:
+        raise ValueError("baseline_id is required for legacy TIA")
+
     try:
         legacy_project_id = int(payload.project_id)
         legacy_baseline_id = int(payload.baseline_id)

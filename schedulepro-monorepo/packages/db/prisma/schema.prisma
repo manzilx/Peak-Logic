@@ -238,17 +238,18 @@ model ResourceAssignment {
 // ──────────────────────────────────────────────
 
 model Baseline {
-  id           String             @id @default(cuid())
-  projectId    String
-  name         String
-  description  String             @default("")
-  baselineType BaselineType       @default(ORIGINAL)
-  isActive     Boolean            @default(false)
-  approvedBy   String?
-  approvedAt   DateTime?
-  createdAt    DateTime           @default(now())
-  project      Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  activities   BaselineActivity[]
+  id               String             @id @default(cuid())
+  projectId        String
+  name             String
+  description      String             @default("")
+  baselineType     BaselineType       @default(ORIGINAL)
+  isActive         Boolean            @default(false)
+  approvedBy       String?
+  approvedAt       DateTime?
+  createdAt        DateTime           @default(now())
+  project          Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  activities       BaselineActivity[]
+  scheduleSnapshot Json?
 
   @@index([projectId])
   @@index([projectId, isActive])

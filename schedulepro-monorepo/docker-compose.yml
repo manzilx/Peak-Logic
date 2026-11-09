@@ -53,6 +53,7 @@ services:
       REDIS_URL: redis://redis:6379
       NODE_ENV: development
       SCHEDULER_ENGINE_URL: http://scheduler-engine:8000
+      SCHEDULER_ENGINE_TOKEN: ${SCHEDULER_ENGINE_TOKEN:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -67,9 +68,12 @@ services:
       context: .
       dockerfile: services/scheduler-engine/Dockerfile
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       DATABASE_URL: postgresql://schedulepro:schedulepro@postgres:5432/schedulepro
+      SCHEDULER_ENGINE_TOKEN: ${SCHEDULER_ENGINE_TOKEN:-}
+      SCHEDULER_ENGINE_ORGANIZATION_ID: ${SCHEDULER_ENGINE_ORGANIZATION_ID:-demo-org}
+      SCHEDULER_ENGINE_ENABLE_LEGACY: ${SCHEDULER_ENGINE_ENABLE_LEGACY:-false}
       XAI_API_KEY: ${XAI_API_KEY:-}
       GROK_MODEL: ${GROK_MODEL:-grok-4-1-fast-reasoning}
       VOYAGE_API_KEY: ${VOYAGE_API_KEY:-}
@@ -93,10 +97,19 @@ services:
         NEXT_PUBLIC_API_URL: http://localhost:4000
         NEXT_PUBLIC_ENGINE_URL: http://localhost:8000
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
       NODE_ENV: production
       INTERNAL_API_URL: http://api:4000
+      # Server actions (runTiaAction, etc.) run inside this container and must
+      # reach the engine via Docker DNS, not the host-exposed localhost:8000.
+      SCHEDULER_ENGINE_URL: http://scheduler-engine:8000
+      SCHEDULER_ENGINE_TOKEN: ${SCHEDULER_ENGINE_TOKEN:-}
+      SCHEDULER_LOCAL_ACCESS: ${SCHEDULER_LOCAL_ACCESS:-false}
+      SCHEDULER_WEB_PROXY_TOKEN: ${SCHEDULER_WEB_PROXY_TOKEN:-}
+      # Server actions that call xAI directly (aiChatAction) need these.
+      XAI_API_KEY: ${XAI_API_KEY:-}
+      GROK_MODEL: ${GROK_MODEL:-grok-4-1-fast-reasoning}
       TLDRAW_LICENSE_KEY: ${TLDRAW_LICENSE_KEY:-}
     depends_on:
       - api

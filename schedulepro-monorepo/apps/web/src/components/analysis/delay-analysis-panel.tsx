@@ -84,6 +84,7 @@ interface WaterfallStep {
 
 interface TiaResult {
   status: string;
+  scheduleSource: "baseline" | "current" | null;
   baselineFinish: string | null;
   impactedFinish: string | null;
   totalEmployerDelay: number;
@@ -367,6 +368,7 @@ export function DelayAnalysisPanel({
     rowId: string;
   } | null>(null);
   const [tiaResult, setTiaResult] = useState<TiaResult | null>(null);
+  const [useCurrentSchedule, setUseCurrentSchedule] = useState(false);
   const [isRunningTia, setIsRunningTia] = useState(false);
   const [aiEnhancement, setAiEnhancement] = useState<AiEnhancement | null>(null);
   const [isEnhancing, setIsEnhancing] = useState(false);
@@ -1032,6 +1034,7 @@ export function DelayAnalysisPanel({
       const result = await runTiaAction({
         projectId,
         delayEventIds: delayEvents.map((e) => e.id),
+        useCurrentSchedule,
       });
 
       if (result.status === "failed") {
@@ -1041,6 +1044,7 @@ export function DelayAnalysisPanel({
 
       setTiaResult({
         status: "completed",
+        scheduleSource: result.schedule_source ?? null,
         baselineFinish: result.baseline_finish ?? null,
         impactedFinish: result.impacted_finish ?? null,
         totalEmployerDelay: result.total_employer_delay ?? 0,
@@ -1049,7 +1053,7 @@ export function DelayAnalysisPanel({
         netEot: result.net_eot ?? 0,
         delayImpacts: result.delay_impacts ?? [],
         waterfallSteps: result.waterfall_steps ?? [],
-        errors: [],
+        errors: result.errors ?? [],
       });
       setActiveTab("results");
     } catch (e) {
@@ -1057,7 +1061,7 @@ export function DelayAnalysisPanel({
     } finally {
       setIsRunningTia(false);
     }
-  }, [projectId, delayEvents]);
+  }, [projectId, delayEvents, useCurrentSchedule]);
 
   // ── AI Enhance TIA Results ──
   const enhanceTia = useCallback(async () => {
@@ -1454,6 +1458,15 @@ export function DelayAnalysisPanel({
           >
             <h3>Delay Events</h3>
             <div style={{ display: "flex", gap: 8 }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <input
+                  type="checkbox"
+                  checked={useCurrentSchedule}
+                  onChange={(event) => setUseCurrentSchedule(event.target.checked)}
+                  disabled={isRunningTia}
+                />
+                Use current schedule
+              </label>
               <Button
                 onClick={runTia}
                 disabled={delayEvents.length === 0 || isRunningTia}
@@ -2018,6 +2031,9 @@ export function DelayAnalysisPanel({
             </div>
           ) : (
             <>
+              {tiaResult.errors.length > 0 && (
+                <p className="error-text">{tiaResult.errors.join(" · ")}</p>
+              )}
               {/* Summary Row */}
               <div
                 className="row"
@@ -2028,7 +2044,7 @@ export function DelayAnalysisPanel({
                   style={{ flex: 1, textAlign: "center" }}
                 >
                   <div style={{ fontSize: 13, color: "#64748b" }}>
-                    Baseline Finish
+                    {tiaResult.scheduleSource === "current" ? "Current Schedule Finish" : "Baseline Finish"}
                   </div>
                   <div style={{ fontSize: "1.25rem", fontWeight: 700 }}>
                     {tiaResult.baselineFinish ?? "—"}

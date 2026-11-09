@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 # Ensure legacy project root is importable
 _LEGACY_ROOT = Path(__file__).resolve().parents[5]  # schedulepro-monorepo -> Scheduling App TS
 if str(_LEGACY_ROOT) not in sys.path:
-    sys.path.insert(0, str(_LEGACY_ROOT))
+    sys.path.append(str(_LEGACY_ROOT))
 
 from db.models import (
     Activity,

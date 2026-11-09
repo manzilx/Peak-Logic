@@ -41,50 +41,99 @@ export class BaselinesService {
   async createBaseline(body: CreateBaseline) {
     const input = CreateBaselineSchema.parse(body);
 
-    // Get all activities for the project
-    const activities = await prisma.activity.findMany({
-      where: { projectId: input.projectId },
-    });
-
-    if (activities.length === 0) {
-      throw new NotFoundException(
-        `No activities found for project ${input.projectId}`
-      );
-    }
-
-    // For ORIGINAL type, ensure no other ORIGINAL baseline exists
-    if (input.baselineType === "ORIGINAL") {
-      const existing = await prisma.baseline.findFirst({
-        where: { projectId: input.projectId, baselineType: "ORIGINAL" },
+    const baseline = await prisma.$transaction(async (tx) => {
+      const project = await tx.project.findUnique({
+        where: { id: input.projectId },
+        select: {
+          startDate: true,
+          activities: true,
+          calendars: {
+            orderBy: { id: "asc" },
+            select: {
+              id: true,
+              workDays: true,
+              isDefault: true,
+              exceptions: { select: { date: true, isWorking: true } },
+            },
+          },
+        },
       });
-      if (existing) {
-        throw new ConflictException(
-          "An ORIGINAL baseline already exists for this project. Use REBASELINE or FORECAST type."
+
+      if (!project?.activities.length) {
+        throw new NotFoundException(
+          `No activities found for project ${input.projectId}`
         );
       }
-    }
 
-    // Create baseline with snapshot of all activities
-    const baseline = await prisma.baseline.create({
-      data: {
-        projectId: input.projectId,
-        name: input.name,
-        description: input.description,
-        baselineType: input.baselineType ?? "FORECAST",
-        isActive: true,
-        activities: {
-          create: activities.map((a) => ({
-            activityId: a.id,
-            plannedStart: a.earlyStart ?? a.plannedStart ?? new Date(),
-            plannedFinish: a.earlyFinish ?? a.plannedFinish ?? new Date(),
-            duration: a.duration,
-            totalFloat: a.totalFloat,
-            isCritical: a.isCritical,
-          })),
+      if (input.baselineType === "ORIGINAL") {
+        const existing = await tx.baseline.findFirst({
+          where: { projectId: input.projectId, baselineType: "ORIGINAL" },
+        });
+        if (existing) {
+          throw new ConflictException(
+            "An ORIGINAL baseline already exists for this project. Use REBASELINE or FORECAST type."
+          );
+        }
+      }
+
+      const dependencies = await tx.dependency.findMany({
+        where: {
+          predecessor: { projectId: input.projectId },
+          successor: { projectId: input.projectId },
         },
-      },
-      include: { _count: { select: { activities: true } } },
-    });
+        select: { id: true, predecessorId: true, successorId: true, type: true, lagDays: true },
+      });
+
+      const capturedAt = new Date();
+      return tx.baseline.create({
+        data: {
+          projectId: input.projectId,
+          name: input.name,
+          description: input.description,
+          baselineType: input.baselineType ?? "FORECAST",
+          isActive: true,
+          scheduleSnapshot: {
+            version: 1,
+            project_start: dateToIso(project.startDate ?? capturedAt),
+            activities: project.activities.map((a) => ({
+              id: a.id,
+              code: a.code,
+              name: a.name,
+              calendarId: a.calendarId,
+              duration: a.duration,
+              status: a.status,
+              plannedStart: dateToIso(a.plannedStart),
+              plannedFinish: dateToIso(a.plannedFinish),
+              actualStart: dateToIso(a.actualStart),
+              actualFinish: dateToIso(a.actualFinish),
+              earlyStart: dateToIso(a.earlyStart),
+              earlyFinish: dateToIso(a.earlyFinish),
+              constraintType: a.constraintType,
+              constraintDate: dateToIso(a.constraintDate),
+            })),
+            dependencies,
+            calendars: project.calendars.map((c) => ({
+              ...c,
+              exceptions: c.exceptions.map((e) => ({
+                date: dateToIso(e.date),
+                isWorking: e.isWorking,
+              })),
+            })),
+          },
+          activities: {
+            create: project.activities.map((a) => ({
+              activityId: a.id,
+              plannedStart: a.earlyStart ?? a.plannedStart ?? capturedAt,
+              plannedFinish: a.earlyFinish ?? a.plannedFinish ?? capturedAt,
+              duration: a.duration,
+              totalFloat: a.totalFloat,
+              isCritical: a.isCritical,
+            })),
+          },
+        },
+        include: { _count: { select: { activities: true } } },
+      });
+    }, { isolationLevel: "Serializable" });
 
     return BaselineSchema.parse({
       id: baseline.id,
