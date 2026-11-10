@@ -1,7 +1,7 @@
 "use server";
 
 import { getApiClient } from "../../../../../lib/api/client";
-import { SCHEDULER_ENGINE_URL } from "../../../../../lib/ai/config";
+import { postToSchedulingEngine } from "../../../../../lib/scheduling-engine";
 import type { UpdateActivity } from "@schedulepro/contracts";
 
 export async function updateActivityAction(
@@ -12,14 +12,8 @@ export async function updateActivityAction(
   return api.updateActivity(activityId, data);
 }
 
-const ENGINE_URL = SCHEDULER_ENGINE_URL;
-
 export async function runCpmAction(projectId: string) {
-  const res = await fetch(`${ENGINE_URL}/cpm/run`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ project_id: projectId }),
-  });
+  const res = await postToSchedulingEngine("/cpm/run", { project_id: projectId });
 
   if (!res.ok) {
     const text = await res.text();

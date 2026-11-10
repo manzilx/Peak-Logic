@@ -1,556 +1,334 @@
-"""In-memory CPM engine for iterative TIA recalculation.
-
-This is a pure-Python CPM that operates on dictionaries (deep copies of
-activity/dependency data), not on SQLAlchemy objects.  This allows the
-TIA service to run multiple CPM passes — one per delay event — without
-touching the database or polluting session state.
-
-The algorithm mirrors postgres_cpm_service.py but works on plain dicts.
-"""
+"""Shared CPM calculation for stored schedules and in-memory TIA snapshots."""
 
 from __future__ import annotations
 
-from copy import deepcopy
-from datetime import date
-from typing import Dict, List, Optional, Set, Tuple
+from datetime import date, datetime, timedelta
 
 import networkx as nx
 
 
-# ── Calendar Utilities (same as postgres_cpm_service) ──────────────
-
-def _get_work_day_set(bitmask: int) -> Set[int]:
-    days = set()
-    for i in range(7):
-        if bitmask & (1 << i):
-            days.add(i)
-    return days
+_DAY = timedelta(days=1)
+_CalendarId = str | tuple[str, str] | None
 
 
-def _is_working_day(
-    d: date, work_days: Set[int], holidays: Set[date], extra_work: Set[date]
-) -> bool:
-    if d in extra_work:
-        return True
-    if d in holidays:
-        return False
-    return d.weekday() in work_days
+def _as_date(value: date | str | None) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, str):
+        return date.fromisoformat(value)
+    return value
 
-
-def _add_working_days(
-    start: date, days: int, work_days: Set[int],
-    holidays: Set[date], extra_work: Set[date],
-) -> date:
-    if days == 0:
-        return start
-    step = 1 if days > 0 else -1
-    remaining = abs(days)
-    current = start
-
-    # Fast path: estimate jump size based on working days per week
-    # then fine-tune. Avoids O(days) loop for large durations.
-    if remaining > 14 and len(work_days) > 0:
-        work_per_week = len(work_days)
-        # Jump ahead by estimated calendar days, leaving a margin
-        estimated_weeks = remaining // work_per_week
-        if estimated_weeks > 1:
-            jump = (estimated_weeks - 1) * 7 * step
-            candidate = date.fromordinal(current.toordinal() + jump)
-            # Count actual working days in the jump
-            lo, hi = (current, candidate) if step > 0 else (candidate, current)
-            jumped = 0
-            d = date.fromordinal(lo.toordinal() + 1)
-            while d <= hi:
-                if _is_working_day(d, work_days, holidays, extra_work):
-                    jumped += 1
-                d = date.fromordinal(d.toordinal() + 1)
-            if jumped < remaining:
-                current = candidate
-                remaining -= jumped
-
-    while remaining > 0:
-        current = date.fromordinal(current.toordinal() + step)
-        if _is_working_day(current, work_days, holidays, extra_work):
-            remaining -= 1
-    return current
-
-
-def _next_working_day(
-    d: date, work_days: Set[int], holidays: Set[date], extra_work: Set[date]
-) -> date:
-    while not _is_working_day(d, work_days, holidays, extra_work):
-        d = date.fromordinal(d.toordinal() + 1)
-    return d
-
-
-def _working_days_between(
-    start: date, end: date, work_days: Set[int],
-    holidays: Set[date], extra_work: Set[date],
-) -> int:
-    if start >= end:
-        return 0
-    total_days = end.toordinal() - start.toordinal()
-
-    # Fast path for spans > 2 weeks with no exceptions in range
-    if total_days > 14 and len(work_days) > 0:
-        full_weeks = total_days // 7
-        remainder = total_days % 7
-        # Count working days in full weeks
-        count = full_weeks * len(work_days)
-        # Count remainder days
-        start_ord = start.toordinal()
-        for i in range(full_weeks * 7 + 1, total_days + 1):
-            d = date.fromordinal(start_ord + i)
-            if d.weekday() in work_days:
-                count += 1
-        # Adjust for holidays and extra work days in the range
-        for h in holidays:
-            if start < h <= end and h.weekday() in work_days:
-                count -= 1
-        for e in extra_work:
-            if start < e <= end and e.weekday() not in work_days:
-                count += 1
-        return max(count, 0)
-
-    count = 0
-    current = date.fromordinal(start.toordinal() + 1)
-    while current <= end:
-        if _is_working_day(current, work_days, holidays, extra_work):
-            count += 1
-        current = date.fromordinal(current.toordinal() + 1)
-    return count
-
-
-# ── In-Memory Calendar Cache ──────────────────────────────────────
 
 class InMemoryCalCache:
-    """Calendar cache built from plain dicts, not DB objects.
+    """Use the project default, the first supplied calendar, or Monday through Friday."""
 
-    The fallback used when an activity has ``calendarId = None`` (or a
-    calendarId that isn't in the loaded cache) is the PROJECT'S default
-    calendar — the one flagged ``isDefault = True`` in the DB, or failing
-    that the first calendar in the list. Only when the project has no
-    calendars at all do we fall back to a hard-coded Mon–Sat (the P6
-    default). This keeps per-activity math in sync with the calendar the
-    user sees in Project Settings → Work Calendar.
-    """
-
-    def __init__(self, calendars: List[dict]):
-        self._cache: Dict[str, Tuple[Set[int], Set[date], Set[date]]] = {}
-        # Hard-coded final fallback: Mon–Sat, no holidays. Overwritten below
-        # if the project has at least one calendar.
-        self._default: Tuple[Set[int], Set[date], Set[date]] = (
-            _get_work_day_set(63),
-            set(),
-            set(),
-        )
-        first_loaded: Optional[Tuple[Set[int], Set[date], Set[date]]] = None
-        project_default: Optional[Tuple[Set[int], Set[date], Set[date]]] = None
+    def __init__(self, calendars: list[dict]):
+        self._cache: dict[_CalendarId, tuple[set[int], set[date], set[date]]] = {}
+        self._default = (set(range(5)), set(), set())
         for cal in calendars:
-            wd = _get_work_day_set(cal.get("workDays", 63))
-            hols: Set[date] = set()
-            extra: Set[date] = set()
+            mask = cal.get("workDays")
+            mask = 31 if mask is None else mask
+            if not isinstance(mask, int) or not 1 <= mask <= 127:
+                raise ValueError(f"Calendar {cal['id']} has an invalid workDays mask")
+            work_days = {day for day in range(7) if mask & (1 << day)}
+            holidays, extra_work = set(), set()
             for exc in cal.get("exceptions", []):
-                exc_date = exc["date"] if isinstance(exc["date"], date) else date.fromisoformat(str(exc["date"]))
-                (extra if exc.get("isWorking", False) else hols).add(exc_date)
-            entry = (wd, hols, extra)
-            self._cache[cal["id"]] = entry
-            if first_loaded is None:
-                first_loaded = entry
-            if cal.get("isDefault"):
-                project_default = entry
-        if project_default is not None:
-            self._default = project_default
-        elif first_loaded is not None:
-            self._default = first_loaded
+                exc_date = _as_date(exc["date"])
+                (extra_work if exc.get("isWorking", False) else holidays).add(exc_date)
+            self._cache[cal["id"]] = (work_days, holidays, extra_work)
+        if calendars:
+            default = min(
+                (cal for cal in calendars if cal.get("isDefault")),
+                key=lambda cal: (cal["id"] is not None, cal["id"] or ""),
+                default=calendars[0],
+            )
+            self._default = self._cache[default["id"]]
 
-    def get(self, cal_id: Optional[str]) -> Tuple[Set[int], Set[date], Set[date]]:
-        if cal_id and cal_id in self._cache:
-            return self._cache[cal_id]
-        return self._default
+    def with_suspensions(
+        self, key: str, cal_id: _CalendarId, intervals: list[tuple[date, date]]
+    ) -> _CalendarId:
+        work_days, holidays, extra_work = self.get(cal_id)
+        suspended = set()
+        for start, end in intervals:
+            start, end = _as_date(start), _as_date(end)
+            if start > end:
+                raise ValueError(f"Activity {key} has an invalid suspension interval")
+            suspended.update(
+                start + timedelta(days=offset) for offset in range((end - start).days + 1)
+            )
+        overlay = ("activity", key)
+        self._cache[overlay] = (work_days, holidays | suspended, extra_work - suspended)
+        return overlay
 
-    def add_days(self, start: date, days: int, cal_id: Optional[str]) -> date:
-        wd, hols, extra = self.get(cal_id)
-        return _add_working_days(start, days, wd, hols, extra)
+    def get(self, cal_id: _CalendarId) -> tuple[set[int], set[date], set[date]]:
+        if cal_id is None:
+            return self._default
+        if cal_id not in self._cache:
+            raise ValueError(f"Unknown calendar {cal_id}")
+        return self._cache[cal_id]
 
-    def next_working(self, d: date, cal_id: Optional[str]) -> date:
-        wd, hols, extra = self.get(cal_id)
-        return _next_working_day(d, wd, hols, extra)
+    def is_working(self, d: date, cal_id: _CalendarId) -> bool:
+        work_days, holidays, extra_work = self.get(cal_id)
+        return d in extra_work or (d not in holidays and d.weekday() in work_days)
 
-    def days_between(self, start: date, end: date, cal_id: Optional[str]) -> int:
-        wd, hols, extra = self.get(cal_id)
-        return _working_days_between(start, end, wd, hols, extra)
+    def add_days(self, start: date, days: int, cal_id: _CalendarId) -> date:
+        step = _DAY if days > 0 else -_DAY
+        remaining = abs(days)
+        while remaining:
+            start += step
+            if self.is_working(start, cal_id):
+                remaining -= 1
+        return start
 
+    def next_working(self, d: date, cal_id: _CalendarId) -> date:
+        return d if self.is_working(d, cal_id) else self.add_days(d, 1, cal_id)
 
-# ── In-Memory CPM Result ──────────────────────────────────────────
+    def previous_working(self, d: date, cal_id: _CalendarId) -> date:
+        return d if self.is_working(d, cal_id) else self.add_days(d, -1, cal_id)
+
+    def days_between(self, start: date, end: date, cal_id: _CalendarId) -> int:
+        if end <= start:
+            return 0
+        work_days, holidays, extra_work = self.get(cal_id)
+        weeks, remainder = divmod((end - start).days, 7)
+        count = weeks * len(work_days)
+        count += sum((start.weekday() + i) % 7 in work_days for i in range(1, remainder + 1))
+        count -= sum(start < d <= end and d.weekday() in work_days for d in holidays - extra_work)
+        count += sum(start < d <= end and d.weekday() not in work_days for d in extra_work)
+        return count
+
+    def latest_before_shift(self, target: date, days: int, cal_id: _CalendarId) -> date:
+        """Find the latest raw date whose working-day shift is at most target."""
+        if days == 0:
+            return target
+        target = self.previous_working(target, cal_id)
+        if days < 0:
+            return self.add_days(target, -days, cal_id)
+        # A weekend or holiday before the first counted day is also feasible.
+        return self.add_days(target, 1 - days, cal_id) - _DAY
+
 
 class InMemoryCPMResult:
     def __init__(self):
-        self.early_start: Dict[str, date] = {}
-        self.early_finish: Dict[str, date] = {}
-        self.late_start: Dict[str, date] = {}
-        self.late_finish: Dict[str, date] = {}
-        self.total_float: Dict[str, int] = {}
-        self.free_float: Dict[str, int] = {}
-        self.is_critical: Dict[str, bool] = {}
-        self.project_finish: Optional[date] = None
-        self.errors: List[str] = []
+        self.early_start: dict[str, date] = {}
+        self.early_finish: dict[str, date] = {}
+        self.remaining_start: dict[str, date] = {}
+        self.late_start: dict[str, date] = {}
+        self.late_finish: dict[str, date] = {}
+        self.total_float: dict[str, int] = {}
+        self.free_float: dict[str, int] = {}
+        self.is_critical: dict[str, bool] = {}
+        self.project_finish: date | None = None
+        self.errors: list[str] = []
 
-
-# ── Core In-Memory CPM ────────────────────────────────────────────
 
 def run_inmemory_cpm(
-    activities: List[dict],
-    dependencies: List[dict],
-    calendars: List[dict],
+    activities: list[dict],
+    dependencies: list[dict],
+    calendars: list[dict],
     project_start: date,
-    data_date: Optional[date] = None,
+    data_date: date | None = None,
 ) -> InMemoryCPMResult:
-    """Run a full forward+backward CPM pass on in-memory data.
+    """Schedule against the project start and each activity's plannedStart floor.
 
-    Each activity dict must have keys:
-      id, calendarId, duration, actualStart, actualFinish, plannedStart,
-      constraintType, constraintDate, status
-    Optional:
-      percentComplete (float 0.0–1.0)
-
-    Scheduling anchors — IMPORTANT:
-      ``plannedStart`` is the ONLY user constraint this engine enforces:
-      it acts as a Start-Not-Earlier-Than (SNET) anchor (see the forward
-      pass). ``constraintType`` / ``constraintDate`` are accepted for
-      payload compatibility but are NOT applied here — mirroring
-      postgres_cpm_service, which also derives early dates from
-      predecessor logic + plannedStart only. Hard constraints
-      (MSO/MFO/SNET/SNLT/FNET/FNLT) are therefore NOT honoured by the
-      Python backend; only the in-browser preview engine
-      (packages/domain/.../cpm.ts) currently implements them. Any future
-      backend constraint support must land in BOTH CPM engines together
-      to keep TIA, the inline preview and the committed schedule in
-      agreement. See tests/parity/test_constraint_behavior.py, which pins
-      this behaviour so the gap can't be closed by accident.
-
-    Each dependency dict must have keys:
-      predecessorId, successorId, type (FS/SS/FF/SF), lagDays
-
-    ``data_date`` is the "as-of" date for schedule status. When supplied,
-    IN_PROGRESS activities (actualStart set, actualFinish None) have their
-    remaining duration re-scheduled forward from ``data_date`` and are
-    subject to predecessor/plannedStart constraints for that remaining
-    portion — so a delay event inserted after the data date correctly
-    pushes work-in-progress. Without ``data_date``, legacy behaviour
-    applies (IN_PROGRESS activities are pinned and immovable).
+    Durations are inclusive and FS counts the first successor working day after
+    predecessor finish before applying lag. Actual dates remain fixed. With a
+    data date, the remaining work of a started activity is scheduled from that
+    date and can be pushed by incoming logic. Without it, a started activity's
+    finish is based on its full duration from actual start. Optional inclusive
+    suspensions pause work without changing the calendar for relationship lag.
     """
     result = InMemoryCPMResult()
-    cal = InMemoryCalCache(calendars)
-
     if not activities:
         result.errors.append("No activities")
         return result
 
-    act_map: Dict[str, dict] = {a["id"]: a for a in activities}
+    try:
+        cal = InMemoryCalCache(calendars)
+        _schedule(activities, dependencies, cal, project_start, data_date, result)
+    except (ValueError, OverflowError) as exc:
+        result.errors.append(str(exc))
+    return result
 
-    # Build graph
-    G = nx.DiGraph()
-    for a in activities:
-        G.add_node(a["id"])
+
+def _remaining_days(duration, percent_complete):
+    try:
+        percent = float(percent_complete or 0)
+    except (ValueError, TypeError):
+        percent = 0
+    if percent > 1:
+        percent /= 100
+    return round(duration * (1 - max(0, min(1, percent))))
+
+
+def _schedule(activities, dependencies, cal, project_start, data_date, result):
+    act_map = {act["id"]: act for act in activities}
+    if len(act_map) != len(activities):
+        raise ValueError("Duplicate activity IDs")
+    graph = nx.MultiDiGraph()
+    graph.add_nodes_from(act_map)
     for dep in dependencies:
         pid, sid = dep["predecessorId"], dep["successorId"]
-        if pid in act_map and sid in act_map:
-            G.add_edge(pid, sid, dep=dep)
+        if pid not in act_map or sid not in act_map:
+            raise ValueError(f"Dependency {pid} -> {sid} references a missing activity")
+        kind = (dep.get("type") or "FS").upper()
+        if kind not in {"FS", "SS", "FF", "SF"}:
+            raise ValueError(f"Invalid dependency type {kind} for {pid} -> {sid}")
+        graph.add_edge(pid, sid, kind=kind, lag=dep.get("lagDays") or 0)
 
-    if not nx.is_directed_acyclic_graph(G):
-        result.errors.append("Circular dependencies detected")
-        return result
+    try:
+        order = list(nx.topological_sort(graph))
+    except nx.NetworkXUnfeasible:
+        raise ValueError("Circular dependencies detected") from None
 
-    topo_order = list(nx.topological_sort(G))
-
-    # ── Forward Pass ──
-    es: Dict[str, date] = {}
-    ef: Dict[str, date] = {}
-
-    for act_id in topo_order:
-        act = act_map[act_id]
-        cid = act.get("calendarId")
-        dur = act.get("duration", 0) or 0
-
-        actual_start = act.get("actualStart")
-        actual_finish = act.get("actualFinish")
-
-        # ── Completed activity: pin actual dates, no constraint logic. ──
-        if actual_start and actual_finish:
-            if isinstance(actual_start, str):
-                actual_start = date.fromisoformat(actual_start)
-            if isinstance(actual_finish, str):
-                actual_finish = date.fromisoformat(actual_finish)
-            es[act_id] = actual_start
-            ef[act_id] = actual_finish
-            continue
-
-        # ── In-progress activity with a data_date: ES is historic (actualStart),
-        #    but the REMAINING portion after data_date still participates in
-        #    predecessor/plannedStart constraint resolution so a delay event
-        #    inserted after the data date can push the remaining work. Without
-        #    data_date we fall back to the legacy pin-it-all behaviour. ──
-        if actual_start and data_date is not None:
-            if isinstance(actual_start, str):
-                actual_start = date.fromisoformat(actual_start)
-            es[act_id] = actual_start
-
-            pct = act.get("percentComplete")
-            if pct is None:
-                pct = 0.0
-            try:
-                pct_f = float(pct)
-            except (TypeError, ValueError):
-                pct_f = 0.0
-            # Accept 0–1 or 0–100 conventions.
-            if pct_f > 1.0:
-                pct_f = pct_f / 100.0
-            pct_f = max(0.0, min(1.0, pct_f))
-            remaining = int(round((dur or 0) * (1.0 - pct_f)))
-
-            if remaining <= 0:
-                # Fully progressed but not marked complete — finish on data_date.
-                ef[act_id] = data_date
-                continue
-
-            # Collect predecessor / planned-start constraints that apply to
-            # the REMAINING work. We express them as "remaining can't start
-            # earlier than X" — i.e. treat them like a SNET for the remaining
-            # portion.
-            remain_start_constraints: List[date] = [data_date]
-
-            for pred_id, _, data_edge in G.in_edges(act_id, data=True):
-                dep = data_edge["dep"]
-                p_es = es.get(pred_id)
-                p_ef = ef.get(pred_id)
-                if p_es is None or p_ef is None:
-                    continue
-                lag = dep.get("lagDays", 0) or 0
-                dep_type = (dep.get("type", "FS") or "FS").upper()
-
-                if dep_type == "FS":
-                    base = cal.add_days(p_ef, 1, cid)
-                    d = cal.add_days(base, lag, cid) if lag else base
-                    remain_start_constraints.append(d)
-                elif dep_type == "SS":
-                    d = cal.add_days(p_es, lag, cid) if lag else p_es
-                    remain_start_constraints.append(d)
-                elif dep_type == "FF":
-                    # Predecessor FF means my finish >= pred finish (+lag). Convert
-                    # to required-start for the remainder: required_ef - (remaining - 1).
-                    required_ef = cal.add_days(p_ef, lag, cid) if lag else p_ef
-                    rem_start = cal.add_days(required_ef, -(remaining - 1), cid)
-                    remain_start_constraints.append(rem_start)
-                elif dep_type == "SF":
-                    required_ef = cal.add_days(p_es, lag, cid) if lag else p_es
-                    rem_start = cal.add_days(required_ef, -(remaining - 1), cid)
-                    remain_start_constraints.append(rem_start)
-
-            ps = act.get("plannedStart")
-            if ps:
-                if isinstance(ps, str):
-                    ps = date.fromisoformat(ps)
-                remain_start_constraints.append(ps)
-
-            remain_start = cal.next_working(max(remain_start_constraints), cid)
-            ef[act_id] = cal.add_days(remain_start, remaining - 1, cid)
-            continue
-
-        # ── Legacy pin-it behaviour when data_date isn't supplied. ──
+    calendars = {key: act.get("calendarId") for key, act in act_map.items()}
+    effective_calendars = calendars.copy()
+    spans = {}
+    pinned = {}
+    actual_starts = {}
+    lower_bounds = {}
+    upper_bounds = {}
+    fixed_dates = set()
+    alap = set()
+    for key, act in act_map.items():
+        cid = calendars[key]
+        if act.get("suspensions"):
+            cid = effective_calendars[key] = cal.with_suspensions(key, cid, act["suspensions"])
+        duration = act.get("duration") or 0
+        if duration < 0:
+            raise ValueError(f"Activity {key} has a negative duration")
+        actual_start = _as_date(act.get("actualStart"))
+        actual_finish = _as_date(act.get("actualFinish"))
         if actual_start:
-            if isinstance(actual_start, str):
-                actual_start = date.fromisoformat(actual_start)
-            es[act_id] = actual_start
-            if dur == 0:
-                ef[act_id] = es[act_id]
-            else:
-                ef[act_id] = cal.add_days(es[act_id], dur - 1, cid)
+            actual_starts[key] = actual_start
+
+        planned_start = _as_date(act.get("plannedStart"))
+        lower_bounds[key] = max(project_start, planned_start or project_start)
+        if actual_start and actual_finish is None and data_date is not None:
+            duration = _remaining_days(duration, act.get("percentComplete"))
+            lower_bounds[key] = max(lower_bounds[key], data_date, actual_start)
+            if duration == 0:
+                pinned[key] = (actual_start, max(data_date, actual_start))
+        elif actual_start or actual_finish:
+            span = max(duration - 1, 0)
+            start = actual_start or cal.add_days(actual_finish, -span, cid)
+            start_blocked = cal.is_working(start, calendars[key]) and not cal.is_working(start, cid)
+            finish = actual_finish or cal.add_days(start, span + (duration > 0 and start_blocked), cid)
+            pinned[key] = (start, finish)
+        span = spans[key] = max(duration - 1, 0)
+        kind = (act.get("constraintType") or "ASAP").upper()
+        if kind == "ALAP":
+            alap.add(key)
+        elif kind != "ASAP":
+            constraint_date = _as_date(act.get("constraintDate"))
+            if key in pinned:
+                actual_start, actual_finish = pinned[key]
+            endpoint = actual_finish if kind.startswith("F") or kind == "MFO" else actual_start
+            lower, upper = _constraint_bounds(key, kind, constraint_date, cid, span, cal, endpoint)
+            if lower is not None:
+                lower_bounds[key] = max(lower_bounds[key], lower)
+            if upper is not None:
+                upper_bounds[key] = upper
+                if kind in {"MSO", "MFO"}:
+                    fixed_dates.add(key)
+
+    early, late = {}, {}
+
+    def forward(place_alap=False):
+        for key in order:
+            if key in pinned:
+                early[key] = pinned[key]
+                continue
+            cid, span = effective_calendars[key], spans[key]
+            start = lower_bounds[key]
+            for pred, _, link in graph.in_edges(key, data=True):
+                kind = link["kind"]
+                required = (
+                    early[pred][1] if kind[0] == "F" else actual_starts.get(pred, early[pred][0])
+                )
+                if kind == "FS":
+                    required = cal.add_days(required, 1, calendars[key])
+                required = cal.add_days(required, link["lag"], calendars[key])
+                required = cal.next_working(required, cid)
+                if kind[1] == "F":
+                    required = cal.add_days(required, -span, cid)
+                start = max(start, required)
+            start = cal.next_working(start, cid)
+            if place_alap and key in alap:
+                start = max(start, late[key][0])
+            if key in fixed_dates and start > upper_bounds[key]:
+                kind = act_map[key]["constraintType"].upper()
+                raise ValueError(f"Activity {key} has a constraint conflict with {kind}")
+            early[key] = (start, cal.add_days(start, span, cid))
+
+    def latest_start(key, successor_dates):
+        cid, span = effective_calendars[key], spans[key]
+        bound = cal.add_days(cal.previous_working(project_finish, cid), -span, cid)
+        bound = min(bound, upper_bounds.get(key, bound))
+        for _, succ, link in graph.out_edges(key, data=True):
+            kind = link["kind"]
+            # A started activity's historical start cannot move with remaining work.
+            if succ in pinned or (kind[0] == "S" and key in actual_starts):
+                continue
+            target = successor_dates[succ][kind[1] == "F"]
+            target = cal.latest_before_shift(target, link["lag"], calendars[succ])
+            if kind == "FS":
+                target = cal.latest_before_shift(target, 1, calendars[succ])
+            target = cal.previous_working(target, cid)
+            if kind[0] == "F":
+                target = cal.add_days(target, -span, cid)
+            bound = min(bound, target)
+        return bound
+
+    forward()
+    project_finish = max(finish for _, finish in early.values())
+    for key in reversed(order):
+        if key in pinned:
+            late[key] = pinned[key]
             continue
+        start = latest_start(key, late)
+        late[key] = (start, cal.add_days(start, spans[key], effective_calendars[key]))
 
-        start_constraints: List[date] = []
-        finish_constraints: List[date] = []
+    if alap:
+        forward(place_alap=True)
 
-        for pred_id, _, data in G.in_edges(act_id, data=True):
-            dep = data["dep"]
-            p_es = es.get(pred_id)
-            p_ef = ef.get(pred_id)
-            if p_es is None or p_ef is None:
-                continue
-            lag = dep.get("lagDays", 0) or 0
-            dep_type = (dep.get("type", "FS") or "FS").upper()
+    result.project_finish = project_finish
+    for key in order:
+        start, finish = early[key]
+        late_start, late_finish = late[key]
+        cid = calendars[key]
+        result.early_start[key] = actual_starts.get(key, start)
+        if key in actual_starts and key not in pinned:
+            result.remaining_start[key] = start
+        result.early_finish[key] = finish
+        result.late_start[key] = actual_starts.get(key, late_start)
+        result.late_finish[key] = late_finish
+        total = (
+            cal.days_between(start, late_start, cid) if late_start >= start
+            else -cal.days_between(late_start, start, cid)
+        )
+        free = 0 if key in pinned else cal.days_between(start, latest_start(key, early), cid)
+        result.total_float[key] = total
+        result.free_float[key] = free
+        result.is_critical[key] = total <= 0
 
-            if dep_type == "FS":
-                base = cal.add_days(p_ef, 1, cid)
-                d = cal.add_days(base, lag, cid) if lag else base
-                start_constraints.append(d)
-            elif dep_type == "SS":
-                d = cal.add_days(p_es, lag, cid) if lag else p_es
-                start_constraints.append(d)
-            elif dep_type == "FF":
-                d = cal.add_days(p_ef, lag, cid) if lag else p_ef
-                finish_constraints.append(d)
-            elif dep_type == "SF":
-                d = cal.add_days(p_es, lag, cid) if lag else p_es
-                finish_constraints.append(d)
 
-        es_from_start = max(start_constraints) if start_constraints else None
-        if finish_constraints:
-            required_ef = max(finish_constraints)
-            es_from_finish = cal.add_days(required_ef, -(dur - 1), cid) if dur > 0 else required_ef
-        else:
-            es_from_finish = None
+def _constraint_bounds(key, kind, constraint_date, cid, span, cal, actual=None):
+    if kind not in {"SNET", "SNLT", "FNET", "FNLT", "MSO", "MFO"}:
+        raise ValueError(f"Activity {key} has an invalid constraint type {kind}")
+    if constraint_date is None:
+        raise ValueError(f"Activity {key} has a {kind} constraint without a date")
 
-        candidates = [d for d in [es_from_start, es_from_finish] if d is not None]
+    lower = kind in {"SNET", "FNET", "MSO", "MFO"}
+    upper = kind in {"SNLT", "FNLT", "MSO", "MFO"}
+    if actual is not None:
+        if kind in {"MSO", "MFO"} and actual != constraint_date:
+            raise ValueError(f"Activity {key} has a {kind} constraint conflict with actual dates")
+        return None, None
 
-        # plannedStart acts as a SNET (Start Not Earlier Than) constraint —
-        # the activity cannot start before this date regardless of predecessors.
-        ps = act.get("plannedStart")
-        if ps:
-            if isinstance(ps, str):
-                ps = date.fromisoformat(ps)
-            candidates.append(ps)
-
-        if candidates:
-            es[act_id] = cal.next_working(max(candidates), cid)
-        else:
-            es[act_id] = cal.next_working(project_start, cid)
-
-        if dur == 0:
-            ef_candidate = es[act_id]
-            if finish_constraints:
-                required_ef = max(finish_constraints)
-                if required_ef > ef_candidate:
-                    ef_candidate = required_ef
-                    es[act_id] = ef_candidate
-            ef[act_id] = ef_candidate
-        else:
-            ef[act_id] = cal.add_days(es[act_id], dur - 1, cid)
-
-    result.project_finish = max(ef.values()) if ef else project_start
-
-    # ── Backward Pass ──
-    ls: Dict[str, date] = {}
-    lf: Dict[str, date] = {}
-    project_end = result.project_finish
-
-    for act_id in reversed(topo_order):
-        act = act_map[act_id]
-        cid = act.get("calendarId")
-        dur = act.get("duration", 0) or 0
-
-        # ── Pin completed activities ──
-        # An activity that has both actualStart and actualFinish is DONE. Its
-        # late dates equal its actual dates — float is zero by definition.
-        # Without this pin the backward pass derives LF from project_end (or
-        # the activity's successors), which for completed work is years in
-        # the future while ES is in the past, producing fictitious float of
-        # hundreds of days. That collapsed the diagnostic's critical-path
-        # count to ~2 even when Primavera's own float showed 200+ critical.
-        actual_start = act.get("actualStart")
-        actual_finish = act.get("actualFinish")
-        if actual_start and actual_finish:
-            if isinstance(actual_finish, str):
-                actual_finish = date.fromisoformat(actual_finish)
-            if isinstance(actual_start, str):
-                actual_start = date.fromisoformat(actual_start)
-            lf[act_id] = actual_finish
-            ls[act_id] = actual_start
-            continue
-
-        finish_bw: List[date] = []
-        start_bw: List[date] = []
-
-        for _, succ_id, data in G.out_edges(act_id, data=True):
-            dep = data["dep"]
-            s_ls = ls.get(succ_id)
-            s_lf = lf.get(succ_id)
-            if s_ls is None or s_lf is None:
-                continue
-            lag = dep.get("lagDays", 0) or 0
-            dep_type = (dep.get("type", "FS") or "FS").upper()
-
-            if dep_type == "FS":
-                d = cal.add_days(s_ls, -1, cid)
-                d = cal.add_days(d, -lag, cid) if lag else d
-                finish_bw.append(d)
-            elif dep_type == "SS":
-                d = cal.add_days(s_ls, -lag, cid) if lag else s_ls
-                start_bw.append(d)
-            elif dep_type == "FF":
-                d = cal.add_days(s_lf, -lag, cid) if lag else s_lf
-                finish_bw.append(d)
-            elif dep_type == "SF":
-                d = cal.add_days(s_lf, -lag, cid) if lag else s_lf
-                start_bw.append(d)
-
-        lf_candidates = [project_end]
-        if finish_bw:
-            lf_candidates.append(min(finish_bw))
-
-        required_ls = min(start_bw) if start_bw else None
-        lf[act_id] = min(lf_candidates)
-
-        if dur == 0:
-            ls[act_id] = lf[act_id]
-        else:
-            ls[act_id] = cal.add_days(lf[act_id], -(dur - 1), cid)
-
-        if required_ls is not None and required_ls < ls[act_id]:
-            ls[act_id] = required_ls
-
-    # ── Float Calculation ──
-    for act_id in topo_order:
-        cid = act_map[act_id].get("calendarId")
-
-        if act_id in ls and act_id in es:
-            if ls[act_id] >= es[act_id]:
-                tf = cal.days_between(es[act_id], ls[act_id], cid)
-            else:
-                tf = -cal.days_between(ls[act_id], es[act_id], cid)
-        else:
-            tf = 0
-
-        result.total_float[act_id] = tf
-        result.is_critical[act_id] = tf <= 0
-
-        # Free float = how long this activity can slip without pushing any
-        # successor's early start/finish. Must account for dependency type
-        # and lag, otherwise SS/FF/SF or FS-with-lag chains report wrong FF.
-        # Mirrors postgres_cpm_service._run_cpm so the inline/preview engine
-        # and the authoritative DB engine agree on FF.
-        ff_candidates: List[int] = []
-        for _, succ_id, data in G.out_edges(act_id, data=True):
-            if succ_id not in es or succ_id not in ef:
-                continue
-            dep = data["dep"]
-            lag = dep.get("lagDays", 0) or 0
-            dep_type = (dep.get("type", "FS") or "FS").upper()
-            if dep_type == "FS":
-                # succ.es >= pred.ef + 1wd + lag
-                slack = cal.days_between(ef[act_id], es[succ_id], cid) - 1 - lag
-            elif dep_type == "SS":
-                # succ.es >= pred.es + lag
-                slack = cal.days_between(es[act_id], es[succ_id], cid) - lag
-            elif dep_type == "FF":
-                # succ.ef >= pred.ef + lag
-                slack = cal.days_between(ef[act_id], ef[succ_id], cid) - lag
-            elif dep_type == "SF":
-                # succ.ef >= pred.es + lag
-                slack = cal.days_between(es[act_id], ef[succ_id], cid) - lag
-            else:
-                continue
-            ff_candidates.append(slack)
-
-        if ff_candidates:
-            ff = min(ff_candidates)
-        else:
-            ff = tf
-        result.free_float[act_id] = max(ff, 0)
-
-    result.early_start = es
-    result.early_finish = ef
-    result.late_start = ls
-    result.late_finish = lf
-
-    return result
+    if kind in {"MSO", "MFO"} and not cal.is_working(constraint_date, cid):
+        raise ValueError(f"Activity {key} has a {kind} constraint on a nonworking date")
+    offset = span if kind.startswith("F") or kind == "MFO" else 0
+    earliest = cal.add_days(cal.next_working(constraint_date, cid), -offset, cid) if lower else None
+    latest = cal.add_days(cal.previous_working(constraint_date, cid), -offset, cid) if upper else None
+    return earliest, latest

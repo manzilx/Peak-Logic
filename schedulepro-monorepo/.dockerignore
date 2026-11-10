@@ -5,6 +5,8 @@ dist
 .git
 .env
 .env.*
+**/.env
+**/.env.*
 !.env.example
 coverage
 .turbo

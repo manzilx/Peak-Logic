@@ -145,11 +145,15 @@ export class SchedulerEngineClient {
     const url = `${this.baseUrl}${path}`;
     this.logger.debug(`POST ${url} body=${JSON.stringify(body)}`);
 
+    const token = process.env.SCHEDULER_ENGINE_TOKEN;
+    if (!token || token.length < 32) throw new Error("Scheduler credentials are not configured");
+
     const response = await fetchWithTimeout(
       url,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        redirect: "error",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify(body)
       },
       this.computeTimeoutMs
@@ -197,7 +201,7 @@ export class SchedulerEngineClient {
   ): Promise<RunTiaResponse> {
     const payload = await this.post<RunTiaApiResponse>("/tia/run", {
       project_id: projectId,
-      baseline_id: baselineId,
+      baseline_id: baselineId || undefined,
       delay_event_ids: delayEventIds ?? null
     });
 

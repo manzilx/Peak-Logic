@@ -13,9 +13,9 @@ def _run_legacy_resource_leveling(
     max_shift_days: int,
     apply_shifts: bool,
 ):
+    session_factory = legacy_session_factory("resource_leveling")
     from engine.resource_leveling import run_resource_leveling as legacy_run_resource_leveling
 
-    session_factory = legacy_session_factory()
     session = session_factory()
     try:
         return legacy_run_resource_leveling(session, project_id, max_shift_days, apply_shifts)

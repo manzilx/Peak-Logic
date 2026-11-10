@@ -3,6 +3,7 @@ import {
   Logger,
   BadGatewayException,
   GatewayTimeoutException,
+  ServiceUnavailableException,
 } from "@nestjs/common";
 
 import {
@@ -39,6 +40,10 @@ export class CpmService {
   );
 
   async runInline(req: RunInlineCpmRequest): Promise<RunInlineCpmResponse> {
+    const token = process.env.SCHEDULER_ENGINE_TOKEN;
+    if (!token || token.length < 32) {
+      throw new ServiceUnavailableException("Scheduler credentials are not configured");
+    }
     const enginePayload = {
       activities: req.activities.map((a) => ({
         id: a.id,
@@ -89,7 +94,8 @@ export class CpmService {
         url,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          redirect: "error",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify(enginePayload),
         },
         this.inlineTimeoutMs

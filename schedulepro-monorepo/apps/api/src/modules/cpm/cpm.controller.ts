@@ -1,4 +1,4 @@
-import { Body, Controller, HttpCode, HttpStatus, Post } from "@nestjs/common";
+import { Body, Controller, HttpCode, HttpStatus, Post, UseGuards } from "@nestjs/common";
 
 import {
   RunInlineCpmRequestSchema,
@@ -6,6 +6,7 @@ import {
   type RunInlineCpmResponse,
 } from "@schedulepro/contracts";
 
+import { SchedulerAccessGuard } from "../../common/guards/scheduler-access.guard";
 import { CpmService } from "./cpm.service";
 
 /**
@@ -22,6 +23,7 @@ export class CpmController {
   constructor(private readonly service: CpmService) {}
 
   @Post("run-inline")
+  @UseGuards(SchedulerAccessGuard)
   @HttpCode(HttpStatus.OK)
   async runInline(
     @Body() body: RunInlineCpmRequest

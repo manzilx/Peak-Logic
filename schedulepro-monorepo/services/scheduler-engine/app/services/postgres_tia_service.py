@@ -32,9 +32,7 @@ from app.adapters.postgres_runtime import postgres_session_factory
 from app.adapters.postgres_models import (
     Activity,
     Baseline,
-    BaselineActivity,
     Calendar,
-    CalendarException,
     DelayEvent,
     DelayEventActivity,
     Dependency,
@@ -49,7 +47,7 @@ from app.schemas.tia import (
     RunTiaResponse,
     WaterfallStep,
 )
-from app.services.inmemory_cpm import run_inmemory_cpm
+from app.services.inmemory_cpm import InMemoryCalCache, run_inmemory_cpm
 
 
 def _load_project_data(session: Session, project_id: str) -> dict:
@@ -77,6 +75,7 @@ def _load_project_data(session: Session, project_id: str) -> dict:
     calendars_orm = (
         session.query(Calendar)
         .filter(Calendar.projectId == project_id)
+        .order_by(Calendar.id)
         .all()
     )
 
@@ -122,50 +121,13 @@ def _load_project_data(session: Session, project_id: str) -> dict:
             })
         calendars.append({
             "id": c.id,
-            "workDays": c.workDays or 63,
+            "workDays": c.workDays,
             "isDefault": bool(getattr(c, "isDefault", False)),
             "exceptions": exceptions,
         })
 
     project_start = project.startDate or date.today()
-    data_date = getattr(project, "dataDate", None)
-    # Provenance for the response: the user should see WHICH data date
-    # the TIA ran with when it wasn't the one they set on the project.
-    data_date_source = "project" if data_date is not None else "today"
-    # ── Auto-derive data_date when it's missing ──
-    # Without `data_date` the in-memory CPM falls back to its legacy
-    # "pin every in-progress activity to actualStart" branch
-    # (inmemory_cpm.py around line 274). That makes a delay applied to
-    # an in-progress activity look no-impact even when the underlying
-    # float-driven math says otherwise — the user's hydro_power case
-    # showed +100d on EM-PRO-05 collapsing to 0d for exactly this
-    # reason. Auto-derive a sensible "as-of" date so in-progress work
-    # rejoins the schedule:
-    #   1. Latest actualFinish + 1 calendar day (work has clearly
-    #      progressed past that date).
-    #   2. Latest actualStart (something is in flight as of this date).
-    #   3. Today (best guess; better than None).
-    if data_date is None:
-        latest_actual_finish: Optional[date] = None
-        latest_actual_start: Optional[date] = None
-        for a in activities_orm:
-            af = a.actualFinish
-            if af is not None:
-                if latest_actual_finish is None or af > latest_actual_finish:
-                    latest_actual_finish = af
-            asd = a.actualStart
-            if asd is not None:
-                if latest_actual_start is None or asd > latest_actual_start:
-                    latest_actual_start = asd
-        if latest_actual_finish is not None:
-            data_date = latest_actual_finish + timedelta(days=1)
-            data_date_source = "derived_actuals"
-        elif latest_actual_start is not None:
-            data_date = latest_actual_start
-            data_date_source = "derived_actuals"
-        else:
-            data_date = date.today()
-            data_date_source = "today"
+    data_date, data_date_source = _resolve_data_date(activities, project.dataDate, date.today())
 
     return {
         "project_start": project_start,
@@ -180,63 +142,95 @@ def _load_project_data(session: Session, project_id: str) -> dict:
 CURRENT_SCHEDULE_SENTINEL = "__CURRENT__"
 
 
-def _load_baseline_activities(
-    session: Session,
-    project_id: str,
-    baseline_id: Optional[str] = None,
-) -> Optional[dict]:
-    """Load activities from a baseline, or return None to use the current schedule.
+def _as_date(value: date | str | None) -> date | None:
+    return date.fromisoformat(value) if isinstance(value, str) else value
 
-    - ``baseline_id = None``       → legacy behaviour: try ORIGINAL baseline,
-                                     fall back to current if no ORIGINAL exists.
-    - ``baseline_id = "__CURRENT__"`` → skip any baseline overlay; run TIA against
-                                     the live updated schedule (SCL Protocol
-                                     §14.4 contemporaneous TIA).
-    - ``baseline_id = <specific>`` → use that baseline snapshot as the base
-                                     schedule (useful for windows-style
-                                     retrospective analysis).
 
-    Returns a dict mapping activityId → baseline snapshot data, or None when
-    no baseline should be overlaid.
-    """
-    if baseline_id == CURRENT_SCHEDULE_SENTINEL:
-        return None
+def _resolve_data_date(activities, project_date: date | None, fallback: date | None):
+    if project_date is not None:
+        return project_date, "project"
+    if fallback is None:
+        # Older snapshots did not record a data date and used actual-start anchors.
+        return None, None
+    latest_finish = max((_as_date(a["actualFinish"]) for a in activities if a.get("actualFinish")), default=None)
+    if latest_finish is not None:
+        return latest_finish + timedelta(days=1), "derived_actuals"
+    latest_start = max((_as_date(a["actualStart"]) for a in activities if a.get("actualStart")), default=None)
+    if latest_start is not None:
+        return latest_start, "derived_actuals"
+    return fallback, "today"
 
-    if baseline_id:
-        bl = session.query(Baseline).filter(Baseline.id == baseline_id).first()
+
+def _load_baseline_snapshot(session: Session, project_id: str, baseline_id: str | None) -> dict | None:
+    query = session.query(Baseline).filter(Baseline.projectId == project_id)
+    if baseline_id is not None:
+        baseline = query.filter(Baseline.id == baseline_id).first()
+        if baseline is None:
+            raise ValueError(f"Baseline {baseline_id} not found for project {project_id}")
     else:
-        # Legacy default: Find the ORIGINAL baseline (BL-0) for this project
-        bl = (
-            session.query(Baseline)
-            .filter(
-                Baseline.projectId == project_id,
-                Baseline.baselineType == "ORIGINAL",
-            )
-            .order_by(Baseline.createdAt.asc())
+        baseline = (
+            query.filter(Baseline.baselineType == "ORIGINAL")
+            .order_by(Baseline.createdAt.asc(), Baseline.id)
             .first()
         )
+        if baseline is None:
+            return None
 
-    if not bl:
-        return None
+    snapshot = baseline.scheduleSnapshot
+    if (
+        not isinstance(snapshot, dict)
+        or snapshot.get("version") != 1
+        or not isinstance(snapshot.get("project_start"), str)
+        or not all(isinstance(snapshot.get(key), list) for key in ("activities", "dependencies", "calendars"))
+        or not snapshot["activities"]
+    ):
+        raise ValueError(
+            f"Baseline {baseline.id} has no reproducible schedule snapshot. "
+            "Select a newer baseline or run on the current schedule."
+        )
 
-    bl_activities = (
-        session.query(BaselineActivity)
-        .filter(BaselineActivity.baselineId == bl.id)
-        .all()
-    )
-
-    if not bl_activities:
-        return None
+    try:
+        start = date.fromisoformat(snapshot["project_start"])
+        activity_ids = {act["id"] for act in snapshot["activities"]}
+        calendar_ids = {cal["id"] for cal in snapshot["calendars"]}
+        if len(activity_ids) != len(snapshot["activities"]) or len(calendar_ids) != len(snapshot["calendars"]):
+            raise ValueError("duplicate activity or calendar IDs")
+        for act in snapshot["activities"]:
+            if type(act["duration"]) is not int:
+                raise ValueError("missing or invalid activity duration")
+            calendar_id = act["calendarId"]
+            if calendar_id is not None and calendar_id not in calendar_ids:
+                raise ValueError(f"unknown calendar {calendar_id}")
+            for key in ("plannedStart", "actualStart", "actualFinish", "constraintDate"):
+                if act.get(key) is not None:
+                    date.fromisoformat(act[key])
+        for dep in snapshot["dependencies"]:
+            if dep["predecessorId"] not in activity_ids or dep["successorId"] not in activity_ids:
+                raise ValueError("dependency refers to a missing activity")
+            if dep["type"] not in {"FS", "SS", "FF", "SF"} or type(dep["lagDays"]) is not int:
+                raise ValueError("invalid dependency type or lag")
+        for cal in snapshot["calendars"]:
+            if type(cal["workDays"]) is not int or not 1 <= cal["workDays"] <= 127:
+                raise ValueError("invalid calendar workdays")
+            if not isinstance(cal["isDefault"], bool) or not isinstance(cal["exceptions"], list):
+                raise ValueError("invalid calendar default or exceptions")
+            for exc in cal["exceptions"]:
+                date.fromisoformat(exc["date"])
+                if not isinstance(exc["isWorking"], bool):
+                    raise ValueError("invalid working day exception")
+        data_date, source = _resolve_data_date(
+            snapshot["activities"],
+            _as_date(snapshot.get("data_date")),
+            _as_date(snapshot.get("captured_date")),
+        )
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
+        raise ValueError(f"Baseline {baseline.id} has an invalid schedule snapshot: {error}") from error
 
     return {
-        ba.activityId: {
-            "plannedStart": ba.plannedStart,
-            "plannedFinish": ba.plannedFinish,
-            "duration": ba.duration or 0,
-            "totalFloat": ba.totalFloat,
-            "isCritical": ba.isCritical or False,
-        }
-        for ba in bl_activities
+        **snapshot,
+        "project_start": start,
+        "data_date": data_date,
+        "data_date_source": source,
     }
 
 
@@ -250,10 +244,12 @@ def _load_delay_events(
         session.query(DelayEvent)
         .filter(DelayEvent.projectId == project_id)
     )
-    if delay_event_ids:
+    if delay_event_ids is not None:
         query = query.filter(DelayEvent.id.in_(delay_event_ids))
 
-    events_orm = query.order_by(DelayEvent.startDate.asc()).all()
+    events_orm = query.order_by(DelayEvent.startDate.asc(), DelayEvent.id).all()
+    if delay_event_ids is not None and set(delay_event_ids) != {event.id for event in events_orm}:
+        raise ValueError("One or more delay events do not belong to this project")
 
     events = []
     for ev in events_orm:
@@ -284,7 +280,7 @@ def _chain_roots(
     """Return the activities in `affected_ids` that have NO transitive
     predecessor also in `affected_ids`.
 
-    Used by the suspension/added-activity model so we attach the synthetic
+    Used by the added-activity model so we attach the synthetic
     blocker only to the "leading edge" of each affected chain. Downstream
     affected activities propagate through their existing dependencies.
     Parallel chains each get their own anchor.
@@ -327,25 +323,15 @@ def _apply_delay_to_activities(
     activities: List[dict],
     dependencies: List[dict],
     delay_event: dict,
-    cal_cache,
-    cpm_result=None,
+    cal_cache: InMemoryCalCache,
+    cpm_result,
 ) -> None:
     """Apply a single delay event to the schedule (mutates activities & dependencies in place).
 
-    Delay types:
-    - DURATION_EXTENSION: If exactly one activity is affected, add durationDays
-      to its duration (that activity genuinely takes longer). If multiple
-      activities are affected, the event represents a single physical delay
-      that blocks them all — handled as a SUSPENSION so the impact doesn't
-      multiply across serial activities on the critical path.
-    - LATE_START: Push each affected activity's start forward by durationDays
-      from its current CPM early start (site access restriction, permit delay, etc.)
-    - SUSPENSION: Insert a synthetic predecessor activity that blocks all affected
-      activities for the suspension duration. This correctly models work stoppage
-      without multiplying the delay across serial activities.
-    - ADDED_ACTIVITY: Insert a synthetic predecessor (same as suspension)
+    Multi-activity duration extensions and suspensions block work in one
+    time window. Added work is modeled as a separate predecessor.
     """
-    affected_ids = set(delay_event["affectedActivityIds"])
+    affected_ids = set(delay_event["target_ids"])
     delay_type = delay_event["delayType"]
     delay_days = delay_event["durationDays"]
     delay_start = delay_event["startDate"]
@@ -357,7 +343,7 @@ def _apply_delay_to_activities(
     # increase on each. Handle it via the SUSPENSION model so the impact is a
     # single delay_days shift instead of N × delay_days when the affected
     # activities are serial on the critical path.
-    if delay_type == "DURATION_EXTENSION" and len(affected_ids) > 1:
+    if delay_type == "DURATION_EXTENSION" and len(delay_event["affectedActivityIds"]) > 1:
         delay_type = "SUSPENSION"
 
     # NOTE: We deliberately do NOT collapse multi-activity LATE_START into
@@ -376,10 +362,13 @@ def _apply_delay_to_activities(
             if act["id"] in affected_ids:
                 act["duration"] = (act.get("duration", 0) or 0) + delay_days
 
-    elif delay_type in ("SUSPENSION", "ADDED_ACTIVITY"):
-        # Insert a synthetic predecessor that all affected activities must wait for.
-        # This models "no work can proceed until the suspension/added work is done"
-        # without inflating each activity's duration individually.
+    elif delay_type == "SUSPENSION":
+        start, end = delay_event["interval"]
+        for act in activities:
+            if act["id"] in affected_ids:
+                act.setdefault("suspensions", []).append((start, end))
+
+    elif delay_type == "ADDED_ACTIVITY":
         synth_id = f"__DELAY_{delay_event['id']}"
 
         # Use the calendar of the first affected activity
@@ -408,25 +397,8 @@ def _apply_delay_to_activities(
             "constraintDate": None,
         })
 
-        # ── Single-anchor model (Option B) ──
-        # Previously we attached the synthetic predecessor (FS+0) to EVERY
-        # affected activity. That gave each one TWO upstream constraints:
-        # (1) the synthetic blocker, (2) its original chain predecessor.
-        # The result was an internally consistent but visually misleading
-        # Gantt where serial activities on the SAME critical chain showed
-        # *decreasing* shifts (100, 96, 90, 85, ...) — the chain
-        # propagation worked, but each downstream activity's "shift from
-        # ITS pre-state" depended on the gap between its own pre-ES and
-        # the suspension-end date. Headline EOT was right but the
-        # row-by-row numbers were a UX disaster.
-        #
-        # Fix: only attach the synthetic predecessor to "chain roots" —
-        # affected activities that have NO transitive predecessor inside
-        # the affected set. Downstream affected activities are pushed by
-        # their own pre-existing chain predecessor (same physical delay,
-        # same impact). Net effect on the project finish is identical;
-        # per-activity shifts come out uniform on a single chain, and
-        # parallel chains each get their own anchor.
+        # Attach the added work to each affected chain's first activity.
+        # Existing dependencies propagate its impact downstream.
         roots = _chain_roots(affected_ids, dependencies)
 
         # Add FS dependencies: synthetic → each chain-root affected activity
@@ -449,47 +421,32 @@ def _apply_delay_to_activities(
 
             cid = act.get("calendarId")
 
-            # Determine current start from CPM result, then raw fields
-            current_start = None
-            if cpm_result and act["id"] in cpm_result.early_start:
-                current_start = cpm_result.early_start[act["id"]]
-            if current_start is None:
-                current_start = act.get("plannedStart") or act.get("earlyStart")
-            if current_start and isinstance(current_start, str):
-                current_start = date.fromisoformat(current_start)
-
-            if current_start:
-                new_start = cal_cache.add_days(current_start, delay_days, cid)
-                act["plannedStart"] = new_start
-            else:
-                new_start = cal_cache.add_days(delay_start, delay_days, cid)
-                act["plannedStart"] = new_start
+            current_start = cpm_result.remaining_start.get(act["id"]) or cpm_result.early_start.get(act["id"])
+            current_start = current_start or _as_date(act.get("plannedStart") or act.get("earlyStart")) or delay_start
+            act["plannedStart"] = cal_cache.add_days(current_start, delay_days, cid)
 
 
-def _detect_concurrency(
-    events: List[dict], current_idx: int
-) -> List[str]:
-    """Find delay events that overlap in time with the current one (Malmaison)."""
-    current = events[current_idx]
-    c_start = current["startDate"]
-    if isinstance(c_start, str):
-        c_start = date.fromisoformat(c_start)
-    c_end_ord = c_start.toordinal() + current["durationDays"]
+def _overlapping_events(events: List[dict], current_idx: int) -> List[dict]:
+    def bounds(event):
+        if "interval" in event:
+            start, end = event["interval"]
+            return start.toordinal(), end.toordinal() + 1
+        start = _as_date(event["startDate"]).toordinal()
+        return start, start + event["durationDays"]
 
+    start, end = bounds(events[current_idx])
     concurrent = []
-    for i, ev in enumerate(events):
-        if i == current_idx:
+    for idx, event in enumerate(events):
+        if idx == current_idx:
             continue
-        ev_start = ev["startDate"]
-        if isinstance(ev_start, str):
-            ev_start = date.fromisoformat(ev_start)
-        ev_end_ord = ev_start.toordinal() + ev["durationDays"]
-
-        # Check overlap
-        if ev_start.toordinal() < c_end_ord and ev_end_ord > c_start.toordinal():
-            concurrent.append(ev["name"])
-
+        event_start, event_end = bounds(event)
+        if event_start < end and start < event_end:
+            concurrent.append(event)
     return concurrent
+
+
+def _detect_concurrency(events: List[dict], current_idx: int) -> List[str]:
+    return [event["name"] for event in _overlapping_events(events, current_idx)]
 
 
 def _validate_events(events: List[dict]) -> tuple[List[dict], List[str]]:
@@ -533,7 +490,7 @@ def _classify_entitlement(
     """
     event = events[current_idx]
     resp = event["responsibility"]
-    concurrent = _detect_concurrency(events, current_idx)
+    concurrent = _overlapping_events(events, current_idx)
 
     # EOT entitlement per SCL Protocol.
     if resp == "EMPLOYER":
@@ -548,21 +505,7 @@ def _classify_entitlement(
         # Neutral/force majeure — EOT per contract terms.
         eot_entitled = impact_days
 
-    # Concurrent employer delay check (Malmaison dominant cause).
-    concurrent_employer = False
-    ev_start = event["startDate"]
-    if isinstance(ev_start, str):
-        ev_start = date.fromisoformat(ev_start)
-    ev_end = ev_start.toordinal() + event["durationDays"]
-    for ci, cev in enumerate(events):
-        if ci != current_idx and cev["responsibility"] == "EMPLOYER":
-            cev_start = cev["startDate"]
-            if isinstance(cev_start, str):
-                cev_start = date.fromisoformat(cev_start)
-            cev_end = cev_start.toordinal() + cev["durationDays"]
-            if cev_start.toordinal() < ev_end and cev_end > ev_start.toordinal():
-                concurrent_employer = True
-                break
+    concurrent_employer = any(item["responsibility"] == "EMPLOYER" for item in concurrent)
 
     concurrency_note = ""
     if concurrent:
@@ -582,6 +525,25 @@ def _classify_entitlement(
     return eot_entitled, concurrent_employer, concurrency_note
 
 
+def _activity_movement(pre_cpm, post_cpm, aid: str, cal_cache: InMemoryCalCache, calendar_id: str | None) -> int:
+    """Use the largest endpoint delay without counting one shift twice."""
+    endpoints = (
+        (pre_cpm.early_start, post_cpm.early_start),
+        (pre_cpm.remaining_start, post_cpm.remaining_start),
+        (pre_cpm.early_finish, post_cpm.early_finish),
+    )
+    shifts = []
+    for before_dates, after_dates in endpoints:
+        before, after = before_dates.get(aid), after_dates.get(aid)
+        if before is None or after is None or before == after:
+            continue
+        if before < after:
+            shifts.append(cal_cache.days_between(before, after, calendar_id))
+        else:
+            shifts.append(-cal_cache.days_between(after, before, calendar_id))
+    return max(shifts) if any(shift > 0 for shift in shifts) else min(shifts, default=0)
+
+
 def _generate_narrative(
     event: dict,
     impact_days: int,
@@ -589,6 +551,7 @@ def _generate_narrative(
     float_after: int,
     was_critical: bool,
     concurrent_names: List[str],
+    concurrent_employer: bool,
     eot_entitled: int,
     affected_codes: List[str],
     moved_count: int = -1,
@@ -741,15 +704,10 @@ def _generate_narrative(
             )
     elif resp == "CONTRACTOR":
         parts.append("Contractor-responsible delay — no EOT entitlement.")
-        if concurrent_names:
-            employer_concurrent = any(
-                True for n in concurrent_names
-                # We can't check responsibility here, but the note is informational
+        if concurrent_employer:
+            parts.append(
+                "Note: Concurrent employer delays may shield contractor from LD liability."
             )
-            if employer_concurrent:
-                parts.append(
-                    "Note: Concurrent employer delays may shield contractor from LD liability."
-                )
     else:
         parts.append("Neutral/force majeure delay — EOT may be granted per contract terms.")
 
@@ -762,8 +720,13 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
     session = factory()
 
     try:
-        # Load all project data
-        data = _load_project_data(session, payload.project_id)
+        explicit_current = payload.use_current_schedule or payload.baseline_id == CURRENT_SCHEDULE_SENTINEL
+        data = None if explicit_current else _load_baseline_snapshot(
+            session, payload.project_id, payload.baseline_id
+        )
+        schedule_source = "current" if data is None else "baseline"
+        if data is None:
+            data = _load_project_data(session, payload.project_id)
 
         # Load delay events (chronologically sorted)
         events = _load_delay_events(
@@ -775,7 +738,8 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
         if not events:
             return RunTiaResponse(
                 project_id=payload.project_id,
-                status="completed",
+                status="failed",
+                schedule_source=schedule_source,
                 errors=["No delay events found for this project"],
             )
 
@@ -789,52 +753,11 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             return RunTiaResponse(
                 project_id=payload.project_id,
                 status="completed",
+                schedule_source=schedule_source,
                 errors=["No valid delay events found for this project"],
                 warnings=event_warnings,
             )
 
-        # Hard date constraints (SNET/SNLT/FNET/FNLT/MSO/MFO) aren't
-        # modelled by the in-memory CPM (see
-        # tests/parity/test_constraint_behavior.py) — only plannedStart
-        # is honoured. Warn once up front so results carrying such
-        # activities aren't mistaken for a P6-identical forensic result.
-        HARD_CONSTRAINTS = {"SNET", "SNLT", "FNET", "FNLT", "MSO", "MFO"}
-        constrained_count = sum(
-            1
-            for a in data["activities"]
-            if (a.get("constraintType") or "").upper() in HARD_CONSTRAINTS
-        )
-        if constrained_count:
-            event_warnings.append(
-                f"{constrained_count} activities have date constraints "
-                "(SNET/MSO/…) that the TIA engine does not model — "
-                "results may differ from P6."
-            )
-
-        # Load BL-0 (Original Baseline) activity snapshots
-        bl0_map = _load_baseline_activities(
-            session, payload.project_id, payload.baseline_id or None
-        )
-
-        # If BL-0 exists, overlay baseline dates onto activities for the
-        # "pre-delay" state — this ensures TIA measures impact relative to
-        # the original as-planned schedule, not the current (possibly updated) one.
-        if bl0_map:
-            for act in data["activities"]:
-                bl_data = bl0_map.get(act["id"])
-                if bl_data:
-                    act["plannedStart"] = bl_data["plannedStart"]
-                    act["plannedFinish"] = bl_data["plannedFinish"]
-                    act["earlyStart"] = bl_data["plannedStart"]
-                    act["earlyFinish"] = bl_data["plannedFinish"]
-                    act["duration"] = bl_data["duration"]
-                    act["totalFloat"] = bl_data["totalFloat"]
-                    act["isCritical"] = bl_data["isCritical"]
-                    # Reset actuals so baseline CPM starts clean
-                    act["actualStart"] = None
-                    act["actualFinish"] = None
-
-        # Step 1: Run baseline CPM (pre-delay state from BL-0)
         baseline_activities = deepcopy(data["activities"])
         baseline_cpm = run_inmemory_cpm(
             baseline_activities,
@@ -848,6 +771,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             return RunTiaResponse(
                 project_id=payload.project_id,
                 status="failed",
+                schedule_source=schedule_source,
                 errors=baseline_cpm.errors,
             )
 
@@ -864,14 +788,14 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
         # `total_float` and `is_critical` maps with DB values where
         # available; downstream code (per-event impact, residual
         # delay, EOT calc) reads from these maps.
-        for a in baseline_activities:
-            aid = a["id"]
-            db_tf = a.get("totalFloat")
-            if db_tf is not None:
-                baseline_cpm.total_float[aid] = int(db_tf)
-                baseline_cpm.is_critical[aid] = (
-                    int(db_tf) <= 0 or bool(a.get("isCritical"))
-                )
+        anchored = {
+            act["id"]: act for act in baseline_activities
+            if schedule_source == "current" and act.get("totalFloat") is not None
+        }
+        for aid, act in anchored.items():
+            db_tf = int(act["totalFloat"])
+            baseline_cpm.total_float[aid] = db_tf
+            baseline_cpm.is_critical[aid] = db_tf <= 0 or bool(act.get("isCritical"))
 
         baseline_finish = baseline_cpm.project_finish
 
@@ -892,8 +816,49 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
         total_contractor = 0
         total_neutral = 0
 
-        from app.services.inmemory_cpm import InMemoryCalCache
         cal_cache = InMemoryCalCache(data["calendars"])
+        activity_map = {act["id"]: act for act in data["activities"]}
+        applicable_events = []
+        for event in events:
+            linked = list(dict.fromkeys(event["affectedActivityIds"]))
+            if set(linked) - activity_map.keys():
+                message = f"Delay event {event['name']}: activities are missing from the selected schedule"
+                if payload.delay_event_ids is not None:
+                    raise ValueError(message)
+                event_warnings.append(message)
+                continue
+            targets = [
+                aid for aid in linked
+                if not activity_map[aid].get("actualFinish")
+                and not (
+                    activity_map[aid].get("actualStart")
+                    and (
+                        (data["data_date"] is not None and aid not in baseline_cpm.remaining_start)
+                        or (data["data_date"] is None and event["delayType"] in ("LATE_START", "ADDED_ACTIVITY"))
+                    )
+                )
+            ]
+            if not targets:
+                event_warnings.append(f"Skipped delay event {event['name']}: no applicable activities")
+                continue
+            start = _as_date(event["startDate"])
+            first_working = cal_cache.next_working(start, None)
+            end = cal_cache.add_days(first_working, event["durationDays"] - 1, None)
+            applicable_events.append({
+                **event,
+                "affectedActivityIds": linked,
+                "target_ids": targets,
+                "interval": (start, end),
+            })
+        events = applicable_events
+        if not events:
+            return RunTiaResponse(
+                project_id=payload.project_id,
+                status="failed",
+                schedule_source=schedule_source,
+                errors=["No applicable delay events found for this schedule"],
+                warnings=event_warnings,
+            )
 
         # Reuse baseline CPM as the initial "pre" state — avoids redundant
         # re-computation at the start of each iteration.  After each delay
@@ -907,10 +872,10 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             pre_cpm = prev_cpm
 
             # Get float for affected activities before the delay
-            affected_ids = set(event["affectedActivityIds"])
+            affected_ids = set(event["target_ids"])
             affected_codes = [
                 act_code_map.get(aid, aid)
-                for aid in event["affectedActivityIds"]
+                for aid in event["target_ids"]
             ]
 
             was_any_critical = any(
@@ -921,13 +886,13 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 default=0,
             )
 
-            # Snapshot the schedule BEFORE mutating it so we can roll back
-            # cleanly if the post-delay CPM fails (see restore below).
-            pre_apply_activities = deepcopy(current_activities)
-            pre_apply_dependencies = deepcopy(current_dependencies)
-
-            # Apply the delay event to the current schedule
-            _apply_delay_to_activities(current_activities, current_dependencies, event, cal_cache, pre_cpm)
+            _apply_delay_to_activities(
+                current_activities,
+                current_dependencies,
+                event,
+                cal_cache,
+                pre_cpm,
+            )
 
             # Re-run CPM on the impacted schedule
             post_cpm = run_inmemory_cpm(
@@ -939,22 +904,13 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             )
 
             if post_cpm.errors:
-                # _apply_delay_to_activities mutates current_activities /
-                # current_dependencies in place, so a bare `continue` here
-                # would leave the schedule half-mutated with a broken event
-                # baked in — every SUBSEQUENT event would then compute its
-                # impact against a corrupted schedule (and prev_cpm /
-                # current_finish would be stale relative to it). Restore
-                # the pre-mutation snapshot so the schedule stays
-                # consistent for the rest of the loop, and surface a
-                # warning instead of silently dropping the event.
-                current_activities = pre_apply_activities
-                current_dependencies = pre_apply_dependencies
-                event_warnings.append(
-                    f"Delay event '{event.get('name', 'unnamed')}' was skipped: "
-                    f"CPM failed after applying it ({post_cpm.errors[0]})."
+                return RunTiaResponse(
+                    project_id=payload.project_id,
+                    status="failed",
+                    schedule_source=schedule_source,
+                    errors=[f"Delay event {event['name']}: {error}" for error in post_cpm.errors],
+                    warnings=event_warnings,
                 )
-                continue
 
             # ── Anchor post_cpm floats to the DB → pre_cpm view ──
             # The post-CPM has run with the synthetic delay predecessor
@@ -969,8 +925,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             # This keeps the downstream code (residual delay, EOT calc,
             # per-activity bucket classification) working with values
             # that match P6 + the actual movement the CPM computed.
-            for a in current_activities:
-                aid = a["id"]
+            for aid, a in anchored.items():
                 pre_es = pre_cpm.early_start.get(aid)
                 post_es = post_cpm.early_start.get(aid)
                 pre_tf = pre_cpm.total_float.get(aid, 0)
@@ -1002,20 +957,16 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             # populated above). For a critical activity (TF=0), residual =
             # moved_days. That's the EOT.
             cascade_residual = 0
-            for aid in affected_ids:
+            for aid in affected_ids & anchored.keys():
                 pre_es = pre_cpm.early_start.get(aid)
                 post_es = post_cpm.early_start.get(aid)
                 if not pre_es or not post_es:
                     continue
-                cid = next(
-                    (a.get("calendarId") for a in current_activities if a["id"] == aid),
-                    None,
-                )
                 try:
                     if post_es > pre_es:
-                        moved = cal_cache.days_between(pre_es, post_es, cid)
+                        moved = cal_cache.days_between(pre_es, post_es, None)
                     elif post_es < pre_es:
-                        moved = -cal_cache.days_between(post_es, pre_es, cid)
+                        moved = -cal_cache.days_between(post_es, pre_es, None)
                     else:
                         moved = 0
                 except Exception:
@@ -1040,7 +991,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                     naive_delta = cal_cache.days_between(finish_before, cpm_finish, None)
                 elif cpm_finish < finish_before:
                     naive_delta = -cal_cache.days_between(cpm_finish, finish_before, None)
-            impact_days = max(cascade_residual, naive_delta)
+            impact_days = max(cascade_residual, naive_delta) if schedule_source == "current" else naive_delta
 
             # Update current_finish + finish_after to reflect the corrected
             # impact so the next iteration's finish_before is accurate.
@@ -1073,21 +1024,6 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             float_consumed_min = min(per_activity_consumed, default=0)
             float_consumed_max = max(per_activity_consumed, default=0)
 
-            # Did the delay actually bind? Compare pre vs post ES for every
-            # affected activity. If zero activities moved, the synthetic
-            # suspension predecessor / LATE_START push had no effect —
-            # usually because selected activities are already complete or
-            # planned outside the delay window.
-            moved_count = 0
-            for aid in affected_ids:
-                pre_es = pre_cpm.early_start.get(aid)
-                post_es = post_cpm.early_start.get(aid)
-                if pre_es and post_es and post_es != pre_es:
-                    moved_count += 1
-            unbound = (
-                len(affected_ids) > 0 and moved_count == 0 and impact_days == 0
-            )
-
             # Detect concurrency (Malmaison)
             concurrent = _detect_concurrency(events, idx)
 
@@ -1115,38 +1051,20 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             # 14 selected activities — 8 complete, 4 start after the delay
             # window, 2 absorbed by float" breakdown rather than a single
             # vague paragraph. See ActivityImpact schema for the bucket list.
-            ev_start_for_window = event["startDate"]
-            if isinstance(ev_start_for_window, str):
-                ev_start_for_window = date.fromisoformat(ev_start_for_window)
-            ev_duration = max(0, int(event.get("durationDays") or 0))
-            # End of the delay's binding window in the calendar of the
-            # FIRST affected activity (a reasonable proxy when activities
-            # use mixed calendars). Computed on demand below.
+            ev_start_for_window, delay_window_end = event["interval"]
             act_impacts: list[ActivityImpact] = []
             for aid in event["affectedActivityIds"]:
                 # Locate the activity's static data (status, etc.) — use the
                 # ORIGINAL data["activities"] list since current_activities
                 # has synthetic delay rows appended.
-                act_static = next(
-                    (a for a in data["activities"] if a["id"] == aid), None
-                )
-                if act_static is None:
-                    continue
+                act_static = activity_map[aid]
                 pre_es = pre_cpm.early_start.get(aid)
                 post_es = post_cpm.early_start.get(aid)
                 pre_tf = pre_cpm.total_float.get(aid, 0)
                 post_tf = post_cpm.total_float.get(aid, 0)
-                # Working-day shift in this activity's own calendar.
-                shift = 0
-                if pre_es and post_es and post_es != pre_es:
-                    cid = act_static.get("calendarId")
-                    try:
-                        if post_es > pre_es:
-                            shift = cal_cache.days_between(pre_es, post_es, cid)
-                        else:
-                            shift = -cal_cache.days_between(post_es, pre_es, cid)
-                    except Exception:
-                        shift = 0
+                shift = _activity_movement(
+                    pre_cpm, post_cpm, aid, cal_cache, act_static.get("calendarId")
+                )
                 # Pinned reason — explain WHY a row didn't move.
                 pinned = False
                 pinned_reason = None
@@ -1159,7 +1077,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                         f"Cannot be re-scheduled by a future delay."
                     )
                 elif act_static.get("actualStart") and not act_static.get("actualFinish"):
-                    if data.get("data_date") is None:
+                    if data.get("data_date") is None and event["delayType"] in ("LATE_START", "ADDED_ACTIVITY"):
                         pinned = True
                         pinned_reason = (
                             f"In-progress (started {act_static['actualStart']}) "
@@ -1169,14 +1087,6 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                         )
                     # else: in-progress with data_date is re-schedulable for
                     # remaining work — not pinned.
-                elif shift == 0 and pre_es and post_es == pre_es:
-                    # NotStart but not moved — likely outside the delay window.
-                    pinned_reason = (
-                        f"Planned ES {pre_es} is outside the delay's "
-                        f"binding window — the synthetic predecessor "
-                        f"finishes before this activity was due to start, "
-                        f"so the delay doesn't push it."
-                    )
                 # ── Classify the no-impact bucket ──
                 # The buckets mirror the schema doc on ActivityImpact and
                 # drive the structured breakdown panel in the web UI.
@@ -1184,7 +1094,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 post_crit = post_cpm.is_critical.get(aid, False)
                 fc = max(0, pre_tf - post_tf)
 
-                if shift > 0 and (post_crit or pre_crit):
+                if shift > 0 and impact_days > 0 and (post_crit or pre_crit):
                     # Moved AND on/became critical → drove the project finish.
                     no_impact_reason = "impacted_finish"
                 elif shift > 0:
@@ -1198,7 +1108,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 elif (
                     act_static.get("actualStart")
                     and not act_static.get("actualFinish")
-                    and data.get("data_date") is None
+                    and pinned
                 ):
                     no_impact_reason = "in_progress_pinned"
                 else:
@@ -1207,16 +1117,6 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                     # the delay window or BEFORE it — the difference
                     # matters for the narrative ("scheduled later" vs
                     # "already finished by then").
-                    cid = act_static.get("calendarId")
-                    delay_window_end = None
-                    if ev_duration > 0:
-                        try:
-                            delay_window_end = cal_cache.add_days(
-                                ev_start_for_window, ev_duration, cid
-                            )
-                        except Exception:
-                            delay_window_end = None
-
                     pre_ef = pre_cpm.early_finish.get(aid)
                     if delay_window_end and pre_es and pre_es > delay_window_end:
                         no_impact_reason = "starts_after_window"
@@ -1225,8 +1125,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                                 f"Planned to start {pre_es.isoformat()} — "
                                 f"after the delay's binding window ends "
                                 f"({delay_window_end.isoformat()}). "
-                                f"The synthetic predecessor finishes before "
-                                f"this activity was due to start, so no push."
+                                f"The delay ended before this activity was due to start."
                             )
                     elif pre_ef and pre_ef < ev_start_for_window:
                         no_impact_reason = "finishes_before_window"
@@ -1238,10 +1137,6 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                                 f"The activity was due to be done by the "
                                 f"time the delay starts."
                             )
-                    elif pinned_reason and "outside" in pinned_reason.lower():
-                        # Existing "outside the delay's binding window"
-                        # message: same bucket without computed window.
-                        no_impact_reason = "starts_after_window"
                     else:
                         no_impact_reason = "unknown"
 
@@ -1279,10 +1174,11 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 min_float_after,
                 was_any_critical,
                 concurrent,
+                concurrent_employer,
                 eot_entitled,
                 affected_codes,
-                moved_count=moved_count,
-                affected_count=len(affected_ids),
+                moved_count=sum(ai.moved_days != 0 for ai in act_impacts),
+                affected_count=len(act_impacts),
                 no_impact_buckets=bucket_counts,
                 float_consumed_min=float_consumed_min,
                 float_consumed_max=float_consumed_max,
@@ -1344,7 +1240,8 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
         # in their own calendar. Their post-state ES/EF then reflect
         # what P6's CPM would have done given the delay events.
         if (
-            baseline_cpm is not None
+            schedule_source == "current"
+            and baseline_cpm is not None
             and prev_cpm is not None
             and baseline_finish is not None
             and current_finish is not None
@@ -1367,7 +1264,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                     status = (a.get("status") or "").upper()
                     if status == "COMPLETE":
                         continue
-                    if a.get("actualFinish"):
+                    if a.get("actualStart") or a.get("actualFinish"):
                         continue
                     # Only push activities P6 marked critical at import
                     # time (DB.isCritical=true). Float-bearing activities
@@ -1484,6 +1381,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
         return RunTiaResponse(
             project_id=payload.project_id,
             status="completed",
+            schedule_source=schedule_source,
             baseline_finish=baseline_finish.isoformat() if baseline_finish else None,
             impacted_finish=current_finish.isoformat() if current_finish else None,
             total_employer_delay=total_employer,

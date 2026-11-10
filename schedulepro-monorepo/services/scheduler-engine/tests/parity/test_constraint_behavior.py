@@ -1,24 +1,6 @@
-"""Characterization tests for the in-memory engine's constraint handling.
+"""Constraint behavior for the shared CPM kernel.
 
-These pin a deliberate, easy-to-misread aspect of the Python CPM
-backend: of the user-facing scheduling anchors, only ``plannedStart`` is
-enforced (as a Start-Not-Earlier-Than). The ``constraintType`` /
-``constraintDate`` fields are accepted on the activity payload — they
-flow in from the DB model and the inline request schema — but are NOT
-applied by ``run_inmemory_cpm`` (nor by postgres_cpm_service). Hard
-constraints (MSO/MFO/SNET/SNLT/FNET/FNLT) are thus a backend gap; only
-the in-browser preview engine (packages/domain/.../cpm.ts) implements
-them today.
-
-This matters because the docstring previously listed constraintType /
-constraintDate among the required keys, which reads as "these are
-honoured". They are not. Locking the behaviour here means a future change
-that starts honouring them — which would shift TIA, the inline preview
-and the committed schedule — has to update these tests on purpose,
-making the cross-engine impact visible rather than silent.
-
-Pure-engine tests (no database). 7-day calendar so working-day math
-equals calendar-day math; inclusive-end convention (EF = ES + dur - 1).
+Dates use an inclusive finish convention and a seven-day calendar.
 """
 
 from __future__ import annotations
@@ -74,29 +56,26 @@ def test_planned_start_does_not_pull_earlier_than_predecessor():
     assert r.early_start["B"] == date(2026, 1, 13)
 
 
-def test_constraint_type_mso_is_ignored():
-    # A "MSO" (Must Start On) 2026-02-01 constraint is NOT applied: the
-    # activity starts on the project start date, exactly as if unconstrained.
+def test_constraint_type_mso_pins_start():
     constrained = run_inmemory_cpm(
         [_act("A", 5, constraintType="MSO", constraintDate=date(2026, 2, 1))],
         [],
         _CAL7,
         _START,
     )
-    plain = run_inmemory_cpm([_act("A", 5)], [], _CAL7, _START)
-    assert constrained.early_start["A"] == plain.early_start["A"] == _START
+    assert not constrained.errors
+    assert constrained.early_start["A"] == constrained.late_start["A"] == date(2026, 2, 1)
 
 
-def test_constraint_type_snet_is_ignored():
-    # A "SNET" constraint with a far-future date is also ignored — proof
-    # the engine reads neither constraintType nor constraintDate.
+def test_constraint_type_snet_holds_start():
     r = run_inmemory_cpm(
         [_act("A", 5, constraintType="SNET", constraintDate=date(2026, 2, 1))],
         [],
         _CAL7,
         _START,
     )
-    assert r.early_start["A"] == _START
+    assert not r.errors
+    assert r.early_start["A"] == date(2026, 2, 1)
 
 
 def test_constraint_date_without_type_is_inert():

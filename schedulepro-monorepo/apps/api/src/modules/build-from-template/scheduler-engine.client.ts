@@ -40,12 +40,17 @@ export class BuildEngineClient {
   );
 
   async runCpm(projectId: string): Promise<RunCpmResponse> {
+    const token = process.env.SCHEDULER_ENGINE_TOKEN;
+    if (!token || token.length < 32) {
+      throw new Error("Scheduler credentials are not configured");
+    }
     const url = `${this.baseUrl}/cpm/run`;
     const response = await fetchWithTimeout(
       url,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        redirect: "error",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ project_id: projectId }),
       },
       this.inlineTimeoutMs

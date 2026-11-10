@@ -5,9 +5,9 @@ from app.schemas.cpm import RunCpmRequest, RunCpmResponse
 
 
 def _run_legacy_cpm(project_id: int):
+    session_factory = legacy_session_factory("cpm")
     from engine.cpm import run_cpm as legacy_run_cpm
 
-    session_factory = legacy_session_factory()
     session = session_factory()
     try:
         return legacy_run_cpm(session, project_id)
@@ -27,6 +27,7 @@ def run_cpm(payload: RunCpmRequest) -> RunCpmResponse:
             project_id=payload.project_id,
             status="failed",
             project_finish=None,
+            errors=result.errors,
         )
 
     return RunCpmResponse(

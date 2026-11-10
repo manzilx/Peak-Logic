@@ -2,6 +2,7 @@ import logging
 
 from fastapi import APIRouter, HTTPException
 
+from app.api.authorization import require_project_access
 from app.schemas.diagnostics import ScheduleQualityRequest, ScheduleQualityResponse
 from app.services.schedule_quality_service import run_schedule_quality
 
@@ -13,6 +14,7 @@ logger = logging.getLogger(__name__)
 def schedule_quality_endpoint(
     payload: ScheduleQualityRequest,
 ) -> ScheduleQualityResponse:
+    require_project_access(payload.project_id)
     try:
         return run_schedule_quality(payload)
     except ValueError as error:
@@ -24,5 +26,5 @@ def schedule_quality_endpoint(
         )
         raise HTTPException(
             status_code=500,
-            detail=f"{type(error).__name__}: {error}",
+            detail="Schedule diagnostics failed",
         ) from error

@@ -2,6 +2,7 @@ import logging
 
 from fastapi import APIRouter, HTTPException
 
+from app.api.authorization import is_legacy_project_id, require_legacy_access, require_project_access
 from app.schemas.tia import RunTiaRequest, RunTiaResponse
 from app.services.tia_service import run_tia as run_tia_legacy
 from app.services.postgres_tia_service import run_tia_postgres
@@ -10,26 +11,21 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-def _is_legacy_id(val: str) -> bool:
-    """Legacy SQLite IDs are numeric; Postgres CUIDs are not."""
-    return val.isdigit()
-
-
 @router.post("/run", response_model=RunTiaResponse)
 def run_tia_endpoint(payload: RunTiaRequest) -> RunTiaResponse:
-    try:
-        if _is_legacy_id(payload.project_id):
+    if is_legacy_project_id(payload.project_id):
+        require_legacy_access()
+        try:
             return run_tia_legacy(payload)
-        else:
-            return run_tia_postgres(payload)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+    require_project_access(payload.project_id)
+    try:
+        return run_tia_postgres(payload)
     except ValueError as error:
-        # Caller-fixable: bad project id, missing baseline, etc.
         raise HTTPException(status_code=400, detail=str(error)) from error
+    except HTTPException:
+        raise
     except Exception as error:
-        # Anything else is an engine bug. Log the traceback so we can fix it,
-        # and return a useful message to the UI instead of an opaque 500.
         logger.exception("TIA endpoint failed for project %s", payload.project_id)
-        raise HTTPException(
-            status_code=500,
-            detail=f"{type(error).__name__}: {error}",
-        ) from error
+        raise HTTPException(status_code=500, detail="TIA calculation failed") from error

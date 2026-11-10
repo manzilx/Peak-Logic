@@ -16,9 +16,9 @@ def _run_legacy_optioneering(
     max_scenarios: int,
     weights: dict[str, float] | None,
 ):
+    session_factory = legacy_session_factory("optioneering")
     from engine.optioneering import run_optioneering as legacy_run_optioneering
 
-    session_factory = legacy_session_factory()
     session = session_factory()
     try:
         return legacy_run_optioneering(session, project_id, baseline_id, max_scenarios, weights)

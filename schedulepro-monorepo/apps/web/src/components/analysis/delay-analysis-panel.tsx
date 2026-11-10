@@ -276,6 +276,7 @@ interface BackendActivityShift {
 
 interface TiaResult {
   status: string;
+  scheduleSource: "baseline" | "current" | null;
   baselineFinish: string | null;
   impactedFinish: string | null;
   totalEmployerDelay: number;
@@ -1852,6 +1853,7 @@ export function DelayAnalysisPanel({
 
         setTiaResult({
           status: "completed",
+          scheduleSource: result.schedule_source ?? null,
           baselineFinish: result.baseline_finish ?? null,
           impactedFinish: result.impacted_finish ?? null,
           totalEmployerDelay: result.total_employer_delay ?? 0,

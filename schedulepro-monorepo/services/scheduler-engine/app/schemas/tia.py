@@ -1,12 +1,21 @@
 from __future__ import annotations
 
-from pydantic import BaseModel
+from typing import Literal
+
+from pydantic import BaseModel, model_validator
 
 
 class RunTiaRequest(BaseModel):
     project_id: str
     baseline_id: str | None = None
     delay_event_ids: list[str] | None = None
+    use_current_schedule: bool = False
+
+    @model_validator(mode="after")
+    def validate_schedule_source(self) -> RunTiaRequest:
+        if self.use_current_schedule and self.baseline_id is not None:
+            raise ValueError("Choose either a baseline or the current schedule")
+        return self
 
 
 class ActivityImpact(BaseModel):
@@ -125,6 +134,7 @@ class ActivityShift(BaseModel):
 class RunTiaResponse(BaseModel):
     project_id: str
     status: str
+    schedule_source: Literal["baseline", "current"] | None = None
     baseline_finish: str | None = None
     impacted_finish: str | None = None
     total_employer_delay: int = 0

@@ -1,5 +1,7 @@
 "use server";
 
+import { postToSchedulingEngine } from "../../../../../lib/scheduling-engine";
+
 const ENGINE_URL = process.env.SCHEDULER_ENGINE_URL ?? "http://localhost:8000";
 
 // Shape of the Python engine's POST /tia/run response. Field names are
@@ -13,6 +15,7 @@ const ENGINE_URL = process.env.SCHEDULER_ENGINE_URL ?? "http://localhost:8000";
 // fields here is a strict improvement without weakening anything else.
 export interface TiaEngineResponse {
   status: string;
+  schedule_source?: "baseline" | "current" | null;
   errors?: string[];
   warnings?: string[];
   baseline_finish?: string | null;
@@ -45,7 +48,9 @@ export async function runTiaAction(input: {
     project_id: input.projectId,
     delay_event_ids: input.delayEventIds,
   };
-  if (input.baselineId) {
+  if (input.baselineId === "__CURRENT__") {
+    body.use_current_schedule = true;
+  } else if (input.baselineId) {
     body.baseline_id = input.baselineId;
   }
 
@@ -53,7 +58,19 @@ export async function runTiaAction(input: {
   // many events can take a while — 180s gives the engine plenty of room
   // while still failing fast (with a readable message) instead of hanging
   // the request indefinitely if the engine is stuck.
-  return callEngine<TiaEngineResponse>("/tia/run", body, 180_000);
+  try {
+    const res = await postToSchedulingEngine("/tia/run", body as { project_id: string; baseline_id?: string; delay_event_ids: string[]; use_current_schedule?: boolean }, 180_000);
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      return { ok: false, error: `engine /tia/run returned ${res.status}${text ? `: ${text.slice(0, 200)}` : ""}` };
+    }
+    return { ok: true, data: (await res.json()) as TiaEngineResponse };
+  } catch (e) {
+    const msg = e instanceof Error && e.name === "TimeoutError"
+      ? "engine /tia/run timed out after 180s"
+      : e instanceof Error ? e.message : String(e);
+    return { ok: false, error: msg };
+  }
 }
 
 // Proxy the scope/suggest/enhance AI calls through the server so they hit the
