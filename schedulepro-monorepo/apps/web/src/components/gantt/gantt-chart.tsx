@@ -54,6 +54,14 @@ const MILESTONE_SIZE = 14;
 // dpr downscale below both key off this value to stay in bounds, so it must
 // be the *real* limit, not the 32000 it used to claim was "safe".
 const MAX_CANVAS_DIM = 16384;
+// Browsers ALSO cap total canvas area, independently of the per-dimension
+// limit — a canvas can be under 16384 on both axes and still refuse to
+// paint because width*height is too large. 16384^2 is Chrome's/Firefox's
+// and modern desktop Safari's ceiling; we clamp the device backing store
+// under it so a wide+tall schedule downscales instead of vanishing.
+// (Older iOS Safari enforces a much lower ~16.7M area; schedules of many
+// hundreds of rows there would need row virtualization — see follow-up.)
+const MAX_CANVAS_AREA = 268_435_456;
 
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
@@ -119,6 +127,17 @@ export function GanttChart({
     activity: GanttActivity;
   } | null>(null);
 
+  // devicePixelRatio isn't available during SSR, so start at 1 (identical
+  // server/client first paint — no hydration mismatch) and settle to the
+  // real value on mount. Row compression below works in DEVICE pixels, so
+  // it needs this: on a retina display the backing store is 2x the CSS box,
+  // and without accounting for that the rows never actually compress —
+  // the whole canvas just gets downscaled below native resolution instead.
+  const [dpr, setDpr] = useState(1);
+  useEffect(() => {
+    setDpr(window.devicePixelRatio || 1);
+  }, []);
+
   // Sort activities by planned start
   const sorted = [...activities]
     .filter((a) => a.plannedStart)
@@ -129,17 +148,35 @@ export function GanttChart({
 
   const isEmpty = sorted.length === 0;
 
-  // Dynamic row height: compute to stay within canvas limits
-  const maxChartHeight = MAX_CANVAS_DIM - HEADER_HEIGHT;
-  const idealRowHeight = 36;
-  const ROW_HEIGHT = isEmpty ? idealRowHeight : Math.max(16, Math.min(idealRowHeight, Math.floor(maxChartHeight / sorted.length)));
-  const BAR_HEIGHT = Math.max(10, ROW_HEIGHT - 8);
-  const BAR_Y_OFFSET = (ROW_HEIGHT - BAR_HEIGHT) / 2;
-
-  // Build baseline lookup by id (for baseline overlay rendering)
+  // Build baseline lookup by id (for baseline overlay rendering). Computed
+  // before the row geometry below, which needs to know whether a ghost bar
+  // has to share the row.
   const baselineMap = new Map<string, GanttActivity>();
   (baselineActivities ?? []).forEach((b) => baselineMap.set(b.id, b));
   const hasBaseline = baselineMap.size > 0;
+
+  // Dynamic row height: compress rows so the DEVICE canvas stays within the
+  // per-dimension cap. The budget is MAX_CANVAS_DIM / dpr because the
+  // backing store is logical * dpr — on retina, half the logical budget.
+  // Compressing here (rather than letting the dpr clamp downscale) keeps the
+  // chart at native resolution as long as the rows still fit.
+  const maxChartHeight = Math.floor(MAX_CANVAS_DIM / dpr) - HEADER_HEIGHT;
+  const idealRowHeight = 36;
+  const ROW_HEIGHT = isEmpty ? idealRowHeight : Math.max(16, Math.min(idealRowHeight, Math.floor(maxChartHeight / sorted.length)));
+
+  // Bar geometry within a row. In baseline-comparison mode a thin ghost bar
+  // sits in a top band and the activity bar drops below it; both are clamped
+  // to fit inside ROW_HEIGHT even at the compressed 16px floor, so nothing
+  // bleeds into the next row (the old fixed +4 push overflowed there).
+  const BASELINE_BAND = hasBaseline
+    ? Math.min(6, Math.max(3, Math.round(ROW_HEIGHT * 0.3)))
+    : 0;
+  const BAR_HEIGHT = BASELINE_BAND
+    ? Math.max(6, ROW_HEIGHT - BASELINE_BAND - 4)
+    : Math.max(10, ROW_HEIGHT - 8);
+  const BAR_Y_OFFSET = BASELINE_BAND
+    ? BASELINE_BAND + 2
+    : (ROW_HEIGHT - BAR_HEIGHT) / 2;
 
   // Timeline bounds (use defaults when empty to keep hooks stable).
   // When baseline is present, ensure timeline spans BOTH sets so slipped
@@ -205,16 +242,21 @@ export function GanttChart({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    // Cap canvas dimensions to browser limits
-    const rawDpr = window.devicePixelRatio || 1;
-    const dpr = (totalHeight * rawDpr > MAX_CANVAS_DIM || totalWidth * rawDpr > MAX_CANVAS_DIM)
-      ? Math.min(rawDpr, MAX_CANVAS_DIM / Math.max(totalHeight, totalWidth))
-      : rawDpr;
-    canvas.width = Math.floor(totalWidth * dpr);
-    canvas.height = Math.floor(totalHeight * dpr);
+    // Clamp the backing-store scale so it clears the browser's canvas limits
+    // on BOTH axes AND total area. Row compression above already keeps the
+    // logical height in range; this is the backstop for width (long
+    // timelines) and area (wide + tall), and for the residual when
+    // compression bottomed out at the 16px floor. Downscale beats blank.
+    const maxScaleForDim = MAX_CANVAS_DIM / Math.max(totalWidth, totalHeight);
+    const maxScaleForArea = Math.sqrt(
+      MAX_CANVAS_AREA / (totalWidth * totalHeight)
+    );
+    const scale = Math.min(dpr, maxScaleForDim, maxScaleForArea);
+    canvas.width = Math.floor(totalWidth * scale);
+    canvas.height = Math.floor(totalHeight * scale);
     canvas.style.width = `${totalWidth}px`;
     canvas.style.height = `${totalHeight}px`;
-    ctx.scale(dpr, dpr);
+    ctx.scale(scale, scale);
 
     // Clear
     ctx.fillStyle = "#f8fafc";
@@ -396,8 +438,10 @@ export function GanttChart({
         );
         const bx = LABEL_WIDTH + baseStartDay * DAY_WIDTH;
         const bBarWidth = Math.max(base.duration * DAY_WIDTH, 4);
-        const bY = HEADER_HEIGHT + i * ROW_HEIGHT + BAR_Y_OFFSET - 2;
-        const bH = 5;
+        // Ghost sits in the reserved top band (BASELINE_BAND); the activity
+        // bar lands below it at BAR_Y_OFFSET. Both fit inside the row.
+        const bY = HEADER_HEIGHT + i * ROW_HEIGHT + 1;
+        const bH = BASELINE_BAND;
         // Solid charcoal fill for baseline so it's clearly visible
         ctx.fillStyle = "#0f172a";
         ctx.globalAlpha = 0.85;
@@ -416,13 +460,9 @@ export function GanttChart({
 
     // ── Activity bars ──
     sorted.forEach((activity, i) => {
-      // When baseline is shown, push the main bar down so the baseline ghost
-      // bar above it remains visible.
-      const y =
-        HEADER_HEIGHT +
-        i * ROW_HEIGHT +
-        BAR_Y_OFFSET +
-        (hasBaseline ? 4 : 0);
+      // BAR_Y_OFFSET already drops the bar below the baseline band when one
+      // is shown, so the row layout is identical to the hover hit-test below.
+      const y = HEADER_HEIGHT + i * ROW_HEIGHT + BAR_Y_OFFSET;
       const startDay = daysBetween(timelineStart, toDate(activity.plannedStart!));
       const x = LABEL_WIDTH + startDay * DAY_WIDTH;
 
@@ -550,7 +590,29 @@ export function GanttChart({
       ctx.closePath();
       ctx.fill();
     });
-  }, [sorted, dependencies, totalWidth, totalHeight, isEmpty, hasBaseline, baselineMap]);
+    // Depend on the derived scalars the draw actually reads (ROW_HEIGHT,
+    // bar geometry, timeline, dpr) — not just `sorted`/`baselineMap`. Those
+    // two are fresh refs each render today, which is the *only* reason the
+    // redraw currently fires when the timeline or row height changes; listing
+    // the real inputs means a future memoization of them can't freeze the
+    // canvas at a stale layout.
+  }, [
+    sorted,
+    dependencies,
+    totalWidth,
+    totalHeight,
+    ROW_HEIGHT,
+    BAR_HEIGHT,
+    BAR_Y_OFFSET,
+    BASELINE_BAND,
+    timelineStart.getTime(),
+    totalDays,
+    todayX,
+    isEmpty,
+    hasBaseline,
+    baselineMap,
+    dpr,
+  ]);
 
   // Empty state — rendered after all hooks to satisfy Rules of Hooks
   if (isEmpty) {
@@ -570,16 +632,35 @@ export function GanttChart({
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
 
-    // Check if hovering over a bar
+    // Hit-test each row. Geometry mirrors the draw exactly (same y from
+    // BAR_Y_OFFSET, same milestone-diamond shape), so the hover region lines
+    // up with what's painted — including when a baseline shifts the bar down.
     for (let i = 0; i < sorted.length; i++) {
       const activity = sorted[i];
       if (!activity.plannedStart) continue;
       const startDay = daysBetween(timelineStart, toDate(activity.plannedStart));
       const x = LABEL_WIDTH + startDay * DAY_WIDTH;
       const y = HEADER_HEIGHT + i * ROW_HEIGHT + BAR_Y_OFFSET;
-      const barWidth = Math.max(activity.duration * DAY_WIDTH, 8);
 
-      if (mx >= x && mx <= x + barWidth && my >= y && my <= y + BAR_HEIGHT) {
+      let hit: boolean;
+      if (activity.duration === 0) {
+        // Milestone: diamond centered at (x, y + BAR_HEIGHT/2). Test its
+        // bounding box (± MILESTONE_SIZE/2 on both axes) — the old bar-only
+        // rect missed the diamond's left half and its points entirely.
+        const cx = x;
+        const cy = y + BAR_HEIGHT / 2;
+        const half = MILESTONE_SIZE / 2;
+        hit =
+          mx >= cx - half &&
+          mx <= cx + half &&
+          my >= cy - half &&
+          my <= cy + half;
+      } else {
+        const barWidth = Math.max(activity.duration * DAY_WIDTH, 8);
+        hit = mx >= x && mx <= x + barWidth && my >= y && my <= y + BAR_HEIGHT;
+      }
+
+      if (hit) {
         setTooltip({ x: e.clientX, y: e.clientY, activity });
         return;
       }
