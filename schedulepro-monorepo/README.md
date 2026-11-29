@@ -60,17 +60,9 @@ The trusted proxy must strip incoming `X-Scheduler-Access` headers and add
 its own with this secret on web and API requests only for users allowed to
 run schedules. The app currently has a shared demo identity.
 
-Apply the Prisma schema update with the existing `corepack pnpm db:push`
-workflow. New baselines store a full schedule snapshot for Time Impact
-Analysis. For an older baseline without a snapshot, select **Use current
-schedule** in Delay Events to analyze the live schedule.
+Apply the Prisma schema update with the existing `corepack pnpm db:push` workflow. New baselines also store a full schedule snapshot (`Baseline.scheduleSnapshot`). Time Impact Analysis does not read it yet: a baseline run overlays the baseline's durations on the live network and re-derives the dates as-planned. Select the current schedule in Delay Events to analyze the live schedule.
 
-The container serves Postgres schedules by default. To enable legacy compute
-set `SCHEDULER_ENGINE_ENABLE_LEGACY=true` and call the engine directly with
-its server credential. For a custom container, provide the legacy source tree
-and SQLite database via `LEGACY_PROJECT_ROOT` and `LEGACY_DATABASE_PATH` and
-install the legacy engine's Python dependencies. A local checkout can find
-the source and database in the repository root automatically.
+The container serves Postgres schedules by default. CPM and TIA always run on the Postgres engine; numeric legacy project ids are rejected with HTTP 400. Legacy compute remains for Monte Carlo, optioneering, resource leveling and the optimizer only: set `SCHEDULER_ENGINE_ENABLE_LEGACY=true` and call the engine directly with its server credential. For a custom container, provide the legacy source tree and SQLite database via `LEGACY_PROJECT_ROOT` and `LEGACY_DATABASE_PATH` and install the legacy engine's Python dependencies.
 
 If you specifically want hot reload for the Python service, use:
 

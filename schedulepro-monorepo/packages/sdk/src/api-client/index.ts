@@ -202,6 +202,7 @@ export class ApiClient {
       inProgressCount: number;
       notStartedCount: number;
       percentComplete: number;
+      projectFinish: string | null;
     }>(`/activities/stats?projectId=${projectId}`);
   }
 

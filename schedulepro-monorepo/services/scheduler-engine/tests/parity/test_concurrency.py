@@ -213,3 +213,86 @@ def test_validate_events_empty_list():
     valid, warnings = _validate_events([])
     assert valid == []
     assert warnings == []
+
+
+def test_validate_events_skips_rejected_with_warning():
+    # A rejected event is one the team explicitly threw out — it must not
+    # contribute to the EOT. DRAFT and APPROVED both stay (running a TIA
+    # on drafts is the point), as do events with no status key at all.
+    events = [
+        {**_event("Draft", date(2026, 1, 1), 5), "status": "DRAFT"},
+        {**_event("Thrown out", date(2026, 1, 1), 5), "status": "REJECTED"},
+        {**_event("Approved", date(2026, 1, 1), 5), "status": "APPROVED"},
+        _event("No status", date(2026, 1, 1), 5),
+    ]
+    valid, warnings = _validate_events(events)
+    assert [e["name"] for e in valid] == ["Draft", "Approved", "No status"]
+    assert len(warnings) == 1
+    assert "Thrown out" in warnings[0]
+    assert "REJECTED" in warnings[0]
+
+
+# ── working-day spans (opt-in) ────────────────────────────────────────
+
+
+def test_detect_concurrency_working_days_vs_calendar_days():
+    """A weekend between two events hides their overlap in calendar days.
+
+    A delay's duration is working days like any other duration, so the
+    span helper can walk it through a calendar. Without a cache the
+    helpers keep their historical calendar-day arithmetic; with one, the
+    Friday event still runs on the Monday and the overlap shows up.
+    """
+    # Local import mirrors run_tia_postgres, which builds the cache the
+    # same way from the project's calendar dicts.
+    from app.services.inmemory_cpm import InMemoryCalCache
+
+    cache = InMemoryCalCache(
+        [{"id": "wd", "workDays": 31, "isDefault": True, "exceptions": []}]
+    )
+    events = [
+        _event("A", date(2026, 1, 2), 2),  # Fri; Mon–Fri working end = Tue Jan 6
+        _event("B", date(2026, 1, 5), 1),  # Mon
+    ]
+
+    # Calendar days: A occupies [Jan 2, Jan 4) — B starts after it ends.
+    assert _detect_concurrency(events, 0) == []
+    assert _detect_concurrency(events, 1) == []
+
+    # Working days: A occupies [Jan 2, Jan 6) — B runs inside it.
+    assert _detect_concurrency(events, 0, cal_cache=cache) == ["B"]
+    assert _detect_concurrency(events, 1, cal_cache=cache) == ["A"]
+
+    # Same pair through the entitlement classifier: the contractor is
+    # only shielded (concurrent employer delay) under working days.
+    events[0]["responsibility"] = "EMPLOYER"
+    events[1]["responsibility"] = "CONTRACTOR"
+    _, concurrent_employer, _ = _classify_entitlement(events, 1, impact_days=1)
+    assert concurrent_employer is False
+    _, concurrent_employer_wd, note = _classify_entitlement(
+        events, 1, impact_days=1, cal_cache=cache
+    )
+    assert concurrent_employer_wd is True
+    assert "not liable for LDs" in note
+
+
+def test_nonworking_event_starts_overlap_on_first_working_day():
+    from app.services.inmemory_cpm import InMemoryCalCache
+    cache = InMemoryCalCache([{
+        "id": "wd", "workDays": 31, "isDefault": True,
+        "exceptions": [{"date": date(2026, 1, 13), "isWorking": False}],
+    }])
+    for start, working_start, following in [
+        (date(2026, 1, 10), date(2026, 1, 12), date(2026, 1, 14)),
+        (date(2026, 1, 13), date(2026, 1, 14), date(2026, 1, 15)),
+    ]:
+        events = [
+            _event("Employer", start, 1, "EMPLOYER"),
+            _event("Contractor", working_start, 1, "CONTRACTOR"),
+            _event("Following", following, 1),
+        ]
+        assert _detect_concurrency(events, 0, cal_cache=cache) == ["Contractor"]
+        assert _detect_concurrency(events, 1, cal_cache=cache) == ["Employer"]
+        assert _detect_concurrency(events, 2, cal_cache=cache) == []
+        eot, concurrent, note = _classify_entitlement(events, 1, 1, cal_cache=cache)
+        assert eot == 0 and concurrent and "not liable for LDs" in note

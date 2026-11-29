@@ -115,6 +115,11 @@ export function ActivitiesTable({
   const searchTimeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{
+    activityId: string;
+    actualStart?: string;
+    actualFinish?: string;
+  } | null>(null);
   const [rescheduling, setRescheduling] = useState(false);
   const [editedFields, setEditedFields] = useState<Record<string, Partial<ActivityRow>>>({});
 
@@ -232,6 +237,7 @@ export function ActivitiesTable({
   // ── Edit field in detail panel ──
 
   function editField(id: string, field: string, value: unknown) {
+    setFieldErrors(null);
     setEditedFields((prev) => ({
       ...prev,
       [id]: { ...prev[id], [field]: value },
@@ -249,21 +255,86 @@ export function ActivitiesTable({
     const edits = editedFields[id];
     if (!edits) return;
 
+    // Auto-set status based on progress
+    const updates = { ...edits } as Record<string, unknown>;
+    if (updates.percentComplete !== undefined) {
+      const pct = updates.percentComplete as number;
+      if (pct >= 100) updates.status = "complete";
+      else if (pct > 0) updates.status = "in_progress";
+    }
+    if (updates.actualFinish && updates.actualFinish !== null) {
+      updates.status = "complete";
+      updates.percentComplete = 100;
+    }
+
+    // Status/progress must agree with actual dates — the engine reads
+    // completion only from actualStart/actualFinish. Never invent dates.
+    const current = activities.find((x) => x.id === id);
+    let status = (updates.status ?? current?.status) as string | undefined;
+    const pct = (updates.percentComplete ?? current?.percentComplete ?? 0) as number;
+    const actualStart = (updates.actualStart !== undefined ? updates.actualStart : current?.actualStart) as
+      | string
+      | null
+      | undefined;
+    const actualFinish = (updates.actualFinish !== undefined ? updates.actualFinish : current?.actualFinish) as
+      | string
+      | null
+      | undefined;
+    // Status derived from a date the user entered; no date is invented.
+    if (edits.actualStart && edits.status === undefined && !actualFinish && status === "not_started") {
+      updates.status = "in_progress";
+      status = "in_progress";
+    }
+    const isComplete = status === "complete" || pct >= 100;
+    const isInProgress = !isComplete && (status === "in_progress" || pct > 0);
+    const errs: { activityId: string; actualStart?: string; actualFinish?: string } = { activityId: id };
+    if (actualFinish && !actualStart) {
+      errs.actualStart = "Enter an actual start date — an actual finish cannot be recorded without one.";
+    } else if (actualFinish && actualStart && actualFinish < actualStart) {
+      errs.actualFinish = "Actual finish cannot be earlier than the actual start.";
+    }
+    if (isComplete) {
+      if (status === "in_progress" && edits.status === "in_progress") {
+        errs.actualFinish = "Lower % complete below 100 to mark this activity in progress.";
+      }
+      if (!actualStart && !errs.actualStart) {
+        errs.actualStart =
+          "Enter an actual start date to mark this activity complete — the schedule engine reads completion from actual dates.";
+      }
+      if (!actualFinish && !errs.actualFinish) {
+        errs.actualFinish =
+          "Enter an actual finish date to mark this activity complete — the schedule engine reads completion from actual dates.";
+      }
+    } else if (isInProgress) {
+      if (!actualStart && !errs.actualStart) {
+        errs.actualStart =
+          "Enter an actual start date to mark this activity in progress — the schedule engine reads progress from actual dates.";
+      }
+      if (actualFinish && !errs.actualFinish) {
+        errs.actualFinish =
+          "An in-progress activity cannot have an actual finish — clear it or mark the activity complete.";
+      }
+    }
+    if (
+      ((!isComplete && !isInProgress) || (status === "not_started" && edits.status === "not_started")) &&
+      (actualStart || actualFinish) &&
+      !errs.actualStart
+    ) {
+      errs.actualStart = "A not-started activity cannot have actual dates. Clear them or change the status.";
+    }
+    const hasErrors = Boolean(errs.actualStart || errs.actualFinish);
+    const touchesProgress = ["status", "percentComplete", "actualStart", "actualFinish"].some((k) => k in edits);
+    if (hasErrors && touchesProgress) {
+      setFieldErrors(errs);
+      setSaveMsg("Error: status/progress must agree with actual dates");
+      return;
+    }
+    // An unrelated edit on an already-inconsistent row still saves; the problem stays visible.
+    setFieldErrors(hasErrors ? errs : null);
+
     setSaving(true);
     setSaveMsg(null);
     try {
-      // Auto-set status based on progress
-      const updates = { ...edits } as Record<string, unknown>;
-      if (updates.percentComplete !== undefined) {
-        const pct = updates.percentComplete as number;
-        if (pct >= 100) updates.status = "complete";
-        else if (pct > 0) updates.status = "in_progress";
-      }
-      if (updates.actualFinish && updates.actualFinish !== null) {
-        updates.status = "complete";
-        updates.percentComplete = 100;
-      }
-
       const updated = await updateActivityAction(id, updates);
       setActivities((prev) => prev.map((a) => (a.id === id ? { ...a, ...updated } : a)));
       setEditedFields((prev) => {
@@ -271,8 +342,8 @@ export function ActivitiesTable({
         delete next[id];
         return next;
       });
-      setSaveMsg("Saved");
-      setTimeout(() => setSaveMsg(null), 2000);
+      setSaveMsg(hasErrors ? "Saved. Status and actual dates still disagree; see Actual Dates." : "Saved");
+      setTimeout(() => setSaveMsg(null), hasErrors ? 6000 : 2000);
     } catch (e) {
       setSaveMsg(`Error: ${e instanceof Error ? e.message : "Failed"}`);
     } finally {
@@ -563,8 +634,8 @@ export function ActivitiesTable({
                 <th style={{ whiteSpace: "nowrap" }}>Act Start</th>
                 <th style={{ whiteSpace: "nowrap" }}>Act Finish</th>
                 <th>Risk</th>
-                {showVariance && <th style={{ whiteSpace: "nowrap", color: "#7c3aed" }}>Start Slip</th>}
-                {showVariance && <th style={{ whiteSpace: "nowrap", color: "#7c3aed" }}>Finish Slip</th>}
+                {showVariance && <th title="Baseline variance in calendar days" style={{ whiteSpace: "nowrap", color: "#7c3aed" }}>Start Slip (cal. days)</th>}
+                {showVariance && <th title="Baseline variance in calendar days" style={{ whiteSpace: "nowrap", color: "#7c3aed" }}>Finish Slip (cal. days)</th>}
               </tr>
             </thead>
             <tbody>
@@ -713,6 +784,7 @@ export function ActivitiesTable({
           onClose={() => setSelectedId(null)}
           saving={saving}
           hasEdits={!!editedFields[selected.id]}
+          errors={fieldErrors?.activityId === selected.id ? fieldErrors : null}
         />
       )}
     </div>
@@ -738,6 +810,7 @@ function ActivityDetailPanel({
   onClose,
   saving,
   hasEdits,
+  errors,
 }: {
   projectId: string;
   activity: ActivityRow;
@@ -746,6 +819,7 @@ function ActivityDetailPanel({
   onClose: () => void;
   saving: boolean;
   hasEdits: boolean;
+  errors: { actualStart?: string; actualFinish?: string } | null;
 }) {
   const risk = floatRisk(a.totalFloat);
   const [predecessors, setPredecessors] = useState<RelationRow[]>([]);
@@ -942,6 +1016,7 @@ function ActivityDetailPanel({
           onChange={(e) => onEdit("actualStart", e.target.value || null)}
           style={inputStyle}
         />
+        {errors?.actualStart && <FieldError message={errors.actualStart} />}
       </FieldGroup>
 
       <FieldGroup label="Actual Finish">
@@ -951,6 +1026,7 @@ function ActivityDetailPanel({
           onChange={(e) => onEdit("actualFinish", e.target.value || null)}
           style={inputStyle}
         />
+        {errors?.actualFinish && <FieldError message={errors.actualFinish} />}
       </FieldGroup>
 
       {/* Forecast / Duration */}
@@ -1161,6 +1237,17 @@ function SectionHeader({ title }: { title: string }) {
       }}
     >
       {title}
+    </div>
+  );
+}
+
+function FieldError({ message }: { message: string }) {
+  return (
+    <div
+      role="alert"
+      style={{ fontSize: "0.78rem", color: "#dc2626", fontWeight: 600, marginTop: "0.25rem" }}
+    >
+      {message}
     </div>
   );
 }

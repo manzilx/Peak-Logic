@@ -4,6 +4,7 @@ import { timingSafeEqual } from "node:crypto";
 import { headers } from "next/headers";
 
 import { SCHEDULER_ENGINE_URL } from "./ai/config";
+import type { ActionResult, TiaRunRequest } from "./engine/tia";
 
 async function requireSchedulingAccess() {
   if (process.env.SCHEDULER_LOCAL_ACCESS === "true") return;
@@ -20,9 +21,15 @@ async function requireSchedulingAccess() {
   }
 }
 
+// Forwards only the access header the incoming request carried; never minted.
+export async function schedulerAccessHeaders(): Promise<Record<string, string>> {
+  const value = (await headers()).get("x-scheduler-access");
+  return value ? { "X-Scheduler-Access": value } : {};
+}
+
 export async function postToSchedulingEngine(
   path: "/cpm/run" | "/tia/run",
-  payload: { project_id: string; baseline_id?: string; delay_event_ids?: string[]; use_current_schedule?: boolean },
+  payload: TiaRunRequest,
   timeoutMs?: number
 ) {
   await requireSchedulingAccess();
@@ -43,4 +50,33 @@ export async function postToSchedulingEngine(
     },
     body: JSON.stringify(payload),
   });
+}
+
+// Never throws: Next redacts thrown messages from server actions in
+// production, so failures come back as a discriminated union instead.
+export async function callSchedulingEngine<T>(
+  path: "/cpm/run" | "/tia/run",
+  payload: TiaRunRequest,
+  timeoutMs?: number
+): Promise<ActionResult<T>> {
+  try {
+    const res = await postToSchedulingEngine(path, payload, timeoutMs);
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      console.error(`[engine ${path}] ${res.status}: ${text.slice(0, 500)}`);
+      return {
+        ok: false,
+        error: `engine ${path} returned ${res.status}${text ? `: ${text.slice(0, 200)}` : ""}`,
+      };
+    }
+    return { ok: true, data: (await res.json()) as T };
+  } catch (e) {
+    if (e instanceof Error && e.name === "TimeoutError") {
+      return {
+        ok: false,
+        error: `engine ${path} timed out after ${(timeoutMs ?? 0) / 1000}s`,
+      };
+    }
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
 }

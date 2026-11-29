@@ -340,6 +340,7 @@ model ImportJob {
   fileUrl      String
   activitiesCreated Int        @default(0)
   errorLog     String?
+  summary      Json?
   startedAt    DateTime?
   finishedAt   DateTime?
   createdAt    DateTime        @default(now())

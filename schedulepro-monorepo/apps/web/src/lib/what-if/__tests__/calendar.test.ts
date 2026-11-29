@@ -1,10 +1,9 @@
 /**
  * Characterization tests for the working-day calendar utilities.
  *
- * These functions are the arithmetic foundation under the what-if
- * simulator and the in-browser CPM preview, and are written to mirror the
- * backend engine's working-day math (see calendar.ts header), but were
- * untested. This suite locks in the core, unambiguous behaviours:
+ * These functions are the arithmetic foundation under the web app's
+ * delay-window date math, and are written to mirror the backend engine's
+ * working-day math (see calendar.ts header), but were untested. This suite locks in the core, unambiguous behaviours:
  * bitmask→working-days, weekend/holiday/extra-work-day classification,
  * addWorkingDays (forward / backward / zero-snap / holiday skip /
  * degenerate fallback), signed workingDaysBetween, and snapToWorkingDay.
@@ -26,6 +25,9 @@ import {
   addWorkingDays,
   workingDaysBetween,
   snapToWorkingDay,
+  toLocalIso,
+  parseLocalIso,
+  addWorkingDaysIso,
   type WorkCalendar,
 } from "../calendar";
 
@@ -136,5 +138,38 @@ describe("snapToWorkingDay", () => {
   });
   it("leaves a working day unchanged", () => {
     assert.equal(isoOf(snapToWorkingDay(d("2026-01-05"), cc)), "2026-01-05");
+  });
+});
+
+describe("addWorkingDaysIso / toLocalIso / parseLocalIso", () => {
+  const MON_SAT: WorkCalendar = {
+    name: "Mon-Sat",
+    workDays: 63,
+    hoursPerDay: 8,
+    exceptions: [],
+  };
+  it("adds working days on a Mon–Sat calendar (start day not counted)", () => {
+    const cc = compileCalendar(MON_SAT);
+    assert.equal(addWorkingDaysIso("2026-01-05", 10, cc), "2026-01-16");
+  });
+  it("skips a holiday inside the span", () => {
+    const cc = compileCalendar({
+      ...MON_SAT,
+      exceptions: [{ date: "2026-01-08", isWorking: false }],
+    });
+    assert.equal(addWorkingDaysIso("2026-01-05", 10, cc), "2026-01-17");
+  });
+  it("defaults to the Mon–Sat DEFAULT_CALENDAR", () => {
+    assert.equal(addWorkingDaysIso("2026-01-05", 10), "2026-01-16");
+  });
+  it("round-trips toLocalIso(parseLocalIso(x))", () => {
+    for (const x of ["2026-01-05", "2026-03-08", "2026-12-31", "2024-02-29"]) {
+      assert.equal(toLocalIso(parseLocalIso(x)), x);
+    }
+  });
+  it("uses the date part of a full ISO timestamp", () => {
+    assert.equal(toLocalIso(parseLocalIso("2026-01-05T23:59:59.000Z")), "2026-01-05");
+    const cc = compileCalendar(MON_SAT);
+    assert.equal(addWorkingDaysIso("2026-01-05T23:59:59.000Z", 10, cc), "2026-01-16");
   });
 });

@@ -16,17 +16,14 @@ import {
   type ScheduleQualityResult,
 } from "../../app/(workspace)/projects/[projectId]/delay-analysis/actions";
 import {
-  simulateWhatIf,
-  simulateWhatIfIterative,
-  type SimActivity,
-  type SimDependency,
-} from "../../lib/what-if/simulator";
-import {
   DEFAULT_CALENDAR,
+  addWorkingDaysIso,
   compileCalendar,
-  workingDaysBetween,
+  toLocalIso,
+  type CompiledCalendar,
   type WorkCalendar,
 } from "../../lib/what-if/calendar";
+import { buildCriticalPathRows } from "../../lib/delay-analysis/critical-path-rows";
 
 // ── Types ────────────────────────────────────────────────────────
 
@@ -46,6 +43,42 @@ interface Activity {
   percentComplete?: number;
 }
 
+// Completion test shared by every "is this work finished?" decision in the
+// panel. Status is compared case-insensitively (the API returns lowercase
+// "complete") and a recorded actualFinish counts as complete on its own.
+function isActivityComplete(a: {
+  status?: string | null;
+  actualFinish?: string | null;
+}): boolean {
+  return (a.status ?? "").toUpperCase() === "COMPLETE" || !!a.actualFinish;
+}
+
+// Exclusive end of a delay window: the delay starts consuming its duration
+// on the first working day at/after `startDate` (same as the engine's
+// `_event_span`), and the result is the working day AFTER its last delay
+// day — i.e. the engine's half-open `[start, end)` end.
+function delayWindowEndIso(
+  startDate: string,
+  days: number,
+  cc: CompiledCalendar
+): string {
+  return addWorkingDaysIso(addWorkingDaysIso(startDate, 0, cc), days, cc);
+}
+
+// Last working day ON which a delay of `days` working days starting on
+// `startDate` is still running (inclusive end, for "S to E" labels).
+function delayLastDayIso(
+  startDate: string,
+  days: number,
+  cc: CompiledCalendar
+): string {
+  return addWorkingDaysIso(
+    addWorkingDaysIso(startDate, 0, cc),
+    Math.max(days - 1, 0),
+    cc
+  );
+}
+
 // Can the given activity physically be impacted by a delay starting on
 // `delayStart` and running for `delayDays` working days? An activity is
 // impactable iff its work window [start, finish] overlaps the delay window
@@ -55,7 +88,7 @@ interface Activity {
 //     was supposed to be done before the delay even began)
 //   - planned/early start is strictly after the delay window ends
 //     (work scheduled to begin after the suspension is over — the
-//     synthetic predecessor doesn't bind, TIA reports 0 rescheduled)
+//     window never overlaps it, TIA reports 0 rescheduled)
 //
 // If `delayStart` is empty, only the completed check applies. If
 // `delayDays` is 0 / unknown, only the "finish before start" check applies.
@@ -73,6 +106,8 @@ type NoImpactReason =
   | "in_progress_pinned"
   | "starts_after_window"
   | "finishes_before_window"
+  | "started_earlier"
+  | "no_working_days_lost"
   | "unknown";
 
 const NO_IMPACT_REASON_LABELS: Record<NoImpactReason, string> = {
@@ -81,10 +116,14 @@ const NO_IMPACT_REASON_LABELS: Record<NoImpactReason, string> = {
   float_absorbed: "had enough float to absorb the delay",
   complete: "already complete (pinned to actuals)",
   in_progress_pinned:
-    "in-progress and pinned (set Project.dataDate to allow rescheduling)",
+    "in progress and pinned at its actual start (no progress-derived data date applied to this run)",
   starts_after_window: "scheduled to start AFTER the delay window ends",
   finishes_before_window:
     "scheduled to finish BEFORE the delay window starts",
+  started_earlier:
+    "re-planned to start earlier around the delay window; finish unchanged",
+  no_working_days_lost:
+    "overlaps the delay window but lost no working day (already non-working or already suspended)",
   unknown: "unclassified",
 };
 
@@ -96,6 +135,8 @@ const NO_IMPACT_REASON_COLOR: Record<NoImpactReason, string> = {
   in_progress_pinned: "#9333ea",
   starts_after_window: "#dc2626",
   finishes_before_window: "#dc2626",
+  started_earlier: "#475569",
+  no_working_days_lost: "#475569",
   unknown: "#94a3b8",
 };
 
@@ -107,6 +148,8 @@ const NO_IMPACT_REASON_ORDER: ReadonlyArray<NoImpactReason> = [
   "in_progress_pinned",
   "starts_after_window",
   "finishes_before_window",
+  "started_earlier",
+  "no_working_days_lost",
   "float_absorbed",
   "moved_no_finish",
   "impacted_finish",
@@ -127,16 +170,15 @@ const NO_IMPACT_REASON_ORDER: ReadonlyArray<NoImpactReason> = [
 function classifyActivityAgainstDelay(
   a: Activity,
   delayStart: string,
-  delayDays: number
+  delayDays: number,
+  cc: CompiledCalendar
 ): NoImpactReason | "might_impact" | null {
-  const status = (a.status ?? "").toUpperCase();
-  if (status === "COMPLETE" || a.actualFinish) return "complete";
+  if (isActivityComplete(a)) return "complete";
   if (!delayStart || delayDays <= 0) return null;
 
-  // Working-day rough end of window — `addWorkingDays` (defined below
-  // in this file) walks the calendar properly. Lower in the file but
-  // accessible via hoisted `function` decls.
-  const windowEnd = addWorkingDays(delayStart, delayDays);
+  // Exclusive end of the delay window in the project calendar — same
+  // half-open span the engine uses for "starts_after_window".
+  const windowEnd = delayWindowEndIso(delayStart, delayDays, cc);
   const ds = delayStart.slice(0, 10);
   const we = windowEnd.slice(0, 10);
 
@@ -158,8 +200,7 @@ function isActivityImpactableBy(
   delayStart: string | null | undefined,
   delayDays?: number | null
 ): boolean {
-  if ((a.status ?? "").toUpperCase() === "COMPLETE") return false;
-  if (a.actualFinish) return false;
+  if (isActivityComplete(a)) return false;
   if (!delayStart) return true;
   const ds = delayStart.slice(0, 10);
   const finish = (a.earlyFinish ?? a.plannedStart ?? "").slice(0, 10);
@@ -182,14 +223,6 @@ function isActivityImpactableBy(
     }
   }
   return true;
-}
-
-interface Dependency {
-  id: string;
-  predecessorId: string;
-  successorId: string;
-  type: string;
-  lagDays: number;
 }
 
 interface DelayEvent {
@@ -223,7 +256,7 @@ interface BackendActivityImpact {
   // Categorisation produced by the Python TIA engine. One of:
   //   impacted_finish | moved_no_finish | float_absorbed | complete |
   //   in_progress_pinned | starts_after_window | finishes_before_window |
-  //   unknown
+  //   started_earlier | no_working_days_lost | unknown
   // Optional + defaults to "unknown" so older engine builds don't break.
   no_impact_reason?: string;
 }
@@ -252,6 +285,8 @@ interface DelayImpact {
   concurrent_with: string[];
   concurrency_note: string;
   narrative: string;
+  // Id of the stored delay event this impact was computed for.
+  delay_event_id: string;
   // Per-activity transparency: pre/post ES, moved days, pinned reason
   // for every affected activity. Optional — older engines won't return it.
   activity_impacts?: BackendActivityImpact[];
@@ -267,6 +302,8 @@ interface BackendActivityDates {
   id: string;
   early_start: string | null;
   early_finish: string | null;
+  // Total duration scheduled in that pass. Optional — older engines omit it.
+  duration?: number | null;
 }
 
 interface BackendActivityShift {
@@ -290,7 +327,7 @@ interface TiaResult {
   // date provenance. Optional — older engines omit these.
   warnings?: string[];
   dataDate?: string | null;
-  dataDateSource?: "project" | "derived_actuals" | "today" | null;
+  dataDateSource?: "derived_actuals" | "baseline_overlay" | "none" | null;
   // Authoritative critical-path sets and per-activity dates from the
   // backend CPM. Optional — absent if an older engine is deployed.
   baselineCriticalIds?: string[];
@@ -312,7 +349,6 @@ interface Props {
   projectId: string;
   apiBaseUrl: string;
   initialActivities: Activity[];
-  initialDependencies?: Dependency[];
   initialDelayEvents: DelayEvent[];
   /**
    * Latest schedule quality report fetched server-side. Drives the new
@@ -321,7 +357,7 @@ interface Props {
    */
   initialQualityReport?: ScheduleQualityReport | null;
   /**
-   * Project calendar used for working-day math in the what-if simulator.
+   * Project calendar used for the event form's delay-window date math.
    * When omitted the default Mon–Fri 8h calendar is used.
    */
   calendar?: WorkCalendar;
@@ -544,31 +580,17 @@ const DELAY_EVENT_TEMPLATES: DelayTemplate[] = [
   { name: "Custom Event", category: "other", responsibility: "employer", delayType: "duration_extension", keywords: [] },
 ];
 
-function addWorkingDays(startDate: string, days: number): string {
-  if (!startDate || days < 1) return startDate;
-  const d = new Date(startDate + "T00:00:00");
-  let added = 0;
-  while (added < days) {
-    d.setDate(d.getDate() + 1);
-    const dow = d.getDay();
-    if (dow !== 0 && dow !== 6) added++;
-  }
-  return d.toISOString().slice(0, 10);
-}
-
 // ── Component ────────────────────────────────────────────────────
 
 export function DelayAnalysisPanel({
   projectId,
   apiBaseUrl,
   initialActivities,
-  initialDependencies,
   initialDelayEvents,
   initialQualityReport,
   calendar,
 }: Props) {
   const [activities] = useState(initialActivities);
-  const [dependencies] = useState<Dependency[]>(initialDependencies ?? []);
   const [delayEvents, setDelayEvents] = useState(initialDelayEvents);
 
   // Pre-submit no-impact guard. When the user clicks "Create Delay
@@ -604,13 +626,13 @@ export function DelayAnalysisPanel({
   // Skip the gate for the next runTia call (set when user clicks "Run TIA
   // Anyway" so the actual run isn't intercepted again).
   const [bypassGateOnce, setBypassGateOnce] = useState(false);
-  // Project calendar drives working-day math for the in-browser CPM preview
-  // so results match the backend engine for non-7-day calendars.
   const workCalendar: WorkCalendar = calendar ?? DEFAULT_CALENDAR;
-  // Which delay events are stacked in the baseline-vs-scenario Gantt preview.
-  // Multi-select: every selected event's changes are applied to the same
-  // baseline and a single combined scenario CPM is computed.
-  const [ganttEventIds, setGanttEventIds] = useState<string[]>([]);
+  // Compiled once for the panel's own working-day date math (delay window
+  // ends in the event form).
+  const compiledCalendar = useMemo(
+    () => compileCalendar(workCalendar),
+    [workCalendar]
+  );
   // Hover state for the custom (non-native) tooltip on Gantt rows/bars.
   const [ganttHover, setGanttHover] = useState<{
     x: number;
@@ -619,6 +641,9 @@ export function DelayAnalysisPanel({
   } | null>(null);
   const [tiaResult, setTiaResult] = useState<TiaResult | null>(null);
   const [isRunningTia, setIsRunningTia] = useState(false);
+  // Error from the last runTia attempt, shown in the Critical Path Impact
+  // body with a Retry button. Cleared at run start and by clearTiaResult.
+  const [tiaRunError, setTiaRunError] = useState<string | null>(null);
   const [aiEnhancement, setAiEnhancement] = useState<AiEnhancement | null>(null);
   const [isEnhancing, setIsEnhancing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -707,454 +732,55 @@ export function DelayAnalysisPanel({
   const [scopeReasoning, setScopeReasoning] = useState("");
   const [scopeError, setScopeError] = useState<string | null>(null);
 
-  // ── Simulator setup for baseline-vs-scenario Gantt ──
-  // Convert DB activities to SimActivity shape (used by both simulator and Gantt)
-  const baselineSimActivities: SimActivity[] = useMemo(
-    () =>
-      activities.map((a) => ({
-        id: a.id,
-        code: a.code,
-        name: a.name,
-        duration: a.duration,
-        plannedStart: a.plannedStart ?? a.earlyStart ?? null,
-        earlyStart: a.earlyStart ?? null,
-        earlyFinish: a.earlyFinish ?? null,
-        actualStart: a.actualStart ?? null,
-        actualFinish: a.actualFinish ?? null,
-        totalFloat: a.totalFloat,
-        isCritical: a.isCritical,
-        status: a.status,
-        percentComplete: a.percentComplete ?? 0,
-      })),
-    [activities]
-  );
-
-  const simDependencies: SimDependency[] = useMemo(
-    () =>
-      dependencies.map((d) => ({
-        id: d.id,
-        predecessorId: d.predecessorId,
-        successorId: d.successorId,
-        type: d.type,
-        lagDays: d.lagDays,
-      })),
-    [dependencies]
-  );
-
-  // Baseline CPM pass (no changes) — used to identify the true baseline
-  // critical path independently of any stale DB isCritical flag.
-  const baselineCpm = useMemo(() => {
-    if (baselineSimActivities.length === 0) return null;
-    return simulateWhatIf(baselineSimActivities, simDependencies, [], {
-      calendar: workCalendar,
-    });
-  }, [baselineSimActivities, simDependencies, workCalendar]);
-
-  // Run the simulator iteratively for every currently-selected delay event
-  // (SCL Protocol methodology): each event is applied chronologically against
-  // the schedule produced by the previous event, not stacked into a single
-  // CPM pass. This matches the backend `run_tia_postgres` algorithm, so the
-  // Critical Path Impact preview agrees with the forensic Net EOT figure
-  // instead of diverging when events touch parallel paths or carry absolute
-  // `not_before` floors.
-  const ganttSimResult = useMemo(() => {
-    if (ganttEventIds.length === 0) return null;
-    const selected = delayEvents.filter((e) => ganttEventIds.includes(e.id));
-    if (selected.length === 0) return null;
-
-    const eventsForSim = selected
-      .filter(
-        (e) =>
-          (e.affectedActivityIds?.length ?? 0) > 0 && e.durationDays > 0
-      )
-      .map((e) => ({
-        id: e.id,
-        name: e.name,
-        delayType: e.delayType,
-        durationDays: e.durationDays,
-        startDate: e.startDate,
-        affectedActivityIds: e.affectedActivityIds,
-        responsibility: e.responsibility,
-      }));
-
-    if (eventsForSim.length === 0) return null;
-
-    const scenario = simulateWhatIfIterative(
-      baselineSimActivities,
-      simDependencies,
-      eventsForSim,
-      { calendar: workCalendar }
+  // ── Critical Path Impact data ──
+  // Activities named by the delay events the engine actually analysed
+  // (an event the engine skipped has no delay_impacts entry).
+  const directlyAffectedIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!tiaResult) return ids;
+    const analysed = new Set(
+      tiaResult.delayImpacts.map((d) => d.delay_event_id)
     );
-
-    // Responsibility lookup so we can compute a Net-EOT-equivalent slip
-    // (employer + neutral only) that mirrors the backend TIA methodology.
-    const respById = new Map(selected.map((e) => [e.id, e.responsibility]));
-    let netEotSlip = 0;
-    let contractorSlip = 0;
-    for (const impact of scenario.perEventImpacts) {
-      const resp = (respById.get(impact.eventId) ?? "").toLowerCase();
-      if (resp === "contractor") {
-        contractorSlip += Math.max(0, impact.impactDays);
-      } else {
-        netEotSlip += Math.max(0, impact.impactDays);
-      }
+    for (const ev of delayEvents) {
+      if (!analysed.has(ev.id)) continue;
+      ev.affectedActivityIds?.forEach((id) => ids.add(id));
     }
+    return ids;
+  }, [tiaResult, delayEvents]);
 
-    // Override originalCriticalIds with the true baseline critical path
-    // (simulator's own originalCriticalIds reads the stale DB isCritical flag)
-    return {
-      ...scenario,
-      originalCriticalIds:
-        baselineCpm?.criticalIds ?? scenario.originalCriticalIds,
-      netEotSlip,
-      contractorSlip,
-    };
-  }, [
-    ganttEventIds,
-    delayEvents,
-    baselineSimActivities,
-    simDependencies,
-    baselineCpm,
-    workCalendar,
-  ]);
-
-  // Build Gantt rows for the delay impact visual. Row set is the union of:
-  //   - baseline-critical activities (so the baseline critical path is visible)
-  //   - scenario-critical activities (so newly-critical activities are visible)
-  //   - directly-affected activities named by the delay event (so the user can
-  //     see the bar the delay is being applied to, even if it isn't critical)
-  //   - any activity whose start or duration changed between baseline and
-  //     scenario (so absorbed-by-float delays are still visible)
+  // Every row, bar, marker and figure on the Critical Path Impact tab is the
+  // engine's TIA result; without one there is nothing to draw.
   const ganttData = useMemo(() => {
-    if (!ganttSimResult) return null;
-
-    const {
-      activities: scenarioActivities,
-      criticalIds: simCriticalIds,
-      originalCriticalIds: simOriginalCriticalIds,
-    } = ganttSimResult;
-
-    // Prefer the backend's authoritative critical-path sets (and per-activity
-    // dates) when TIA has been run — this is the same CPM result that drives
-    // the Net EOT / Total Slip / Scenario Finish numbers. Falling back to
-    // the simulator's sets keeps the live preview working before TIA runs.
-    const backendHasCritSets =
-      tiaResult &&
-      tiaResult.baselineCriticalIds &&
-      tiaResult.impactedCriticalIds;
-    const originalCriticalIds = backendHasCritSets
-      ? new Set(tiaResult.baselineCriticalIds!)
-      : simOriginalCriticalIds;
-    const criticalIds = backendHasCritSets
-      ? new Set(tiaResult.impactedCriticalIds!)
-      : simCriticalIds;
-
-    const backendHasActDates =
-      tiaResult &&
-      (tiaResult.baselineActivityDates?.length ?? 0) > 0 &&
-      (tiaResult.impactedActivityDates?.length ?? 0) > 0;
-    const backendBaselineDates = backendHasActDates
-      ? new Map(
-          tiaResult!.baselineActivityDates!.map((d) => [d.id, d])
-        )
-      : null;
-    const backendImpactedDates = backendHasActDates
-      ? new Map(
-          tiaResult!.impactedActivityDates!.map((d) => [d.id, d])
-        )
-      : null;
-    // Backend's per-activity shifts in the activity's OWN calendar.
-    // Overrides the frontend's workingDaysBetween() which only knows about
-    // the project-level calendar — guarantees the per-row "+Nd" number
-    // uses the same calendar the CPM engine used, matching Net EOT.
-    const backendShifts =
-      tiaResult && (tiaResult.activityShifts?.length ?? 0) > 0
-        ? new Map(
-            tiaResult!.activityShifts!.map((s) => [s.id, s.shift_days])
-          )
-        : null;
-
-    // Compile the calendar once so per-row shiftDays is measured in WORKING
-    // days (to match the summary slip and the backend TIA report, which are
-    // all working-day based). A raw wallclock diff would mix calendar days
-    // into a panel that otherwise talks in working days and confuse users.
-    const cc = compileCalendar(workCalendar);
-
-    const scenarioById = new Map(scenarioActivities.map((a) => [a.id, a]));
-    // Use the baseline CPM forward-pass results for baseline bar positions so
-    // they line up with the scenario-side dates (both are CPM-computed). Fall
-    // back to the raw DB activities if the baseline CPM isn't available.
-    const baselineActs = baselineCpm?.activities ?? baselineSimActivities;
-    const baselineById = new Map(baselineActs.map((a) => [a.id, a]));
-
-    const toMs = (s: string | null): number | null =>
-      s ? new Date(s + "T00:00:00").getTime() : null;
-
-    // Directly-affected activity IDs — union across every selected delay event
-    const directlyAffected = new Set<string>();
-    for (const eid of ganttEventIds) {
-      const ev = delayEvents.find((e) => e.id === eid);
-      ev?.affectedActivityIds?.forEach((id) => directlyAffected.add(id));
-    }
-
-    type RowBar = {
-      startMs: number;
-      finishMs: number;
-      durationDays: number;
-    };
-    type Row = {
-      id: string;
-      code: string;
-      name: string;
-      baseline: RowBar | null;
-      scenario: RowBar | null;
-      status:
-        | "unchanged"
-        | "shifted"
-        | "newly-critical"
-        | "no-longer-critical"
-        | "affected";
-      shiftDays: number;
-      durationDelta: number;
-      onCriticalPath: boolean;
-      // Both flags preserved on the Row so the renderer can distinguish
-      // "was critical AND still critical" (the persistent critical path)
-      // from "newly critical" (new) or "no longer critical" (was).
-      wasCritical: boolean;
-      isCritical: boolean;
-      isDirectlyAffected: boolean;
-    };
-
-    // ── Chart filter (Critical Path Impact scope) ──
-    // Only render activities that are on the critical path in the baseline
-    // OR became critical in the scenario (newly-critical). Completed
-    // activities are excluded — their dates are historic facts and they
-    // can't be "on" the forward-looking critical path any more. This keeps
-    // the chart focused on the activities that actually drive the project
-    // finish after the delay cascade.
-    const unionIds = new Set<string>();
-    originalCriticalIds.forEach((id) => unionIds.add(id));
-    criticalIds.forEach((id) => unionIds.add(id));
-
-    const isCompleted = (act: SimActivity | undefined): boolean => {
-      if (!act) return false;
-      if ((act.status ?? "").toUpperCase() === "COMPLETE") return true;
-      // Fallback: Prisma-style enums or legacy values
-      if (act.actualStart && act.actualFinish) return true;
-      return false;
-    };
-
-    const rows: Row[] = [];
-    unionIds.forEach((id) => {
-      const baseAct = baselineById.get(id);
-      const scenAct = scenarioById.get(id);
-
-      // Drop completed activities — their bars would sit in the historic
-      // past and clutter the chart without adding critical-path insight.
-      if (isCompleted(baseAct) || isCompleted(scenAct)) return;
-
-      // Always render a baseline bar for every activity in the union, even if
-      // it's not on the baseline critical path. We want the user to see the
-      // shift on any visible row.
-      //
-      // Bar finish is derived from the simulator's `earlyFinish`, which the
-      // simulator computes via `addWorkingDays(start, duration)` against the
-      // project calendar. Using that instead of `start + duration*86400000`
-      // keeps the bars (and the summary Baseline/Scenario Finish dates)
-      // consistent with the working-day slip shown on every other metric.
-      // Pick the best date source for the baseline bar. Backend CPM dates
-      // are preferred (they match the headline numbers exactly); the
-      // simulator output is the fallback for pre-TIA preview.
-      let baseline: RowBar | null = null;
-      {
-        const bd = backendBaselineDates?.get(id);
-        const bdStart = bd ? toMs(bd.early_start) : null;
-        const bdFinish = bd ? toMs(bd.early_finish) : null;
-        const simStart = baseAct ? toMs(baseAct.plannedStart) : null;
-        const simFinish = baseAct ? toMs(baseAct.earlyFinish) : null;
-        const startMs = bdStart ?? simStart;
-        const finishMs =
-          bdFinish ??
-          simFinish ??
-          (startMs != null && baseAct
-            ? startMs + Math.max(baseAct.duration, 0) * 86400000
-            : null);
-        if (startMs != null && finishMs != null) {
-          baseline = {
-            startMs,
-            finishMs,
-            durationDays: baseAct?.duration ?? 0,
-          };
-        }
-      }
-
-      let scenario: RowBar | null = null;
-      {
-        const sd = backendImpactedDates?.get(id);
-        const sdStart = sd ? toMs(sd.early_start) : null;
-        const sdFinish = sd ? toMs(sd.early_finish) : null;
-        const simStart = scenAct ? toMs(scenAct.plannedStart) : null;
-        const simFinish = scenAct ? toMs(scenAct.earlyFinish) : null;
-        const startMs = sdStart ?? simStart;
-        const finishMs =
-          sdFinish ??
-          simFinish ??
-          (startMs != null && scenAct
-            ? startMs + Math.max(scenAct.duration, 0) * 86400000
-            : null);
-        if (startMs != null && finishMs != null) {
-          scenario = {
-            startMs,
-            finishMs,
-            durationDays: scenAct?.duration ?? 0,
-          };
-        }
-      }
-
-      if (!baseline && !scenario) return;
-
-      const wasCritical = originalCriticalIds.has(id);
-      const isCritical = criticalIds.has(id);
-      const onCriticalPath = wasCritical || isCritical;
-
-      let status: Row["status"] = "unchanged";
-      let shiftDays = 0;
-      let durationDelta = 0;
-      if (baseline && scenario) {
-        // Prefer backend's per-activity shift (signed working days in that
-        // activity's OWN calendar). Falls back to a local project-calendar
-        // computation when the backend didn't supply it (pre-TIA preview
-        // or older engine). Without this the fallback can read e.g. 240d
-        // because the project default is Mon–Fri while the backend CPM
-        // ran the activity under Mon–Sat — same push, different day count.
-        const backendShift = backendShifts?.get(id);
-        if (typeof backendShift === "number") {
-          shiftDays = backendShift;
-        } else if (scenario.startMs >= baseline.startMs) {
-          shiftDays = workingDaysBetween(
-            new Date(baseline.startMs),
-            new Date(scenario.startMs),
-            cc
-          );
-        } else {
-          shiftDays = -workingDaysBetween(
-            new Date(scenario.startMs),
-            new Date(baseline.startMs),
-            cc
-          );
-        }
-        durationDelta = scenario.durationDays - baseline.durationDays;
-      }
-
-      if (wasCritical && !isCritical) {
-        status = "no-longer-critical";
-      } else if (!wasCritical && isCritical) {
-        status = "newly-critical";
-      } else if (shiftDays !== 0 || durationDelta !== 0) {
-        status = "shifted";
-      } else if (directlyAffected.has(id)) {
-        // Delayed but absorbed by float / no net effect on dates
-        status = "affected";
-      } else {
-        status = "unchanged";
-      }
-
-      const refAct = baseAct ?? scenAct;
-      if (!refAct) return;
-      rows.push({
-        id,
-        code: refAct.code,
-        name: refAct.name,
-        baseline,
-        scenario,
-        status,
-        shiftDays,
-        durationDelta,
-        onCriticalPath,
-        wasCritical,
-        isCritical,
-        isDirectlyAffected: directlyAffected.has(id),
-      });
+    if (!tiaResult) return null;
+    const chart = buildCriticalPathRows({
+      activities,
+      baselineCriticalIds: tiaResult.baselineCriticalIds ?? [],
+      impactedCriticalIds: tiaResult.impactedCriticalIds ?? [],
+      baselineActivityDates: tiaResult.baselineActivityDates ?? [],
+      impactedActivityDates: tiaResult.impactedActivityDates ?? [],
+      activityShifts: tiaResult.activityShifts ?? [],
+      directlyAffectedIds,
+      baselineFinish: tiaResult.baselineFinish,
+      impactedFinish: tiaResult.impactedFinish,
     });
+    if (!chart) return null;
 
-    if (rows.length === 0) return null;
-
-    // Sort by earliest start (baseline first, fallback to scenario)
-    rows.sort((a, b) => {
-      const aStart = a.baseline?.startMs ?? a.scenario?.startMs ?? 0;
-      const bStart = b.baseline?.startMs ?? b.scenario?.startMs ?? 0;
-      return aStart - bStart;
-    });
-
-    // Timeline bounds
-    const allMs: number[] = [];
-    rows.forEach((r) => {
-      if (r.baseline) allMs.push(r.baseline.startMs, r.baseline.finishMs);
-      if (r.scenario) allMs.push(r.scenario.startMs, r.scenario.finishMs);
-    });
-    const minMs = Math.min(...allMs);
-    const maxMs = Math.max(...allMs);
-
-    // Diff critical ids
-    const criticalIdsAdded: string[] = [];
-    const criticalIdsRemoved: string[] = [];
-    criticalIds.forEach((id) => {
-      if (!originalCriticalIds.has(id)) criticalIdsAdded.push(id);
-    });
-    originalCriticalIds.forEach((id) => {
-      if (!criticalIds.has(id)) criticalIdsRemoved.push(id);
-    });
-
-    // Finish markers
-    const baselineFinishMs = rows.reduce(
-      (acc, r) => Math.max(acc, r.baseline?.finishMs ?? 0),
-      0
-    );
-    const scenarioFinishMs = rows.reduce(
-      (acc, r) => Math.max(acc, r.scenario?.finishMs ?? 0),
-      0
-    );
-    const baselineFinish =
-      baselineFinishMs > 0
-        ? new Date(baselineFinishMs).toISOString().slice(0, 10)
-        : "—";
-
-    const scenarioFinish =
-      scenarioFinishMs > 0
-        ? new Date(scenarioFinishMs).toISOString().slice(0, 10)
-        : "—";
-
-    // Slip is always measured in WORKING days so this panel matches the full
-    // TIA run on the Impact Analysis tab (the Python engine reports impact in
-    // working days too). `ganttSimResult.deltaDays` is already computed via
-    // workingDaysBetween() against the project calendar, so we use it
-    // directly rather than deriving a wallclock diff from the render bars.
-    const deltaDays = ganttSimResult.deltaDays;
-
-    // Net EOT slip excludes contractor-responsible events (same rule the
-    // backend TIA applies when computing Net EOT = employer + neutral). This
-    // is the number that should line up with the Net EOT badge at the top
-    // of the page, so we surface it separately from the raw "Total Slip".
-    const netEotSlip = ganttSimResult.netEotSlip ?? 0;
-    const contractorSlip = ganttSimResult.contractorSlip ?? 0;
+    // Total slip is the engine's total delay (employer + contractor +
+    // neutral, the "Total Slip" card's figure), in working days.
+    const deltaDays =
+      tiaResult.totalEmployerDelay +
+      tiaResult.totalContractorDelay +
+      tiaResult.totalNeutralDelay;
 
     return {
-      rows,
-      minMs,
-      maxMs,
-      baselineFinishMs,
-      scenarioFinishMs,
-      baselineFinish,
-      scenarioFinish,
-      projectFinish: scenarioFinish,
+      ...chart,
+      projectFinish: chart.scenarioFinish,
       deltaDays,
-      netEotSlip,
-      contractorSlip,
-      perEventImpacts: ganttSimResult.perEventImpacts ?? [],
-      criticalIdsAdded,
-      criticalIdsRemoved,
+      // Net EOT excludes contractor-responsible delay (employer + neutral).
+      netEotSlip: tiaResult.netEot,
+      contractorSlip: tiaResult.totalContractorDelay,
     };
-  }, [ganttSimResult, baselineSimActivities, baselineCpm, ganttEventIds, delayEvents, workCalendar, tiaResult]);
+  }, [activities, tiaResult, directlyAffectedIds]);
 
   // Load available baselines for this project so the user can pick which
   // snapshot TIA runs against. Default stays "Current Schedule" per SCL §14.4.
@@ -1183,21 +809,6 @@ export function DelayAnalysisPanel({
     };
   }, [api, projectId]);
 
-  // Auto-select every delay event that has affected activities on first load
-  // so the Gantt preview starts with the combined impact of all events.
-  useEffect(() => {
-    if (ganttEventIds.length > 0) return;
-    const valid = delayEvents
-      .filter(
-        (e) =>
-          e.affectedActivityIds &&
-          e.affectedActivityIds.length > 0 &&
-          e.durationDays > 0
-      )
-      .map((e) => e.id);
-    if (valid.length > 0) setGanttEventIds(valid);
-  }, [delayEvents, ganttEventIds]);
-
   // ── Auto-populate activities when template is selected ──
   //
   // Flow:
@@ -1222,7 +833,7 @@ export function DelayAnalysisPanel({
       setScopeError(null);
 
       // Set default start date to today
-      const today = new Date().toISOString().slice(0, 10);
+      const today = toLocalIso(new Date());
       setFormStartDate(today);
 
       if (!templateName || templateName === "") {
@@ -1248,7 +859,7 @@ export function DelayAnalysisPanel({
 
       // ── Common: available activities + keyword fallback ──
       const availableActivities = activities
-        .filter((a) => a.status !== "COMPLETE")
+        .filter((a) => !isActivityComplete(a))
         .map((a) => ({ id: a.id, code: a.code, name: a.name }));
 
       const keywordFallback = (): { ids: string[]; reason: string } => {
@@ -1263,7 +874,7 @@ export function DelayAnalysisPanel({
           };
         }
         const matched = activities.filter((a) => {
-          if (a.status === "COMPLETE") return false;
+          if (isActivityComplete(a)) return false;
           const text = `${a.code} ${a.name}`.toLowerCase();
           return tmpl.keywords.some((kw) => text.includes(kw));
         });
@@ -1274,7 +885,7 @@ export function DelayAnalysisPanel({
           };
         }
         const critical = activities.filter(
-          (a) => a.isCritical && a.status !== "COMPLETE"
+          (a) => a.isCritical && !isActivityComplete(a)
         );
         return {
           ids: critical.map((a) => a.id),
@@ -1405,7 +1016,7 @@ export function DelayAnalysisPanel({
     const tmpl = DELAY_EVENT_TEMPLATES.find((t) => t.name === formName);
     if (!tmpl) return;
     const availableActivities = activities
-      .filter((a) => a.status !== "COMPLETE")
+      .filter((a) => !isActivityComplete(a))
       .map((a) => ({ id: a.id, code: a.code, name: a.name }));
     if (availableActivities.length === 0) return;
 
@@ -1572,6 +1183,19 @@ export function DelayAnalysisPanel({
     setEditingEventId(null);
   }, []);
 
+  // Drop the engine result and everything derived from it. Called whenever
+  // the inputs it was computed from change (event set, base schedule) so an
+  // old run is never shown under a new label, and by "Clear result".
+  const tiaRunSeqRef = useRef(0);
+  const clearTiaResult = useCallback(() => {
+    // Invalidate any in-flight run so it cannot land on the new inputs.
+    tiaRunSeqRef.current += 1;
+    setTiaResult(null);
+    setTiaRunError(null);
+    setAiEnhancement(null);
+    setExpandedActImpactIdx(new Set());
+  }, []);
+
   // ── Create or Update Delay Event ──
   // Same form is used for both. editingEventId decides which API call.
   const handleCreateEvent = useCallback(async () => {
@@ -1607,8 +1231,7 @@ export function DelayAnalysisPanel({
       // so the user explicitly re-runs against the new state. Without this,
       // the per-event tables / EOT Summary keep showing rows for events that
       // were just edited or for an outdated event mix.
-      setTiaResult(null);
-      setAiEnhancement(null);
+      clearTiaResult();
 
       resetForm();
       setShowForm(false);
@@ -1635,6 +1258,7 @@ export function DelayAnalysisPanel({
     formDurationDays,
     formActivityIds,
     resetForm,
+    clearTiaResult,
   ]);
 
   // Drop the cached suggestion summary whenever the date or duration
@@ -1703,6 +1327,8 @@ export function DelayAnalysisPanel({
       in_progress_pinned: 0,
       starts_after_window: 0,
       finishes_before_window: 0,
+      started_earlier: 0,
+      no_working_days_lost: 0,
       float_absorbed: 0,
       moved_no_finish: 0,
       impacted_finish: 0,
@@ -1713,7 +1339,8 @@ export function DelayAnalysisPanel({
       const cls = classifyActivityAgainstDelay(
         a,
         formStartDate,
-        formDurationDays
+        formDurationDays,
+        compiledCalendar
       );
       if (cls === null) {
         // Not enough data to classify — assume the activity might
@@ -1737,6 +1364,7 @@ export function DelayAnalysisPanel({
     formName,
     formStartDate,
     handleCreateEvent,
+    compiledCalendar,
   ]);
 
   // ── Edit Delay Event ──
@@ -1791,20 +1419,17 @@ export function DelayAnalysisPanel({
           resetForm();
           setShowForm(false);
         }
-        // Drop it from the Gantt-preview selection too.
-        setGanttEventIds((prev) => prev.filter((id) => id !== ev.id));
         // Invalidate any prior TIA result — it still references the deleted
         // event in delayImpacts / waterfallSteps. Leaving it on screen made
         // users think TIA had broken; force them to re-run cleanly.
-        setTiaResult(null);
-        setAiEnhancement(null);
+        clearTiaResult();
       } catch (e) {
         setError(
           e instanceof Error ? e.message : "Failed to delete delay event"
         );
       }
     },
-    [api, editingEventId, resetForm]
+    [api, editingEventId, resetForm, clearTiaResult]
   );
 
   // ── Run TIA ──
@@ -1812,6 +1437,11 @@ export function DelayAnalysisPanel({
   // opt out of the tab yank on success — everyone else keeps the default
   // (switch to the Results tab), so passing no options is unchanged
   // behaviour.
+  // Options of a run the quality gate intercepted, so "Run anyway" replays
+  // it as the caller asked (e.g. the gantt auto-run's switchToResults:false).
+  const pendingRunOptsRef = useRef<{ switchToResults?: boolean } | undefined>(
+    undefined
+  );
   const runTia = useCallback(
     async (opts?: { switchToResults?: boolean }) => {
       if (delayEvents.length === 0) return;
@@ -1825,13 +1455,16 @@ export function DelayAnalysisPanel({
         qualityReport &&
         qualityReport.hasCriticalIssues
       ) {
+        pendingRunOptsRef.current = opts;
         setShowQualityGate(true);
         return;
       }
       setBypassGateOnce(false);
 
+      const seq = ++tiaRunSeqRef.current;
       setIsRunningTia(true);
       setError(null);
+      setTiaRunError(null);
       try {
         // Call the Python engine directly via server action (no Redis/BullMQ needed)
         const res = await runTiaAction({
@@ -1840,14 +1473,22 @@ export function DelayAnalysisPanel({
           baselineId: selectedBaselineId,
         });
 
+        if (seq !== tiaRunSeqRef.current) {
+          setError("Inputs changed while the analysis was running. Run it again.");
+          return;
+        }
+
         if (!res.ok) {
           setError(res.error);
+          setTiaRunError(res.error);
           return;
         }
         const result = res.data;
 
         if (result.status === "failed") {
-          setError(result.errors?.join(", ") ?? "TIA analysis failed");
+          const msg = result.errors?.join(", ") ?? "TIA analysis failed";
+          setError(msg);
+          setTiaRunError(msg);
           return;
         }
 
@@ -1883,7 +1524,13 @@ export function DelayAnalysisPanel({
         });
         if (opts?.switchToResults !== false) setActiveTab("results");
       } catch (e) {
-        setError(e instanceof Error ? e.message : "Failed to run TIA");
+        if (seq !== tiaRunSeqRef.current) {
+          setError("Inputs changed while the analysis was running. Run it again.");
+          return;
+        }
+        const msg = e instanceof Error ? e.message : "Failed to run TIA";
+        setError(msg);
+        setTiaRunError(msg);
       } finally {
         setIsRunningTia(false);
       }
@@ -1904,7 +1551,9 @@ export function DelayAnalysisPanel({
   runTiaRef.current = runTia;
   useEffect(() => {
     if (bypassGateOnce && !isRunningTia) {
-      void runTiaRef.current();
+      const opts = pendingRunOptsRef.current;
+      pendingRunOptsRef.current = undefined;
+      void runTiaRef.current(opts);
     }
   }, [bypassGateOnce, isRunningTia]);
 
@@ -1922,17 +1571,13 @@ export function DelayAnalysisPanel({
   }, [delayEvents, selectedBaselineId]);
 
   // Auto-run TIA when the user opens the Critical Path Impact tab and we
-  // don't yet have an authoritative tiaResult. Without this the CPI Gantt
-  // silently falls back to a client-side simulator whose CPM doesn't
-  // match the backend (different calendar / float math), and the user
-  // sees per-activity shifts that disagree with the headline Net EOT.
-  // Running automatically means the bars and per-row badges are always
-  // CPM-true the moment the tab loads. Guarded to a single attempt
-  // (tiaAutoRunAttemptedRef) — a failed auto-run just shows the error
-  // banner instead of retrying forever; the user can retry manually via
-  // the "Run TIA" button. Also passes switchToResults:false so a failed
-  // or successful background auto-run doesn't yank the user off the tab
-  // they're currently looking at.
+  // don't yet have a tiaResult. The tab draws nothing without the engine
+  // result, so running automatically means the chart appears the moment
+  // the tab loads. Guarded to a single attempt (tiaAutoRunAttemptedRef) —
+  // a failed auto-run just shows the error card instead of retrying
+  // forever; the user can retry manually via its "Retry" button. Also
+  // passes switchToResults:false so a failed or successful background
+  // auto-run doesn't yank the user off the tab they're currently looking at.
   useEffect(() => {
     if (
       activeTab === "gantt" &&
@@ -1999,7 +1644,8 @@ export function DelayAnalysisPanel({
   // The advisor must be able to reason across all four analysis tabs:
   //   1. Delay Events  — the raw events the user logged
   //   2. TIA (Impact Analysis)  — forensic iterative SCL Protocol results
-  //   3. Critical Path Impact   — client-side stacked-preview CPM snapshot
+  //   3. Critical Path Impact   — engine TIA result only; nothing is sent
+  //                               for it beyond a pointer to TAB 2
   //   4. EOT Summary            — derived view of the TIA results
   // Everything below is regenerated on every message so the AI always sees
   // the latest state (after the user runs TIA, toggles events, etc.).
@@ -2094,66 +1740,19 @@ export function DelayAnalysisPanel({
       }
     }
 
-    // ── Tab 3: Critical Path Impact (client-side iterative preview) ──
-    if (ganttData) {
-      parts.push("\n=== TAB 3 / CRITICAL PATH IMPACT (iterative preview) ===");
+    // ── Tab 3: Critical Path Impact ──
+    // The tab draws only the engine TIA result, so it carries no figures of
+    // its own: with a result the advisor is pointed at TAB 2, without one it
+    // is told the analysis has not been run.
+    if (tiaResult) {
+      parts.push("\n=== TAB 3 / CRITICAL PATH IMPACT ===");
       parts.push(
-        "Method: every selected delay event is applied chronologically against the schedule produced by the previous event, with a fresh CPM pass between events. This mirrors the backend SCL Protocol TIA algorithm, so the preview and the forensic Net EOT tab use the same methodology."
+        "The chart on this tab is drawn from the engine TIA result (TAB 2). It carries no separate figures; cite TAB 2."
       );
-      parts.push(`Baseline Finish: ${ganttData.baselineFinish}`);
-      parts.push(`Scenario Finish: ${ganttData.scenarioFinish}`);
+    } else {
       parts.push(
-        `Total Slip (all events): ${ganttData.deltaDays > 0 ? "+" : ""}${ganttData.deltaDays}d (working days)`
+        "\n=== TAB 3 / CRITICAL PATH IMPACT ===\nNot available: the engine analysis has not been run."
       );
-      parts.push(
-        `Net EOT Slip (employer + neutral only): +${ganttData.netEotSlip}d`
-      );
-      parts.push(
-        `Contractor-only Slip: +${ganttData.contractorSlip}d (excluded from Net EOT)`
-      );
-      parts.push(
-        `Critical-path changes: +${ganttData.criticalIdsAdded.length} newly critical, −${ganttData.criticalIdsRemoved.length} no longer critical`
-      );
-
-      if (ganttData.perEventImpacts.length > 0) {
-        parts.push("\nPer-event iterative impact (chronological):");
-        for (const p of ganttData.perEventImpacts) {
-          parts.push(
-            `  • ${p.eventName} (${p.delayType}): +${p.impactDays}d  ` +
-              `[${p.finishBefore} → ${p.finishAfter}]`
-          );
-        }
-      }
-
-      if (tiaResult) {
-        const diff = tiaResult.netEot - ganttData.netEotSlip;
-        parts.push(
-          `Gap vs backend Net EOT: ${diff >= 0 ? "+" : ""}${diff}d ` +
-            `(backend ${tiaResult.netEot}d − preview ${ganttData.netEotSlip}d). ` +
-            `A residual gap is possible when the backend runs against a selected baseline snapshot (Base Schedule dropdown) while the preview runs against the current DB dates, or from modelling differences (progress-aware remaining duration, constraint handling) between the backend CPM and the client-side simulator. The backend number is authoritative.`
-        );
-      }
-
-      // Top shifted / newly critical activities (cap to keep context small)
-      const shiftedRows = ganttData.rows
-        .filter((r) => r.shiftDays !== 0 || r.status === "newly-critical" || r.status === "no-longer-critical")
-        .sort((a, b) => Math.abs(b.shiftDays) - Math.abs(a.shiftDays))
-        .slice(0, 30);
-      if (shiftedRows.length > 0) {
-        parts.push(
-          `\nTop ${shiftedRows.length} activities moved by the stacked scenario:`
-        );
-        parts.push(
-          "Code | Name | Shift | DurationΔ | Status | OnCriticalPath | DirectlyAffected"
-        );
-        for (const r of shiftedRows) {
-          parts.push(
-            `${r.code} | ${r.name} | ${r.shiftDays >= 0 ? "+" : ""}${r.shiftDays}d | ${
-              r.durationDelta >= 0 ? "+" : ""
-            }${r.durationDelta}d | ${r.status} | ${r.onCriticalPath ? "YES" : "no"} | ${r.isDirectlyAffected ? "YES" : "no"}`
-          );
-        }
-      }
     }
 
     // ── Tab 4: EOT Summary ─────────────────────────────────────────
@@ -2182,7 +1781,7 @@ export function DelayAnalysisPanel({
     }
 
     return parts.join("\n");
-  }, [activities, delayEvents, tiaResult, ganttData]);
+  }, [activities, delayEvents, tiaResult]);
 
   // ── AI Advisor: send message ──
   // We rebuild the context on every call so that if the user runs TIA,
@@ -2398,7 +1997,12 @@ export function DelayAnalysisPanel({
                 Base schedule:
                 <select
                   value={selectedBaselineId}
-                  onChange={(e) => setSelectedBaselineId(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedBaselineId(e.target.value);
+                    // A result computed against the previous base schedule
+                    // must not stay on screen under the new selection.
+                    clearTiaResult();
+                  }}
                   style={{
                     padding: "6px 10px",
                     borderRadius: 6,
@@ -3152,7 +2756,11 @@ export function DelayAnalysisPanel({
                     type="date"
                     value={
                       formStartDate && formDurationDays > 0
-                        ? addWorkingDays(formStartDate, formDurationDays)
+                        ? delayLastDayIso(
+                            formStartDate,
+                            formDurationDays,
+                            compiledCalendar
+                          )
                         : ""
                     }
                     readOnly
@@ -3175,7 +2783,11 @@ export function DelayAnalysisPanel({
                     >
                       {formDurationDays} working day{formDurationDays !== 1 ? "s" : ""} (
                       {formStartDate} to{" "}
-                      {addWorkingDays(formStartDate, formDurationDays)})
+                      {delayLastDayIso(
+                        formStartDate,
+                        formDurationDays,
+                        compiledCalendar
+                      )})
                     </span>
                   )}
                 </div>
@@ -3273,18 +2885,27 @@ export function DelayAnalysisPanel({
                   >
                     <strong>
                       {formDelayType === "suspension"
-                        ? "Suspension"
-                        : "Late-start"}{" "}
-                      delays bind to active work.
+                        ? "Suspension delays pause work scheduled inside the window."
+                        : "Late-start delays bind to active work."}
                     </strong>{" "}
-                    Pick activities <em>in-progress</em> or with{" "}
-                    <em>planned start inside the delay window</em>{" "}
+                    {formDelayType === "suspension" ? (
+                      <>
+                        Pick activities whose work{" "}
+                        <em>overlaps the delay window</em>
+                      </>
+                    ) : (
+                      <>
+                        Pick activities <em>in-progress</em> or with{" "}
+                        <em>planned start inside the delay window</em>
+                      </>
+                    )}{" "}
                     {formStartDate && formDurationDays > 0 && (
                       <>
                         ({formStartDate} to{" "}
-                        {addWorkingDays(formStartDate, formDurationDays).slice(
-                          0,
-                          10
+                        {delayLastDayIso(
+                          formStartDate,
+                          formDurationDays,
+                          compiledCalendar
                         )})
                       </>
                     )}{" "}
@@ -3457,9 +3078,10 @@ export function DelayAnalysisPanel({
                   const windowMsg = (() => {
                     if (!formStartDate) return "already complete";
                     if (formDurationDays && formDurationDays > 0) {
-                      const endIso = addWorkingDays(
+                      const endIso = delayWindowEndIso(
                         formStartDate,
-                        formDurationDays
+                        formDurationDays,
+                        compiledCalendar
                       );
                       return `complete, finished before ${formStartDate.slice(0, 10)}, or planned to start after ${endIso.slice(0, 10)}`;
                     }
@@ -3752,7 +3374,9 @@ export function DelayAnalysisPanel({
                   </ul>
                 </div>
               )}
-              {tiaResult.dataDateSource && tiaResult.dataDateSource !== "project" && (
+              {(tiaResult.dataDateSource === "baseline_overlay" ||
+                tiaResult.dataDateSource === "none" ||
+                tiaResult.dataDateSource === "derived_actuals") && (
                 <div
                   className="card"
                   style={{
@@ -3764,11 +3388,17 @@ export function DelayAnalysisPanel({
                     color: "#1e40af",
                   }}
                 >
-                  ℹ TIA used data date <strong>{tiaResult.dataDate}</strong>{" "}
-                  {tiaResult.dataDateSource === "derived_actuals"
-                    ? "(derived from activity actuals — no Project data date was set)"
-                    : "(no data date or actuals found — defaulted to today)"}
-                  . Set the Project&rsquo;s data date to override.
+                  ℹ{" "}
+                  {tiaResult.dataDateSource === "baseline_overlay" ? (
+                    "TIA ran as-planned against the baseline snapshot; no data date was applied and actuals were not used."
+                  ) : tiaResult.dataDateSource === "none" ? (
+                    "No progress is recorded; the schedule ran as-planned with no data date."
+                  ) : (
+                    <>
+                      TIA scheduled remaining work from data date <strong>{tiaResult.dataDate}</strong> (derived from
+                      recorded actuals).
+                    </>
+                  )}
                 </div>
               )}
               {/* Summary Row */}
@@ -4153,10 +3783,10 @@ export function DelayAnalysisPanel({
                               fontStyle: "italic",
                             }}
                           >
-                            For a non-zero EOT, re-pick activities that are
-                            in-progress or NOT-STARTED with a planned start
-                            inside the delay window AND total float less than
-                            the delay duration.
+                            For a non-zero EOT, re-pick activities whose
+                            remaining work overlaps the delay window (for a
+                            late start: a planned start inside it) AND total
+                            float less than the delay duration.
                           </div>
                         </div>
                       );
@@ -4216,9 +3846,24 @@ export function DelayAnalysisPanel({
                           >
                             <div>Activity</div>
                             <div>Status</div>
-                            <div>Pre ES</div>
-                            <div>Post ES</div>
-                            <div style={{ textAlign: "right" }}>Moved</div>
+                            {/* Not "Pre/Post ES": for an in-progress activity
+                                these are the start of its REMAINING work, not
+                                its early start, because the early start is the
+                                historic actual and cannot move. Labelling them
+                                ES would put a date in a claim document that
+                                contradicts the activity's own actual start. */}
+                            <div title="Start of the remaining work — the date a delay can actually move. For activities not yet started this is the early start.">
+                              Movable start (before)
+                            </div>
+                            <div title="Start of the remaining work after the delay is applied.">
+                              Movable start (after)
+                            </div>
+                            <div
+                              style={{ textAlign: "right" }}
+                              title="Working days this activity's start or finish moved. A suspension can pause work mid-activity: the start stays put and only the finish moves."
+                            >
+                              Moved
+                            </div>
                             <div style={{ textAlign: "right" }}>TF→</div>
                             <div style={{ textAlign: "right" }}>Used</div>
                             <div>Why pinned (if not moved)</div>
@@ -4258,9 +3903,9 @@ export function DelayAnalysisPanel({
                                 <div
                                   style={{
                                     color:
-                                      ai.status === "COMPLETE"
+                                      isActivityComplete(ai)
                                         ? "#16a34a"
-                                        : ai.status === "IN_PROGRESS"
+                                        : (ai.status ?? "").toUpperCase() === "IN_PROGRESS"
                                           ? "#3b82f6"
                                           : "#475569",
                                     fontWeight: 600,
@@ -4275,8 +3920,16 @@ export function DelayAnalysisPanel({
                                 <div
                                   style={{
                                     fontVariantNumeric: "tabular-nums",
-                                    color: moved ? "#dc2626" : "inherit",
-                                    fontWeight: moved ? 600 : 400,
+                                    color:
+                                      ai.pre_early_start !==
+                                      ai.post_early_start
+                                        ? "#dc2626"
+                                        : "inherit",
+                                    fontWeight:
+                                      ai.pre_early_start !==
+                                      ai.post_early_start
+                                        ? 600
+                                        : 400,
                                   }}
                                 >
                                   {ai.post_early_start ?? "—"}
@@ -4290,7 +3943,7 @@ export function DelayAnalysisPanel({
                                   }}
                                 >
                                   {moved
-                                    ? `+${ai.moved_days}d`
+                                    ? `${ai.moved_days > 0 ? "+" : ""}${ai.moved_days}d`
                                     : "—"}
                                 </div>
                                 <div
@@ -4352,19 +4005,18 @@ export function DelayAnalysisPanel({
       {/* ── Critical Path Impact Tab ── */}
       {activeTab === "gantt" && (
         <>
-          {/* Event selector — multi-select chip picker */}
+          {/* Events legend — read-only. The engine always analyses every
+              event; this shows which ones it actually produced an impact
+              for (the rest were skipped and are explained in warnings). */}
           {(() => {
-            const validEvents = delayEvents.filter(
-              (e) =>
-                e.affectedActivityIds &&
-                e.affectedActivityIds.length > 0 &&
-                e.durationDays > 0
+            const analysedIds = new Set(
+              tiaResult
+                ? tiaResult.delayImpacts.map((d) => d.delay_event_id)
+                : []
             );
-            const allIds = validEvents.map((e) => e.id);
-            const allSelected =
-              allIds.length > 0 &&
-              allIds.every((id) => ganttEventIds.includes(id));
-            const noneSelected = ganttEventIds.length === 0;
+            const analysedCount = delayEvents.filter((e) =>
+              analysedIds.has(e.id)
+            ).length;
             return (
               <div className="card" style={{ marginBottom: "1rem" }}>
                 <div
@@ -4377,61 +4029,44 @@ export function DelayAnalysisPanel({
                   }}
                 >
                   <label style={{ fontWeight: 600, fontSize: 13 }}>
-                    Preview Delay Events
-                    <span
-                      style={{
-                        marginLeft: 6,
-                        color: "#64748b",
-                        fontWeight: 500,
-                      }}
-                    >
-                      ({ganttEventIds.length}/{validEvents.length} selected)
-                    </span>
+                    Events in this analysis
+                    {tiaResult && (
+                      <span
+                        style={{
+                          marginLeft: 6,
+                          color: "#64748b",
+                          fontWeight: 500,
+                        }}
+                      >
+                        ({analysedCount}/{delayEvents.length} analysed)
+                      </span>
+                    )}
                   </label>
-                  <div style={{ display: "flex", gap: 6, marginLeft: "auto" }}>
+                  {tiaResult && (
                     <button
                       type="button"
-                      onClick={() => setGanttEventIds(allIds)}
-                      disabled={allSelected || allIds.length === 0}
-                      style={{
-                        padding: "4px 10px",
-                        fontSize: 11,
-                        fontWeight: 600,
-                        border: "1px solid #e2e8f0",
-                        background: allSelected ? "#f1f5f9" : "#fff",
-                        color: "#475569",
-                        borderRadius: 6,
-                        cursor:
-                          allSelected || allIds.length === 0
-                            ? "not-allowed"
-                            : "pointer",
-                        opacity:
-                          allSelected || allIds.length === 0 ? 0.5 : 1,
+                      onClick={() => {
+                        // Manual clear must not trigger the Gantt auto-run.
+                        tiaAutoRunAttemptedRef.current = true;
+                        clearTiaResult();
                       }}
-                    >
-                      Select all
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setGanttEventIds([])}
-                      disabled={noneSelected}
                       style={{
+                        marginLeft: "auto",
                         padding: "4px 10px",
                         fontSize: 11,
                         fontWeight: 600,
-                        border: "1px solid #e2e8f0",
+                        border: "1px solid #bfdbfe",
                         background: "#fff",
-                        color: "#475569",
+                        color: "#1e40af",
                         borderRadius: 6,
-                        cursor: noneSelected ? "not-allowed" : "pointer",
-                        opacity: noneSelected ? 0.5 : 1,
+                        cursor: "pointer",
                       }}
                     >
-                      Clear
+                      Clear result
                     </button>
-                  </div>
+                  )}
                 </div>
-                {validEvents.length === 0 ? (
+                {delayEvents.length === 0 ? (
                   <div
                     style={{
                       padding: "8px 0",
@@ -4439,7 +4074,7 @@ export function DelayAnalysisPanel({
                       color: "#64748b",
                     }}
                   >
-                    No eligible delay events. Create one on the Delay Events tab.
+                    No delay events. Create one on the Delay Events tab.
                   </div>
                 ) : (
                   <div
@@ -4449,8 +4084,8 @@ export function DelayAnalysisPanel({
                       gap: 6,
                     }}
                   >
-                    {validEvents.map((e) => {
-                      const checked = ganttEventIds.includes(e.id);
+                    {delayEvents.map((e) => {
+                      const analysed = analysedIds.has(e.id);
                       const respColor =
                         e.responsibility === "employer"
                           ? "#dc2626"
@@ -4458,54 +4093,36 @@ export function DelayAnalysisPanel({
                           ? "#ea580c"
                           : "#64748b";
                       return (
-                        <button
+                        <span
                           key={e.id}
-                          type="button"
-                          onClick={() => {
-                            setGanttEventIds((prev) =>
-                              prev.includes(e.id)
-                                ? prev.filter((x) => x !== e.id)
-                                : [...prev, e.id]
-                            );
-                          }}
                           style={{
                             padding: "6px 12px",
                             fontSize: 11,
                             border: `1px solid ${
-                              checked ? respColor : "#e2e8f0"
+                              analysed ? respColor : "#e2e8f0"
                             }`,
-                            background: checked ? "#fff7ed" : "#fff",
-                            color: checked ? "#0f172a" : "#475569",
+                            background: analysed ? "#fff7ed" : "#f8fafc",
+                            color: analysed ? "#0f172a" : "#94a3b8",
                             borderRadius: 14,
-                            cursor: "pointer",
-                            fontWeight: checked ? 700 : 500,
+                            fontWeight: analysed ? 700 : 500,
                             display: "flex",
                             alignItems: "center",
                             gap: 6,
-                            transition: "all 120ms",
                           }}
-                          title={`${e.name}\n${e.delayType.replace(/_/g, " ")} · ${e.durationDays}d · ${e.responsibility}`}
+                          title={
+                            tiaResult && !analysed
+                              ? "Not analysed by the engine — see warnings"
+                              : `${e.name}\n${e.delayType.replace(/_/g, " ")} · ${e.durationDays}d · ${e.responsibility}`
+                          }
                         >
                           <span
                             style={{
-                              width: 12,
-                              height: 12,
+                              width: 10,
+                              height: 10,
                               borderRadius: 3,
-                              border: `1.5px solid ${
-                                checked ? respColor : "#cbd5e1"
-                              }`,
-                              background: checked ? respColor : "#fff",
-                              color: "#fff",
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              fontSize: 9,
-                              fontWeight: 900,
-                              lineHeight: 1,
+                              background: analysed ? respColor : "#cbd5e1",
                             }}
-                          >
-                            {checked ? "✓" : ""}
-                          </span>
+                          />
                           <span
                             style={{
                               maxWidth: 200,
@@ -4518,51 +4135,139 @@ export function DelayAnalysisPanel({
                           </span>
                           <span
                             style={{
-                              color: respColor,
+                              color: analysed ? respColor : "#94a3b8",
                               fontSize: 10,
                               fontWeight: 600,
                             }}
                           >
                             {e.durationDays}d
                           </span>
-                        </button>
+                        </span>
                       );
                     })}
                   </div>
                 )}
-                <p
-                  className="muted"
-                  style={{ fontSize: 11, marginTop: 10, marginBottom: 0 }}
-                >
-                  Client-side CPM preview using the project working-day
-                  calendar ({workCalendar.name}). Multiple events stack onto a
-                  single scenario. For a full forensic TIA report, run the
-                  engine on the Delay Events tab.
-                </p>
               </div>
             );
           })()}
 
-          {!ganttData || !ganttSimResult ? (
-            <div
-              className="card"
-              style={{ textAlign: "center", padding: 40 }}
-            >
-              <h3 style={{ color: "#64748b" }}>
-                {delayEvents.length === 0
-                  ? "No delay events yet"
-                  : "Select a delay event to preview"}
-              </h3>
-              <p className="muted">
-                {delayEvents.length === 0
-                  ? "Create a delay event first to see how it shifts the critical path"
-                  : dependencies.length === 0
-                  ? "No dependencies loaded — the simulator needs the dependency network to compute impact"
-                  : "Choose a delay event above to see how the critical path moves"}
-              </p>
-            </div>
-          ) : (
-            (() => {
+          {(() => {
+              // Engine warnings (skipped events, unmodelled constraints) shown
+              // under the empty states so the user can see why nothing drew.
+              const warnings =
+                tiaResult?.warnings && tiaResult.warnings.length > 0 ? (
+                  <ul
+                    style={{
+                      margin: "12px auto 0",
+                      paddingLeft: 18,
+                      maxWidth: 640,
+                      textAlign: "left",
+                    }}
+                  >
+                    {tiaResult.warnings.map((w, i) => (
+                      <li key={i} style={{ fontSize: 12.5, color: "#92400e" }}>
+                        {w}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null;
+              if (delayEvents.length === 0) {
+                return (
+                  <div
+                    className="card"
+                    style={{ textAlign: "center", padding: 40 }}
+                  >
+                    <h3 style={{ color: "#64748b" }}>No delay events yet</h3>
+                    <p className="muted">
+                      Create a delay event first to see how it shifts the
+                      critical path
+                    </p>
+                  </div>
+                );
+              }
+              if (isRunningTia) {
+                return (
+                  <div
+                    className="card"
+                    style={{ textAlign: "center", padding: 40 }}
+                  >
+                    <h3 style={{ color: "#64748b" }}>
+                      Running engine analysis…
+                    </h3>
+                  </div>
+                );
+              }
+              if (tiaRunError) {
+                return (
+                  <div
+                    className="card"
+                    style={{
+                      textAlign: "center",
+                      padding: 40,
+                      background: "#fef2f2",
+                      border: "1px solid #fecaca",
+                    }}
+                  >
+                    <h3 style={{ color: "#b91c1c" }}>Engine analysis failed</h3>
+                    <p style={{ fontSize: 13, color: "#7f1d1d" }}>
+                      {tiaRunError}
+                    </p>
+                    <Button
+                      onClick={() => void runTia({ switchToResults: false })}
+                    >
+                      Retry
+                    </Button>
+                  </div>
+                );
+              }
+              if (!tiaResult) {
+                return (
+                  <div
+                    className="card"
+                    style={{ textAlign: "center", padding: 40 }}
+                  >
+                    <h3 style={{ color: "#64748b" }}>Analysis not run</h3>
+                    <p className="muted">
+                      The critical path chart is drawn from the scheduling
+                      engine&apos;s TIA result.
+                    </p>
+                    <Button
+                      onClick={() => void runTia({ switchToResults: false })}
+                    >
+                      Run analysis
+                    </Button>
+                  </div>
+                );
+              }
+              if (
+                (tiaResult.baselineActivityDates?.length ?? 0) === 0 &&
+                (tiaResult.impactedActivityDates?.length ?? 0) === 0
+              ) {
+                return (
+                  <div
+                    className="card"
+                    style={{ textAlign: "center", padding: 40 }}
+                  >
+                    <h3 style={{ color: "#64748b" }}>
+                      The engine returned no activity dates
+                    </h3>
+                    {warnings}
+                  </div>
+                );
+              }
+              if (!ganttData) {
+                return (
+                  <div
+                    className="card"
+                    style={{ textAlign: "center", padding: 40 }}
+                  >
+                    <h3 style={{ color: "#64748b" }}>
+                      No critical-path rows to show
+                    </h3>
+                    {warnings}
+                  </div>
+                );
+              }
               const {
                 rows,
                 minMs,
@@ -4572,8 +4277,6 @@ export function DelayAnalysisPanel({
                 baselineFinish,
                 projectFinish,
                 deltaDays,
-                criticalIdsAdded,
-                criticalIdsRemoved,
               } = ganttData;
 
               // Timeline with 3% padding (min 1 day) on each side
@@ -4589,7 +4292,7 @@ export function DelayAnalysisPanel({
               for (let i = 0; i <= tickCount; i++) {
                 const t = tMin + (tSpan * i) / tickCount;
                 ticks.push({
-                  label: new Date(t).toISOString().slice(0, 10),
+                  label: toLocalIso(new Date(t)),
                   pct: (i / tickCount) * 100,
                 });
               }
@@ -4597,7 +4300,7 @@ export function DelayAnalysisPanel({
               const rowHeight = 42;
               const headerHeight = 30;
               const fmtDate = (ms: number) =>
-                new Date(ms).toISOString().slice(0, 10);
+                toLocalIso(new Date(ms));
 
               const buildTooltip = (
                 row: (typeof rows)[number]
@@ -4607,8 +4310,15 @@ export function DelayAnalysisPanel({
                     ? (() => {
                         const parts: string[] = [];
                         if (row.shiftDays !== 0) {
+                          // Not "start": the backend measures this against
+                          // the start of REMAINING work, so an in-progress
+                          // activity can shift while the bar it is drawn on
+                          // begins at an actual start that never moves.
+                          // Likewise the engine reports the finish shift when
+                          // a suspension paused the activity without moving
+                          // its start.
                           parts.push(
-                            `start ${row.shiftDays > 0 ? "+" : ""}${row.shiftDays}d`
+                            `${row.shiftDays > 0 ? "+" : ""}${row.shiftDays}d`
                           );
                         }
                         if (row.durationDelta !== 0) {
@@ -4623,7 +4333,7 @@ export function DelayAnalysisPanel({
                     : row.status === "no-longer-critical"
                     ? "NO LONGER CRITICAL"
                     : row.status === "affected"
-                    ? "delay applied, absorbed by float (no date change)"
+                    ? "named in a delay event — its dates did not change (see Impact Analysis for the reason)"
                     : "unchanged";
 
                 const labelStyle = {
@@ -4661,20 +4371,30 @@ export function DelayAnalysisPanel({
                       <div style={{ marginBottom: 3 }}>
                         <span style={labelStyle}>Baseline</span>
                         {fmtDate(row.baseline.startMs)} →{" "}
-                        {fmtDate(row.baseline.finishMs)}{" "}
-                        <span style={{ color: "#94a3b8" }}>
-                          ({row.baseline.durationDays}d)
-                        </span>
+                        {fmtDate(row.baseline.finishMs)}
+                        {row.baseline.durationDays != null && (
+                          <>
+                            {" "}
+                            <span style={{ color: "#94a3b8" }}>
+                              ({row.baseline.durationDays}d)
+                            </span>
+                          </>
+                        )}
                       </div>
                     )}
                     {row.scenario && (
                       <div style={{ marginBottom: 3 }}>
                         <span style={labelStyle}>Scenario</span>
                         {fmtDate(row.scenario.startMs)} →{" "}
-                        {fmtDate(row.scenario.finishMs)}{" "}
-                        <span style={{ color: "#94a3b8" }}>
-                          ({row.scenario.durationDays}d)
-                        </span>
+                        {fmtDate(row.scenario.finishMs)}
+                        {row.scenario.durationDays != null && (
+                          <>
+                            {" "}
+                            <span style={{ color: "#94a3b8" }}>
+                              ({row.scenario.durationDays}d)
+                            </span>
+                          </>
+                        )}
                       </div>
                     )}
                     <div style={{ marginTop: 6 }}>
@@ -4718,66 +4438,14 @@ export function DelayAnalysisPanel({
                         lineHeight: 1.5,
                       }}
                     >
-                      <strong>Methodology:</strong> this preview runs the SCL
-                      Protocol iterative method client-side — every selected
-                      event is applied chronologically against the schedule
-                      that existed when it hit, with a fresh CPM pass between
-                      events. When Time Impact Analysis has been run, the{" "}
-                      <strong>Net EOT</strong> card below displays the
-                      authoritative backend number (same value shown on the
-                      Impact Analysis, Waterfall and EOT Summary tabs). The{" "}
-                      <strong>Preview Slip</strong> is the client-side
-                      calculation — it should match the backend number; any
-                      residual gap comes from the preview running against the
-                      current DB dates while the backend may have run against
-                      a selected baseline snapshot.
+                      <strong>Methodology:</strong> Every figure and bar on
+                      this tab is the scheduling engine&apos;s TIA result — the
+                      same run shown on Impact Analysis, Waterfall and EOT
+                      Summary.
                     </p>
                   </div>
 
                   {/* Summary strip */}
-                  {/* ── Preview vs Authoritative banner ──
-                      When TIA hasn't been run, the per-activity shifts on
-                      the Gantt below come from a client-side approximate
-                      simulator that doesn't match the backend's CPM
-                      (different calendar handling, no DB-anchored floats).
-                      Make that gap loud so the user doesn't trust preview
-                      numbers as forensic-grade. Disappears once TIA has
-                      been run. */}
-                  {!tiaResult && delayEvents.length > 0 && (
-                    <div
-                      style={{
-                        background: "#fffbeb",
-                        border: "1px solid #fde68a",
-                        borderLeft: "4px solid #d97706",
-                        borderRadius: 8,
-                        padding: "10px 14px",
-                        marginBottom: "0.75rem",
-                        fontSize: 13,
-                        color: "#78350f",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 12,
-                        flexWrap: "wrap",
-                      }}
-                    >
-                      <div>
-                        <strong>Preview only —</strong> the per-activity
-                        shifts below are from a client-side approximate
-                        simulator. For authoritative SCL Protocol numbers
-                        (Net EOT, finish dates, per-activity bucket
-                        breakdown), run Time Impact Analysis.
-                      </div>
-                      <Button
-                        onClick={() => void runTia()}
-                        disabled={isRunningTia}
-                        title="Runs the backend TIA engine (Python). Result populates the Impact Analysis tab and overrides this preview with authoritative numbers."
-                      >
-                        {isRunningTia ? "Running TIA..." : "Run TIA now"}
-                      </Button>
-                    </div>
-                  )}
-
                   {/* ── Headline: Baseline → Impacted = +Nd EOT ──
                       Sticky at the top of the CPI tab so the user can
                       always see the finish-date comparison and EOT
@@ -4785,9 +4453,9 @@ export function DelayAnalysisPanel({
                       Replaces the previous "you have to scroll back to
                       see the numbers" UX. */}
                   {(() => {
-                    const baseFinish = tiaResult?.baselineFinish ?? baselineFinish;
-                    const impactFinish = tiaResult?.impactedFinish ?? projectFinish;
-                    const netEot = tiaResult?.netEot ?? ganttData.netEotSlip;
+                    const baseFinish = baselineFinish;
+                    const impactFinish = projectFinish;
+                    const netEot = ganttData.netEotSlip;
                     const eotColor = netEot > 0 ? "#a16207" : "#16a34a";
                     const eotBg = netEot > 0 ? "#fef3c7" : "#f0fdf4";
                     const eotBorder = netEot > 0 ? "#fde68a" : "#86efac";
@@ -4807,11 +4475,7 @@ export function DelayAnalysisPanel({
                           gap: 16,
                           flexWrap: "wrap",
                         }}
-                        title={
-                          tiaResult
-                            ? "Authoritative Net EOT from the backend TIA. Same number shown on the Impact Analysis, Waterfall, and EOT Summary tabs."
-                            : "Net EOT preview from the client-side simulator. Run Time Impact Analysis for the authoritative backend figure."
-                        }
+                        title="Authoritative Net EOT from the backend TIA. Same number shown on the Impact Analysis, Waterfall, and EOT Summary tabs."
                       >
                         <div
                           style={{
@@ -4855,7 +4519,6 @@ export function DelayAnalysisPanel({
                             }}
                           >
                             Net EOT
-                            {tiaResult ? "" : " (preview)"}
                           </span>
                           <span
                             style={{
@@ -4898,24 +4561,16 @@ export function DelayAnalysisPanel({
                           color: "#475569",
                         }}
                       >
-                        {tiaResult?.baselineFinish ?? baselineFinish}
+                        {baselineFinish}
                       </div>
                     </div>
                     {(() => {
-                      // When the authoritative backend TIA has run, use its
-                      // Impacted Finish and total-slip figures so this card
-                      // matches the Impact Analysis / Waterfall / EOT Summary
-                      // tabs exactly. Fall back to the client-side simulator
-                      // only when TIA hasn't been run yet.
-                      const backendTotalSlip = tiaResult
-                        ? tiaResult.totalEmployerDelay +
-                          tiaResult.totalContractorDelay +
-                          tiaResult.totalNeutralDelay
-                        : null;
-                      const displayScenarioFinish =
-                        tiaResult?.impactedFinish ?? projectFinish;
-                      const displaySlip =
-                        backendTotalSlip !== null ? backendTotalSlip : deltaDays;
+                      // The engine's Impacted Finish and total-slip figures, so
+                      // this card matches the Impact Analysis / Waterfall /
+                      // EOT Summary tabs exactly. Both are derived once in
+                      // `ganttData` (shared with the chart markers).
+                      const displayScenarioFinish = projectFinish;
+                      const displaySlip = deltaDays;
                       return (
                         <>
                           <div
@@ -4951,14 +4606,10 @@ export function DelayAnalysisPanel({
                               borderRadius: 8,
                               flex: "1 1 140px",
                             }}
-                            title={
-                              tiaResult
-                                ? "Total Slip from the backend TIA — sum of impact_days across every event (employer + contractor + neutral). Matches the 'Total Delay' figure on the Impact Analysis tab."
-                                : "Iterative SCL Protocol preview: every selected event applied chronologically against the previous CPM pass. Raw project-finish shift from ALL events combined."
-                            }
+                            title="Total Slip from the backend TIA — sum of impact_days across every event (employer + contractor + neutral). Matches the 'Total Delay' figure on the Impact Analysis tab."
                           >
                             <div style={{ fontSize: 11, color: "#64748b" }}>
-                              Total Slip{tiaResult ? "" : " (preview)"}
+                              Total Slip
                             </div>
                             <div
                               style={{
@@ -4975,63 +4626,51 @@ export function DelayAnalysisPanel({
                     })()}
                     {/* Authoritative Net EOT — reads directly from the
                         backend TIA result so it always matches the Impact
-                        Analysis / Waterfall / EOT Summary tabs. Falls back to
-                        the client-side preview when TIA hasn't been run yet. */}
+                        Analysis / Waterfall / EOT Summary tabs. */}
                     <div
                       style={{
                         padding: "10px 14px",
                         background:
-                          (tiaResult?.netEot ?? ganttData.netEotSlip) > 0
+                          ganttData.netEotSlip > 0
                             ? "#fef3c7"
                             : "#f0fdf4",
                         borderRadius: 8,
                         flex: "1 1 140px",
                         border:
-                          (tiaResult?.netEot ?? ganttData.netEotSlip) > 0
+                          ganttData.netEotSlip > 0
                             ? "1px solid #fde68a"
                             : undefined,
                       }}
-                      title={
-                        tiaResult
-                          ? "Net EOT from the backend TIA — the authoritative number shared with the Impact Analysis, Waterfall and EOT Summary tabs."
-                          : "Net EOT preview from the client-side iterative simulator. Run Time Impact Analysis for the authoritative backend figure."
-                      }
+                      title="Net EOT from the backend TIA — the authoritative number shared with the Impact Analysis, Waterfall and EOT Summary tabs."
                     >
                       <div style={{ fontSize: 11, color: "#a16207" }}>
-                        Net EOT{tiaResult ? "" : " (preview)"}
+                        Net EOT
                       </div>
                       <div
                         style={{
                           fontSize: 16,
                           fontWeight: 700,
                           color:
-                            (tiaResult?.netEot ?? ganttData.netEotSlip) > 0
+                            ganttData.netEotSlip > 0
                               ? "#a16207"
                               : "#16a34a",
                         }}
                       >
                         {(() => {
-                          const v = tiaResult?.netEot ?? ganttData.netEotSlip;
+                          const v = ganttData.netEotSlip;
                           return v > 0 ? `+${v}d` : "0d";
                         })()}
                       </div>
-                      {/* Preview-vs-backend diff footnote removed: bars now
-                          render from the backend's own CPM dates, so the
-                          simulator number is no longer displayed. */}
                     </div>
                     {(() => {
                       // How many of the backend's delay_impacts hit the
                       // critical path? This is the answer users actually want
-                      // when they see "Critical Path Change". Falls back to
-                      // the simulator's added/removed diff when TIA hasn't
-                      // been run yet.
-                      const eventsOnCP = tiaResult
-                        ? tiaResult.delayImpacts.filter((d) => d.was_critical)
-                            .length
-                        : null;
-                      const eventsOffCP = tiaResult
-                        ? tiaResult.delayImpacts.length - (eventsOnCP ?? 0)
-                        : null;
+                      // when they see "Critical Path Change".
+                      const eventsOnCP = tiaResult.delayImpacts.filter(
+                        (d) => d.was_critical
+                      ).length;
+                      const eventsOffCP =
+                        tiaResult.delayImpacts.length - eventsOnCP;
                       return (
                         <div
                           style={{
@@ -5040,66 +4679,38 @@ export function DelayAnalysisPanel({
                             borderRadius: 8,
                             flex: "1 1 180px",
                           }}
-                          title={
-                            tiaResult
-                              ? "How many delay events hit the critical path in the pre-delay schedule. Events that landed on the critical path push the project finish; events that hit non-critical activities only consume float."
-                              : "Diff in critical-path membership from the client-side simulator. Run TIA for the authoritative figure."
-                          }
+                          title="How many delay events hit the critical path in the pre-delay schedule. Events that landed on the critical path push the project finish; events that hit non-critical activities only consume float."
                         >
                           <div style={{ fontSize: 11, color: "#64748b" }}>
-                            {tiaResult
-                              ? "Events Hitting Critical Path"
-                              : "Critical Path Change (preview)"}
+                            Events Hitting Critical Path
                           </div>
-                          {tiaResult ? (
-                            <div
-                              style={{ fontSize: 14, fontWeight: 700 }}
+                          <div
+                            style={{ fontSize: 14, fontWeight: 700 }}
+                          >
+                            <span
+                              style={{
+                                color:
+                                  eventsOnCP > 0
+                                    ? "#dc2626"
+                                    : "#16a34a",
+                              }}
                             >
-                              <span
-                                style={{
-                                  color:
-                                    (eventsOnCP ?? 0) > 0
-                                      ? "#dc2626"
-                                      : "#16a34a",
-                                }}
-                              >
-                                {eventsOnCP}
-                              </span>
-                              <span
-                                style={{
-                                  color: "#64748b",
-                                  fontSize: 11,
-                                  fontWeight: 400,
-                                }}
-                              >
-                                {" "}
-                                of {tiaResult.delayImpacts.length} events
-                                {(eventsOffCP ?? 0) > 0
-                                  ? ` (${eventsOffCP} off-path)`
-                                  : ""}
-                              </span>
-                            </div>
-                          ) : (
-                            <div style={{ fontSize: 14, fontWeight: 700 }}>
-                              <span style={{ color: "#dc2626" }}>
-                                +{criticalIdsAdded.length}
-                              </span>
-                              {" / "}
-                              <span style={{ color: "#16a34a" }}>
-                                −{criticalIdsRemoved.length}
-                              </span>
-                              <span
-                                style={{
-                                  color: "#64748b",
-                                  fontSize: 11,
-                                  fontWeight: 400,
-                                }}
-                              >
-                                {" "}
-                                activities
-                              </span>
-                            </div>
-                          )}
+                              {eventsOnCP}
+                            </span>
+                            <span
+                              style={{
+                                color: "#64748b",
+                                fontSize: 11,
+                                fontWeight: 400,
+                              }}
+                            >
+                              {" "}
+                              of {tiaResult.delayImpacts.length} events
+                              {eventsOffCP > 0
+                                ? ` (${eventsOffCP} off-path)`
+                                : ""}
+                            </span>
+                          </div>
                         </div>
                       );
                     })()}
@@ -5292,7 +4903,7 @@ export function DelayAnalysisPanel({
                                   flexShrink: 0,
                                 }}
                               >
-                                float
+                                no shift
                               </span>
                             )}
                           </div>
@@ -5764,8 +5375,7 @@ export function DelayAnalysisPanel({
                     })()}
                 </div>
               );
-            })()
-          )}
+          })()}
         </>
       )}
 
@@ -6392,8 +6002,8 @@ export function DelayAnalysisPanel({
                   <strong>TIA</strong>, <strong>Critical Path Impact</strong>,
                   and <strong>EOT Summary</strong> — and reason across them.
                   {tiaResult
-                    ? " TIA is loaded. Ask me to compare the stacked preview vs. the iterative EOT, explain concurrency, draft an EOT claim, or suggest mitigation."
-                    : " Run TIA to unlock the forensic Net EOT and EOT Summary — you can still ask about delay events, the schedule, and the stacked Critical Path Impact preview without it."}
+                    ? " TIA is loaded. Ask me to explain the engine EOT or concurrency, draft an EOT claim, or suggest mitigation."
+                    : " Run TIA to unlock the forensic Net EOT and EOT Summary — you can still ask about delay events and the schedule without it."}
                 </p>
               </div>
             )}
@@ -6450,7 +6060,10 @@ export function DelayAnalysisPanel({
           projectId={projectId}
           apiBaseUrl={apiBaseUrl}
           report={qualityReport}
-          onCancel={() => setShowQualityGate(false)}
+          onCancel={() => {
+            pendingRunOptsRef.current = undefined;
+            setShowQualityGate(false);
+          }}
           onProceed={() => {
             // Bypass the gate for the next runTia call. The useEffect
             // above watches `bypassGateOnce` and re-fires runTia.

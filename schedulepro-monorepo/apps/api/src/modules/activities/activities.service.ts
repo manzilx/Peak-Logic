@@ -306,13 +306,33 @@ export class ActivitiesService {
   }
 
   async getStats(projectId: string) {
-    const [total, critical, nearCritical, complete, inProgress] = await Promise.all([
+    const [total, critical, nearCritical, complete, inProgress, openFinish, actualFinish] = await Promise.all([
       prisma.activity.count({ where: { projectId } }),
       prisma.activity.count({ where: { projectId, isCritical: true } }),
       prisma.activity.count({ where: { projectId, isCritical: false, totalFloat: { lte: 5, not: null } } }),
       prisma.activity.count({ where: { projectId, status: "COMPLETE" } }),
       prisma.activity.count({ where: { projectId, status: "IN_PROGRESS" } }),
+      // Project finish = max(actualFinish ?? earlyFinish): early finish only over rows without an actual finish
+      prisma.activity.aggregate({
+        where: { projectId, actualFinish: null },
+        _max: { earlyFinish: true },
+        _count: { _all: true },
+      }),
+      prisma.activity.aggregate({
+        where: { projectId },
+        _max: { actualFinish: true },
+      }),
     ]);
+
+    const finishCandidates = [openFinish._max.earlyFinish, actualFinish._max.actualFinish].filter(
+      (d): d is Date => d != null
+    );
+    // Open activities that were never scheduled (no earlyFinish) mean the finish is unknown;
+    // falling back to the latest actual finish would report a past date, so return null instead.
+    const hasUnscheduledOpen = openFinish._count._all > 0 && openFinish._max.earlyFinish == null;
+    const projectFinish = !hasUnscheduledOpen && finishCandidates.length
+      ? dateToIso(new Date(Math.max(...finishCandidates.map((d) => d.getTime()))))
+      : null;
 
     return {
       totalActivities: total,
@@ -322,6 +342,7 @@ export class ActivitiesService {
       inProgressCount: inProgress,
       notStartedCount: total - complete - inProgress,
       percentComplete: total > 0 ? Math.round((complete / total) * 100) : 0,
+      projectFinish,
     };
   }
 }

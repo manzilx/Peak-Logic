@@ -1,10 +1,6 @@
 import { getApiClient, getBrowserApiBaseUrl } from "../../../../../lib/api/client";
 import { WhatIfPanel } from "../../../../../components/analysis/what-if-panel";
 import { ProjectSwitcher } from "../../../../../components/layout/project-switcher";
-import {
-  DEFAULT_CALENDAR,
-  type WorkCalendar,
-} from "../../../../../lib/what-if/calendar";
 
 interface Props {
   params: Promise<{ projectId: string }>;
@@ -26,49 +22,19 @@ export default async function WhatIfPage({ params }: Props) {
     earlyFinish: string | null;
     plannedStart: string | null;
     plannedFinish: string | null;
+    actualStart: string | null;
+    actualFinish: string | null;
     percentComplete: number;
   }> = [];
-  let dependencies: Array<{
-    id: string;
-    predecessorId: string;
-    successorId: string;
-    type: string;
-    lagDays: number;
-  }> = [];
-  let projectFinish: string | null = null;
   let allProjects: Array<{ id: string; name: string }> = [];
-  let calendar: WorkCalendar = DEFAULT_CALENDAR;
   let error: string | null = null;
 
   try {
-    const [projects, actResult, jobs, deps, calendars] = await Promise.all([
+    const [projects, actResult] = await Promise.all([
       api.getProjects(),
       api.listActivities(projectId, { pageSize: 2000 }),
-      api.listComputeJobs(projectId),
-      api.listDependencies(projectId),
-      api.listCalendars(projectId).catch(() => []),
     ]);
     allProjects = projects.map((p) => ({ id: p.id, name: p.name }));
-
-    if (calendars.length > 0) {
-      const chosen = calendars.find((c) => c.isDefault) ?? calendars[0];
-      let exceptions: Array<{ date: string; isWorking: boolean }> = [];
-      try {
-        const raw = await api.listCalendarExceptions(chosen.id);
-        exceptions = raw.map((e) => ({
-          date: e.date,
-          isWorking: e.isWorking,
-        }));
-      } catch {
-        // non-fatal
-      }
-      calendar = {
-        name: chosen.name,
-        workDays: chosen.workDays,
-        hoursPerDay: chosen.hoursPerDay,
-        exceptions,
-      };
-    }
 
     activities = actResult.data.map((a) => {
       const raw = a as Record<string, unknown>;
@@ -87,33 +53,11 @@ export default async function WhatIfPage({ params }: Props) {
           (raw.earlyStart as string | null) ??
           null,
         plannedFinish: (raw.plannedFinish as string | null) ?? null,
+        actualStart: (raw.actualStart as string | null) ?? null,
+        actualFinish: (raw.actualFinish as string | null) ?? null,
         percentComplete: (raw.percentComplete as number) ?? 0,
       };
     });
-
-    dependencies = deps.map((d) => {
-      const raw = d as Record<string, unknown>;
-      return {
-        id: raw.id as string,
-        predecessorId: raw.predecessorId as string,
-        successorId: raw.successorId as string,
-        type: (raw.type as string) ?? "fs",
-        lagDays: (raw.lagDays as number) ?? 0,
-      };
-    });
-
-    // Get project finish from latest completed CPM job
-    const latestCpm = jobs.find(
-      (j) => {
-        const raw = j as Record<string, unknown>;
-        return (raw.type as string)?.toLowerCase() === "cpm" &&
-               (raw.status as string)?.toLowerCase() === "completed";
-      }
-    );
-    if (latestCpm) {
-      const result = (latestCpm as Record<string, unknown>).result as Record<string, unknown> | null;
-      projectFinish = (result?.projectFinish as string) ?? null;
-    }
   } catch (e) {
     error = e instanceof Error ? e.message : "Failed to load data";
   }
@@ -135,9 +79,6 @@ export default async function WhatIfPage({ params }: Props) {
           projectId={projectId}
           apiBaseUrl={getBrowserApiBaseUrl()}
           initialActivities={activities}
-          initialDependencies={dependencies}
-          projectFinish={projectFinish}
-          calendar={calendar}
         />
       )}
     </>

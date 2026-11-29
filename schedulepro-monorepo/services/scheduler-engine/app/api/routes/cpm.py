@@ -1,6 +1,6 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
-from app.api.authorization import is_legacy_project_id, require_legacy_access, require_project_access
+from app.api.authorization import is_legacy_project_id, require_project_access
 from app.schemas.cpm import (
     InlineActivityResult,
     InlineCalendar,
@@ -9,8 +9,8 @@ from app.schemas.cpm import (
     RunInlineCpmRequest,
     RunInlineCpmResponse,
 )
-from app.services.cpm_service import run_cpm as run_cpm_legacy
 from app.services.inmemory_cpm import run_inmemory_cpm
+from app.services.project_loader import start_not_before_for_constraint
 from app.services.postgres_cpm_service import run_cpm_postgres
 
 router = APIRouter()
@@ -18,15 +18,13 @@ router = APIRouter()
 
 @router.post("/run", response_model=RunCpmResponse)
 def run_cpm_endpoint(payload: RunCpmRequest) -> RunCpmResponse:
-    """Run CPM calculation.
+    """Run CPM calculation against Postgres.
 
-    Accepts either:
-      - A Prisma CUID project ID (e.g. "demo-project") → runs against Postgres
-      - A numeric legacy project ID (e.g. "4") → runs against SQLite
+    Project IDs are Prisma CUIDs (e.g. "demo-project"). Numeric IDs belonged
+    to the retired legacy SQLite engine and are rejected up front.
     """
     if is_legacy_project_id(payload.project_id):
-        require_legacy_access()
-        return run_cpm_legacy(payload)
+        raise HTTPException(status_code=400, detail="Legacy numeric project ids are no longer supported")
     require_project_access(payload.project_id)
     return run_cpm_postgres(payload)
 
@@ -48,9 +46,13 @@ def run_cpm_inline(payload: RunInlineCpmRequest) -> RunInlineCpmResponse:
             "calendarId": a.calendar_id,
             "actualStart": a.actual_start,
             "actualFinish": a.actual_finish,
-            "plannedStart": a.planned_start,
             "constraintType": a.constraint_type,
             "constraintDate": a.constraint_date,
+            # Same translation the loader applies, so the wizard's preview
+            # and the commit-time engine read constraints identically.
+            "startNotBefore": start_not_before_for_constraint(
+                a.constraint_type, a.constraint_date, a.actual_start
+            ),
             "status": a.status,
             "percentComplete": a.percent_complete,
         }

@@ -13,6 +13,7 @@ interface RunCpmApiResponse {
   project_id: string;
   status: string;
   project_finish: string | null;
+  errors?: string[] | null;
 }
 
 interface RunTiaApiResponse {
@@ -71,6 +72,7 @@ export interface RunCpmResponse {
   projectId: string;
   status: string;
   projectFinish: string | null;
+  errors: string[];
 }
 
 export interface RunTiaResponse {
@@ -190,7 +192,8 @@ export class SchedulerEngineClient {
     return {
       projectId: payload.project_id,
       status: payload.status,
-      projectFinish: payload.project_finish
+      projectFinish: payload.project_finish,
+      errors: payload.errors ?? []
     };
   }
 

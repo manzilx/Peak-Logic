@@ -1,39 +1,12 @@
 "use server";
 
-import { postToSchedulingEngine } from "../../../../../lib/scheduling-engine";
-
-const ENGINE_URL = process.env.SCHEDULER_ENGINE_URL ?? "http://localhost:8000";
-
-// Shape of the Python engine's POST /tia/run response. Field names are
-// snake_case straight from the engine; the panel maps them into its own
-// camelCase TiaResult shape. Nested arrays are typed as `unknown[]` rather
-// than duplicating the panel's local DelayImpact / WaterfallStep /
-// BackendActivityDates / BackendActivityShift interfaces — those types live
-// in the client component and this is a "use server" module. The caller
-// casts them back to the concrete shape it already trusts. The whole
-// response was implicitly `any` before this change, so typing the scalar
-// fields here is a strict improvement without weakening anything else.
-export interface TiaEngineResponse {
-  status: string;
-  schedule_source?: "baseline" | "current" | null;
-  errors?: string[];
-  warnings?: string[];
-  baseline_finish?: string | null;
-  impacted_finish?: string | null;
-  total_employer_delay?: number;
-  total_contractor_delay?: number;
-  total_neutral_delay?: number;
-  net_eot?: number;
-  delay_impacts?: unknown[];
-  waterfall_steps?: unknown[];
-  baseline_critical_ids?: string[];
-  impacted_critical_ids?: string[];
-  baseline_activity_dates?: unknown[];
-  impacted_activity_dates?: unknown[];
-  activity_shifts?: unknown[];
-  data_date?: string | null;
-  data_date_source?: "project" | "derived_actuals" | "today" | null;
-}
+import { callEngine } from "../../../../../lib/engine/tia";
+import type {
+  ActionResult,
+  TiaEngineResponse,
+  TiaRunRequest,
+} from "../../../../../lib/engine/tia";
+import { callSchedulingEngine } from "../../../../../lib/scheduling-engine";
 
 export async function runTiaAction(input: {
   projectId: string;
@@ -44,13 +17,11 @@ export async function runTiaAction(input: {
   // behaviour (try ORIGINAL baseline, fall back to current).
   baselineId?: string | null;
 }): Promise<ActionResult<TiaEngineResponse>> {
-  const body: Record<string, unknown> = {
+  const body: TiaRunRequest = {
     project_id: input.projectId,
     delay_event_ids: input.delayEventIds,
   };
-  if (input.baselineId === "__CURRENT__") {
-    body.use_current_schedule = true;
-  } else if (input.baselineId) {
+  if (input.baselineId) {
     body.baseline_id = input.baselineId;
   }
 
@@ -58,73 +29,7 @@ export async function runTiaAction(input: {
   // many events can take a while — 180s gives the engine plenty of room
   // while still failing fast (with a readable message) instead of hanging
   // the request indefinitely if the engine is stuck.
-  try {
-    const res = await postToSchedulingEngine("/tia/run", body as { project_id: string; baseline_id?: string; delay_event_ids: string[]; use_current_schedule?: boolean }, 180_000);
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      return { ok: false, error: `engine /tia/run returned ${res.status}${text ? `: ${text.slice(0, 200)}` : ""}` };
-    }
-    return { ok: true, data: (await res.json()) as TiaEngineResponse };
-  } catch (e) {
-    const msg = e instanceof Error && e.name === "TimeoutError"
-      ? "engine /tia/run timed out after 180s"
-      : e instanceof Error ? e.message : String(e);
-    return { ok: false, error: msg };
-  }
-}
-
-// Proxy the scope/suggest/enhance AI calls through the server so they hit the
-// engine via SCHEDULER_ENGINE_URL (server-side env). The browser does not need
-// — and used to wrongly rely on — NEXT_PUBLIC_ENGINE_URL for these.
-//
-// IMPORTANT: server actions that throw get their messages REDACTED by Next.js
-// in production ("An error occurred in the Server Components render…"). To
-// surface real diagnostics to the UI we return a discriminated union and the
-// caller checks `result.ok` instead of relying on a try/catch.
-
-export type ActionResult<T> =
-  | { ok: true; data: T }
-  | { ok: false; error: string };
-
-async function callEngine<T>(
-  path: string,
-  body: unknown,
-  timeoutMs?: number
-): Promise<ActionResult<T>> {
-  const url = `${ENGINE_URL}${path}`;
-  try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      ...(timeoutMs !== undefined
-        ? { signal: AbortSignal.timeout(timeoutMs) }
-        : {}),
-    });
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      // Log full diagnostics server-side (Railway logs) — the UI only sees
-      // the trimmed message because long bodies can leak sensitive context.
-      console.error(`[engine ${path}] ${res.status} from ${url}: ${text.slice(0, 500)}`);
-      return {
-        ok: false,
-        error: `engine ${path} returned ${res.status}${text ? `: ${text.slice(0, 200)}` : ""}`,
-      };
-    }
-    return { ok: true, data: (await res.json()) as T };
-  } catch (e) {
-    // AbortSignal.timeout() rejects fetch with a DOMException named
-    // "TimeoutError" — special-case it so the UI shows a readable timeout
-    // message instead of "The operation was aborted due to timeout".
-    if (e instanceof Error && e.name === "TimeoutError") {
-      const msg = `engine ${path} timed out after ${(timeoutMs ?? 0) / 1000}s`;
-      console.error(`[engine ${path}] ${msg}`);
-      return { ok: false, error: msg };
-    }
-    const msg = e instanceof Error ? e.message : String(e);
-    console.error(`[engine ${path}] fetch failed against ${url}: ${msg}`);
-    return { ok: false, error: `engine ${path} fetch failed: ${msg}` };
-  }
+  return callSchedulingEngine<TiaEngineResponse>("/tia/run", body, 180_000);
 }
 
 export async function identifyDelayScopeAction(input: {
@@ -376,9 +281,9 @@ export async function aiChatAction(input: {
     "You have access to FOUR analysis views for this project and MUST reason across all of them when answering:\n" +
     "  1. DELAY EVENTS   — the raw events logged by the user (type, responsibility, category, dates, affected activities).\n" +
     "  2. TIA RESULTS    — forensic iterative SCL Protocol analysis. Each event is applied one at a time against the then-current schedule, a fresh CPM forward pass runs after each, and per-event impacts are summed. Net EOT = employer + neutral.\n" +
-    "  3. CRITICAL PATH IMPACT — a client-side stacked preview. Every selected delay is applied at once in a SINGLE CPM pass; the reported slip is the net project-finish shift. This is typically SMALLER than the iterative TIA total because parallel critical paths collapse into one at the finish.\n" +
+      "  3. CRITICAL PATH IMPACT — a chart of the engine TIA result (TAB 2): baseline vs impacted bars for critical-path activities. It carries no figures of its own and is empty until the engine analysis has run.\n" +
     "  4. EOT SUMMARY    — derived view of TIA broken down by responsibility (employer / contractor / neutral) with SCL Protocol reasoning.\n\n" +
-    "When the user asks a question, synthesise across all four tabs. If the iterative TIA Net EOT and the stacked Critical Path Impact slip disagree, explicitly explain why (parallel paths, float absorption, working-day rounding) — do not treat one as wrong. When drafting claims, cite the forensic iterative number. When discussing what the project team will actually see in the schedule, cite the stacked slip. Always ground every figure in the data provided below and state the tab each figure came from.";
+    "When the user asks a question, synthesise across the tabs. The backend engine TIA result is the ONLY citable figure for delay, EOT, finish dates and critical path. If no engine TIA result is present in the data below, state that the analysis has not been run and ask the user to run it; do not quote estimates in its place. When drafting claims, cite only the engine TIA figures. Always ground every figure in the data provided below and state the tab each figure came from.";
 
   if (input.context) {
     systemPrompt += "\n\n=== LIVE PROJECT DATA (all four tabs) ===\n" + input.context;

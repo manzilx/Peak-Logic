@@ -1,9 +1,9 @@
 /**
- * Working-day calendar utilities for the frontend what-if simulator.
- *
- * Mirrors the logic in `services/scheduler-engine/app/services/postgres_cpm_service.py`
- * so the in-browser preview agrees with the authoritative backend CPM for
- * projects that use non-7-day calendars (e.g. Mon–Fri with holidays).
+ * Working-day calendar utilities for the web app's own date math (the Delay
+ * Analysis event form's delay-window ends, local-date parsing for the Critical
+ * Path Impact chart). Mirrors the engine's working-day logic so those dates
+ * agree with it on non-7-day calendars. This is not a scheduler: every
+ * schedule figure comes from the engine.
  *
  * Day-of-week convention matches Prisma + Python backend:
  *   Mon=0, Tue=1, Wed=2, Thu=3, Fri=4, Sat=5, Sun=6
@@ -63,6 +63,17 @@ function isoDate(d: Date): string {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+/** Exported name for {@link isoDate}: YYYY-MM-DD from LOCAL y/m/d (never toISOString). */
+export const toLocalIso = isoDate;
+
+/** Local-midnight Date from the first 10 chars (YYYY-MM-DD) of an ISO string. */
+export function parseLocalIso(iso: string): Date {
+  const y = Number(iso.slice(0, 4));
+  const m = Number(iso.slice(5, 7));
+  const day = Number(iso.slice(8, 10));
+  return new Date(y, m - 1, day);
 }
 
 /**
@@ -146,6 +157,23 @@ export function addWorkingDays(
     if (isWorkingDay(cur, cc)) remaining -= 1;
   }
   return cur;
+}
+
+/**
+ * ISO-string wrapper around {@link addWorkingDays}. Only the first 10 chars
+ * (YYYY-MM-DD) of `iso` are used, as a local date.
+ *
+ * "start + n" follows `addWorkingDays`: the start day is NOT counted; the
+ * result is the n-th working day after the start (e.g. Mon + 4 = Fri on a
+ * Mon–Fri calendar). n = 0 snaps forward to the start day or the next
+ * working day; n < 0 steps backwards.
+ */
+export function addWorkingDaysIso(
+  iso: string,
+  n: number,
+  cal: CompiledCalendar = compileCalendar(DEFAULT_CALENDAR)
+): string {
+  return toLocalIso(addWorkingDays(parseLocalIso(iso), n, cal));
 }
 
 /**

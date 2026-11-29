@@ -95,11 +95,16 @@ def test_engine_fails_closed_without_configured_credential(monkeypatch):
     assert post("/cpm/run", "project", TOKEN) == 503
 
 
-@pytest.mark.parametrize("path", ["/cpm/run", "/tia/run", "/monte-carlo/run"])
-def test_legacy_compute_requires_explicit_enablement(monkeypatch, path):
+@pytest.mark.parametrize("path", ["/cpm/run", "/tia/run"])
+def test_legacy_numeric_ids_are_rejected(monkeypatch, path):
+    monkeypatch.setenv("SCHEDULER_ENGINE_TOKEN", TOKEN)
+    assert post(path, "4", TOKEN) == 400
+
+
+def test_legacy_compute_requires_explicit_enablement(monkeypatch):
     monkeypatch.setenv("SCHEDULER_ENGINE_TOKEN", TOKEN)
     monkeypatch.delenv("SCHEDULER_ENGINE_ENABLE_LEGACY", raising=False)
-    assert post(path, "4", TOKEN) == 501
+    assert post("/monte-carlo/run", "4", TOKEN) == 501
 
 
 def test_authorized_cpm_persists_only_in_its_organization(monkeypatch):

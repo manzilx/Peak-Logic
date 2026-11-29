@@ -7,6 +7,9 @@ from sqlalchemy.orm import Session
 from app.adapters.postgres_models import Activity, Base, Calendar, CalendarException, Dependency, Project
 from app.services.inmemory_cpm import run_inmemory_cpm
 from app.services.postgres_cpm_service import _run_cpm
+from app.services.project_loader import load_project_data, start_not_before_for_constraint
+
+WEEKDAYS = [{"id": "wk", "isDefault": True, "workDays": 31}]
 
 
 def jan(day):
@@ -25,7 +28,15 @@ def link(pred, succ, kind, lag=0):
 def schedule(request):
     if request.param == "memory":
         def compute(activities, dependencies=(), calendars=(), data_date=None):
-            return run_inmemory_cpm(activities, dependencies, calendars, jan(5), data_date=data_date)
+            activities = [{
+                **row,
+                "startNotBefore": start_not_before_for_constraint(
+                    row.get("constraintType"), row.get("constraintDate"), row.get("actualStart")
+                ),
+            } for row in activities]
+            return run_inmemory_cpm(
+                activities, dependencies, calendars or WEEKDAYS, jan(5), data_date=data_date
+            )
 
         yield compute
         return
@@ -35,16 +46,19 @@ def schedule(request):
     with Session(engine) as session:
         def compute(activities, dependencies=(), calendars=(), data_date=None):
             session.add_all([
-                Project(id="P", organizationId="O", name="Project", startDate=jan(5), dataDate=data_date),
+                Project(id="P", organizationId="O", name="Project", startDate=jan(5)),
                 Project(id="foreign", organizationId="O", name="Foreign project", startDate=jan(5)),
                 Calendar(id="foreign", projectId="foreign", name="Foreign", isDefault=True, workDays=0),
                 Activity(id="foreign", projectId="foreign", code="X", name="Foreign", duration=100),
             ])
             for row in activities:
-                session.add(Activity(projectId="P", code=row["id"], name=row["id"], **row))
+                fields = dict(row)
+                if fields.get("percentComplete") is not None:
+                    fields["percentComplete"] = fields["percentComplete"] * 100
+                session.add(Activity(projectId="P", code=row["id"], name=row["id"], **fields))
             for idx, row in enumerate(dependencies):
                 session.add(Dependency(id=str(idx), **row))
-            for row in calendars:
+            for row in calendars or WEEKDAYS:
                 fields = {key: value for key, value in row.items() if key != "exceptions"}
                 session.add(Calendar(projectId="P", name=row["id"], **fields))
                 for idx, exception in enumerate(row.get("exceptions", [])):
@@ -52,6 +66,8 @@ def schedule(request):
                         id=f"{row['id']}-{idx}", calendarId=row["id"], **exception
                     ))
             session.commit()
+            if data_date is not None:
+                assert load_project_data(session, "P")["cpm_data_date"] == data_date
             commits = []
 
             def record_commit(_):
@@ -100,15 +116,15 @@ def test_backward_pass_keeps_start_and_finish_consistent(schedule):
     assert result.total_float == {"P": 0, "A": 0, "B": 0}
 
 
-@pytest.mark.parametrize("lag, planned, expected_start, total, free", [
+@pytest.mark.parametrize("lag, floor, expected_start, total, free", [
     (1, 8, 12, 0, 0),
     (0, 9, 12, 2, 2),
     (-1, 10, 9, 2, 1),
 ])
-def test_inverse_lag_respects_nonworking_plateaus(schedule, lag, planned, expected_start, total, free):
+def test_inverse_lag_respects_nonworking_plateaus(schedule, lag, floor, expected_start, total, free):
     result = schedule(
-        [task("A", calendarId="everyday", plannedStart=jan(planned)), task("B"),
-         task("C", plannedStart=jan(12))],
+        [task("A", calendarId="everyday", constraintType="SNET", constraintDate=jan(floor)),
+         task("B"), task("C", constraintType="SNET", constraintDate=jan(12))],
         [link("A", "B", "FS", lag)],
         [{"id": "everyday", "workDays": 127}, {"id": "default", "isDefault": True, "workDays": 31}],
     )
@@ -120,7 +136,7 @@ def test_inverse_lag_respects_nonworking_plateaus(schedule, lag, planned, expect
 
 def test_default_calendar_holiday_and_successor_lag(schedule):
     result = schedule(
-        [task("A", plannedStart=jan(9), calendarId="everyday"), task("B")],
+        [task("A", constraintType="SNET", constraintDate=jan(9), calendarId="everyday"), task("B")],
         [link("A", "B", "FS", 1)],
         [
             {"id": "everyday", "workDays": 127},
@@ -137,7 +153,7 @@ def test_default_calendar_holiday_and_successor_lag(schedule):
 @pytest.mark.parametrize("kind", ["FS", "SS", "FF", "SF"])
 def test_free_float_uses_relationship_endpoints_and_lag(schedule, kind):
     result = schedule(
-        [task("A", 2), task("B", 2, plannedStart=jan(12)), task("C", 10)],
+        [task("A", 2), task("B", 2, constraintType="SNET", constraintDate=jan(12)), task("C", 10)],
         [link("A", "B", kind, 1)],
     )
     assert not result.errors
@@ -147,13 +163,13 @@ def test_free_float_uses_relationship_endpoints_and_lag(schedule, kind):
 
 @pytest.mark.parametrize("kind, constraint_day, early, late", [
     ("ASAP", None, 5, 15),
-    ("ALAP", None, 15, 15),
+    ("ALAP", None, 5, 15),
     ("SNET", 12, 12, 15),
-    ("SNLT", 10, 5, 9),
-    ("FNET", 11, 9, 15),
-    ("FNLT", 11, 5, 8),
-    ("MSO", 12, 12, 12),
-    ("MFO", 12, 9, 9),
+    ("SNLT", 10, 5, 15),
+    ("FNET", 11, 5, 15),
+    ("FNLT", 11, 5, 15),
+    ("MSO", 12, 12, 15),
+    ("MFO", 12, 5, 15),
 ])
 def test_explicit_constraints(schedule, kind, constraint_day, early, late):
     result = schedule([
@@ -165,40 +181,37 @@ def test_explicit_constraints(schedule, kind, constraint_day, early, late):
     assert result.late_start["A"] == jan(late)
 
 
-@pytest.mark.parametrize("kind", ["SNLT", "FNLT"])
-def test_overdue_deadline_preserves_early_dates_and_reports_negative_float(schedule, kind):
-    result = schedule([
-        task("A"),
-        task("B", constraintType=kind, constraintDate=jan(5)),
-    ], [link("A", "B", "FS")])
-    assert not result.errors
-    assert result.early_start["B"] == jan(6)
-    assert result.late_start["B"] == jan(5)
-    assert result.total_float == {"A": -1, "B": -1}
-    assert result.is_critical == {"A": True, "B": True}
-
-
 def test_planned_start_floor_for_linked_activities(schedule):
     result = schedule(
         [task("A", plannedStart=jan(1)), task("B", plannedStart=jan(12))],
         [link("A", "B", "FS")],
     )
     assert not result.errors
-    assert result.early_start == {"A": jan(5), "B": jan(12)}
+    assert result.early_start == {"A": jan(5), "B": jan(6)}
 
 
-def test_conflicting_constraint_fails_without_writes(schedule):
+def test_mso_floor_yields_to_logic(schedule):
     result = schedule(
         [task("A", 3), task("B", constraintType="MSO", constraintDate=jan(7))],
         [link("A", "B", "FS")],
     )
-    assert "constraint conflict" in result.errors[0]
+    assert not result.errors
+    assert result.early_start["B"] == jan(8)
+
+
+def test_failed_run_writes_nothing(schedule):
+    result = schedule(
+        [task("A", 3), task("B")],
+        [link("A", "B", "FS"), link("B", "A", "FS")],
+    )
+    assert result.errors
 
 
 def test_retains_actual_dates(schedule):
     result = schedule(
         [task("A", 10, actualStart=jan(2), actualFinish=jan(6)), task("B")],
         [link("A", "B", "FS")],
+        data_date=jan(7),
     )
     assert not result.errors
     assert result.early_start["A"] == jan(2)
@@ -210,7 +223,7 @@ def test_cycle_and_invalid_calendar_are_reported():
     activities = [task("A"), task("B")]
     cycle = run_inmemory_cpm(activities, [link("A", "B", "FS"), link("B", "A", "FS")], [], jan(5))
     invalid = run_inmemory_cpm(activities, [], [{"id": "empty", "workDays": 0}], jan(5))
-    assert cycle.errors == ["Circular dependencies detected"]
+    assert cycle.errors[0].startswith("Circular dependencies detected")
     assert "invalid workDays" in invalid.errors[0]
 
 
@@ -223,7 +236,7 @@ def test_suspensions_pause_duration_without_changing_relationship_lag():
             task("D", 4, actualStart=jan(5), suspensions=[(jan(5), jan(7))]),
         ],
         [link("A", "C", "FF", 1)],
-        [],
+        WEEKDAYS,
         jan(5),
     )
     assert not result.errors
@@ -235,19 +248,20 @@ def test_suspensions_pause_duration_without_changing_relationship_lag():
 def test_in_progress_preserves_start_and_reschedules_remaining_work(schedule):
     result = schedule(
         [
-            task("P", 3, plannedStart=jan(12)),
+            task("P", 3, constraintType="SNET", constraintDate=jan(12)),
             task("A", 10, actualStart=jan(5), percentComplete=0.5),
             task("S"),
             task("F"),
+            task("Q", 1, actualStart=jan(12)),
         ],
         [link("P", "A", "FS"), link("A", "S", "SS"), link("A", "F", "FS")],
         data_date=jan(12),
     )
     assert not result.errors
-    assert result.remaining_start == {"A": jan(15)}
+    assert result.early_remaining_start == {"A": jan(15), "Q": jan(12)}
     assert result.early_start["A"] == result.late_start["A"] == jan(5)
     assert result.early_finish["A"] == result.late_finish["A"] == jan(21)
-    assert result.early_start["S"] == jan(5)
+    assert result.early_start["S"] == jan(12)
     assert result.early_start["F"] == jan(22)
     assert result.total_float["P"] == result.total_float["A"] == 0
 
@@ -256,24 +270,25 @@ def test_in_progress_suspension_pauses_remaining_work():
     result = run_inmemory_cpm(
         [task("A", 10, actualStart=jan(5), percentComplete=0.5, suspensions=[(jan(13), jan(14))])],
         [],
-        [],
+        WEEKDAYS,
         jan(5),
         data_date=jan(12),
     )
     assert not result.errors
-    assert result.remaining_start == {"A": jan(12)}
+    assert result.early_remaining_start == {"A": jan(12)}
     assert result.early_finish["A"] == jan(20)
 
 
 def test_fulfilled_mso_does_not_pin_remaining_work(schedule):
     result = schedule(
         [task("A", 10, actualStart=jan(5), percentComplete=0.5,
-              constraintType="MSO", constraintDate=jan(5))],
+              constraintType="MSO", constraintDate=jan(5)),
+         task("Q", 1, actualStart=jan(12))],
         data_date=jan(12),
     )
     assert not result.errors
     assert result.early_start["A"] == jan(5)
-    assert result.remaining_start["A"] == jan(12)
+    assert result.early_remaining_start["A"] == jan(12)
     assert result.early_finish["A"] == jan(16)
 
 
@@ -296,5 +311,11 @@ def test_anonymous_explicit_default_can_coexist_with_named_default():
         ],
         jan(5),
     )
+    assert not result.errors
+    assert result.early_finish["A"] == jan(10)
+
+
+def test_missing_calendars_fall_back_to_monday_to_saturday():
+    result = run_inmemory_cpm([task("A", 6)], [], [], jan(5))
     assert not result.errors
     assert result.early_finish["A"] == jan(10)

@@ -5,6 +5,7 @@ import { Injectable, Logger, NotFoundException, BadRequestException } from "@nes
 import {
   CreateImportJobSchema,
   ImportJobSchema,
+  XerImportSummarySchema,
   type CreateImportJob
 } from "@schedulepro/contracts";
 import { prisma } from "@schedulepro/db";
@@ -43,6 +44,7 @@ export class ImportsService {
         fileName: true,
         activitiesCreated: true,
         errorLog: true,
+        summary: true,
         createdAt: true
       }
     });
@@ -56,6 +58,7 @@ export class ImportsService {
         fileName: j.fileName,
         activitiesCreated: j.activitiesCreated,
         errorLog: j.errorLog,
+        summary: XerImportSummarySchema.safeParse(j.summary).data ?? null,
         createdAt: j.createdAt.toISOString()
       }))
     );
@@ -72,6 +75,7 @@ export class ImportsService {
         fileName: true,
         activitiesCreated: true,
         errorLog: true,
+        summary: true,
         createdAt: true
       }
     });
@@ -85,6 +89,7 @@ export class ImportsService {
       fileName: job.fileName,
       activitiesCreated: job.activitiesCreated,
       errorLog: job.errorLog,
+      summary: XerImportSummarySchema.safeParse(job.summary).data ?? null,
       createdAt: job.createdAt.toISOString()
     });
   }
@@ -255,6 +260,7 @@ export class ImportsService {
         fileName: failedJob.fileName,
         activitiesCreated: failedJob.activitiesCreated,
         errorLog: failedJob.errorLog,
+        summary: null,
         createdAt: failedJob.createdAt.toISOString()
       });
     }
@@ -267,6 +273,7 @@ export class ImportsService {
       fileName: job.fileName,
       activitiesCreated: job.activitiesCreated,
       errorLog: job.errorLog,
+      summary: null,
       createdAt: job.createdAt.toISOString()
     });
   }
