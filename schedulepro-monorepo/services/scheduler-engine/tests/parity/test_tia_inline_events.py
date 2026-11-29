@@ -186,6 +186,29 @@ def test_inline_suspension(run_tia):
     assert not [i for i in result.impacted_critical_ids if i.startswith("__")]
 
 
+def test_inline_suspension_straddling_the_data_date(run_tia):
+    """02-20..03-11 on P200: only the 10 days from the data date count."""
+    result = run_tia(
+        include_stored_events=False,
+        inline_events=[
+            {
+                "name": "Suspension",
+                "delay_type": "SUSPENSION",
+                "responsibility": "EMPLOYER",
+                "start_date": "2026-02-20",
+                "duration_days": 20,
+                "affected_activity_ids": ["51"],
+            }
+        ],
+    )
+
+    assert result.status == "completed"
+    assert result.impacted_finish == "2026-03-26"
+    assert result.finish_delta_days == 10
+    assert result.delay_impacts[0].impact_days == 10
+    assert any("before the data date" in w for w in result.warnings)
+
+
 def test_inline_event_on_unknown_activity_is_skipped(run_tia):
     result = run_tia(
         include_stored_events=False,

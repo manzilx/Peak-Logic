@@ -176,7 +176,6 @@ def test_shared_extension_keeps_its_window_when_one_target_is_completed(db):
     assert result.net_eot == 0
 
 
-@pytest.mark.xfail(strict=True, reason="C3: suspension modelled as a start-blocker, not main's non-working window")
 @pytest.mark.parametrize("actual_start", [None, MONDAY])
 def test_one_day_suspension_stops_unfinished_work(db, actual_start):
     db.add(Activity(
@@ -208,7 +207,6 @@ def test_added_activity_blocks_its_successor_until_the_added_work_finishes(db):
     assert result.net_eot == 4
 
 
-@pytest.mark.xfail(strict=True, reason="C3: suspension modelled as a start-blocker, not main's non-working window")
 def test_saturday_impact_counts_with_seven_day_project_default(db):
     db.get(Calendar, "weekdays").isDefault = False
     db.add_all([
@@ -246,7 +244,7 @@ def test_failed_event_fails_the_analysis(db, monkeypatch):
 
     def fail_after_delay(activities, *args, **kwargs):
         result = run_cpm(activities, *args, **kwargs)
-        if any(str(activity["id"]).startswith("__DELAY_") for activity in activities):
+        if any(activity.get("suspensions") for activity in activities):
             result.errors.append("test CPM failure")
         return result
 
@@ -320,3 +318,120 @@ def test_late_start_moves_remaining_work_without_rewriting_actual_start(db):
     assert impact.post_early_start == "2026-06-04"
     assert impact.moved_days == 1
     assert impact.no_impact_reason == "impacted_finish"
+
+
+def test_suspension_consumes_float_without_moving_the_finish(db):
+    db.add_all([
+        Activity(id="a", projectId="project", code="A", name="Activity", duration=5),
+        Activity(id="x", projectId="project", code="X", name="Longer", duration=10),
+    ])
+    add_event(db, "a")
+    db.commit()
+
+    result = analyze()
+    assert result.status == "completed"
+    assert result.baseline_finish == result.impacted_finish == "2026-06-12"
+    assert result.net_eot == 0
+    impact = result.delay_impacts[0]
+    assert (impact.float_before, impact.float_after, impact.float_consumed) == (5, 4, 1)
+    row = impact.activity_impacts[0]
+    assert row.moved_days == 1
+    assert (row.pre_total_float, row.post_total_float) == (5, 4)
+    assert row.no_impact_reason == "moved_no_finish"
+    assert {s.id: s.shift_days for s in result.activity_shifts} == {"a": 1}
+    dates = {d.id: (d.early_start, d.early_finish) for d in result.impacted_activity_dates}
+    assert dates["a"] == ("2026-06-01", "2026-06-08")
+
+
+def test_suspension_after_the_activity_finishes_is_classified(db):
+    db.add_all([
+        Activity(id="a", projectId="project", code="A", name="First", duration=2),
+        Activity(id="b", projectId="project", code="B", name="Second", duration=5),
+        Dependency(id="ab", predecessorId="a", successorId="b", type="FS", lagDays=0),
+    ])
+    add_event(db, "a")
+    db.commit()
+
+    result = analyze()
+    assert result.status == "completed"
+    assert result.baseline_finish == result.impacted_finish == "2026-06-09"
+    assert result.net_eot == 0
+    impact = result.delay_impacts[0]
+    assert impact.activity_impacts[0].moved_days == 0
+    assert impact.activity_impacts[0].no_impact_reason == "finishes_before_window"
+    assert "finish BEFORE the delay window" in impact.narrative
+
+
+def test_suspension_before_the_activity_starts_is_classified(db):
+    db.add_all([
+        Activity(id="a", projectId="project", code="A", name="First", duration=5),
+        Activity(id="b", projectId="project", code="B", name="Second", duration=5),
+        Dependency(id="ab", predecessorId="a", successorId="b", type="FS", lagDays=0),
+    ])
+    add_event(db, "b")
+    db.commit()
+
+    result = analyze()
+    assert result.status == "completed"
+    assert result.baseline_finish == result.impacted_finish == "2026-06-12"
+    assert result.delay_impacts[0].activity_impacts[0].no_impact_reason == "starts_after_window"
+
+
+def test_concurrent_duplicate_suspension_loses_no_further_day(db):
+    db.add(Activity(id="a", projectId="project", code="A", name="Activity", duration=5))
+    add_event(db, "a")
+    add_event(db, "a", event_id="second")
+    db.commit()
+
+    result = analyze()
+    assert result.status == "completed"
+    assert [d.impact_days for d in result.delay_impacts] == [1, 0]
+    assert result.impacted_finish == "2026-06-08"
+    assert result.net_eot == 1
+    assert result.delay_impacts[0].concurrent_with == ["second"]
+    assert result.delay_impacts[1].concurrent_with == ["event"]
+    assert result.delay_impacts[1].activity_impacts[0].no_impact_reason == "no_working_days_lost"
+    assert [step.delta_days for step in result.waterfall_steps] == [1, 0]
+
+
+def test_finish_driven_activity_restarts_earlier_around_the_window(db):
+    # B finishes with A through an FF link, so pausing it on the Thursday
+    # re-plans its three days to start a day earlier: Jun 2-5, not Jun 3-5.
+    db.add_all([
+        Activity(id="a", projectId="project", code="A", name="Driver", duration=5),
+        Activity(id="b", projectId="project", code="B", name="Driven", duration=3),
+        Dependency(id="ab", predecessorId="a", successorId="b", type="FF", lagDays=0),
+    ])
+    add_event(db, "b")
+    db.commit()
+
+    result = analyze()
+    assert result.status == "completed"
+    assert result.baseline_finish == result.impacted_finish == "2026-06-05"
+    assert result.net_eot == 0
+    impact = result.delay_impacts[0]
+    row = impact.activity_impacts[0]
+    assert (row.pre_early_start, row.post_early_start) == ("2026-06-03", "2026-06-02")
+    assert row.moved_days == -1
+    assert row.no_impact_reason == "started_earlier"
+    assert "re-planned to start earlier" in row.pinned_reason
+    assert "re-planned to start earlier around the delay window" in impact.narrative
+    dates = {d.id: (d.early_start, d.early_finish) for d in result.impacted_activity_dates}
+    assert dates["b"] == ("2026-06-02", "2026-06-05")
+
+
+def test_weekend_window_start_before_a_monday_data_date_does_not_warn(db):
+    # The actual start derives the data date: Monday 2026-06-08. The window
+    # opens on the Saturday before it, so it loses no working day early.
+    db.add(Activity(
+        id="a", projectId="project", code="A", name="Activity", duration=5,
+        actualStart=date(2026, 6, 8),
+    ))
+    add_event(db, "a", start=date(2026, 6, 6))
+    db.commit()
+
+    result = analyze()
+    assert result.status == "completed"
+    assert result.data_date == "2026-06-08"
+    assert not any("before the data date" in w for w in result.warnings)
+    assert result.net_eot == 1

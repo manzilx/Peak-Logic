@@ -227,7 +227,6 @@ def test_cycle_and_invalid_calendar_are_reported():
     assert "invalid workDays" in invalid.errors[0]
 
 
-@pytest.mark.xfail(strict=True, reason="C3: per-activity suspension windows not ported from main")
 def test_suspensions_pause_duration_without_changing_relationship_lag():
     result = run_inmemory_cpm(
         [
@@ -237,7 +236,7 @@ def test_suspensions_pause_duration_without_changing_relationship_lag():
             task("D", 4, actualStart=jan(5), suspensions=[(jan(5), jan(7))]),
         ],
         [link("A", "C", "FF", 1)],
-        [],
+        WEEKDAYS,
         jan(5),
     )
     assert not result.errors
@@ -267,12 +266,11 @@ def test_in_progress_preserves_start_and_reschedules_remaining_work(schedule):
     assert result.total_float["P"] == result.total_float["A"] == 0
 
 
-@pytest.mark.xfail(strict=True, reason="C3: per-activity suspension windows not ported from main")
 def test_in_progress_suspension_pauses_remaining_work():
     result = run_inmemory_cpm(
         [task("A", 10, actualStart=jan(5), percentComplete=0.5, suspensions=[(jan(13), jan(14))])],
         [],
-        [],
+        WEEKDAYS,
         jan(5),
         data_date=jan(12),
     )

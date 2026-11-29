@@ -133,7 +133,10 @@ class ActivityImpact(BaseModel):
     status: str  # COMPLETE | IN_PROGRESS | NOT_STARTED
     pre_early_start: str | None = None
     post_early_start: str | None = None
-    moved_days: int = 0  # working days, in this activity's calendar
+    # Signed working days, in this activity's BASE calendar, that its
+    # movable start or its early finish moved — the larger positive shift
+    # (a suspension can hold the start and push only the finish).
+    moved_days: int = 0
     pinned: bool = False  # true if the activity's ES couldn't move
     pinned_reason: str | None = None  # human-readable why
     pre_total_float: int = 0
@@ -155,6 +158,14 @@ class ActivityImpact(BaseModel):
     #                              delay window's end
     #   - "finishes_before_window" NOT_STARTED, planned EF is before the
     #                              delay window's start
+    #   - "started_earlier"        suspension-window event paused the
+    #                              activity, but a finish-driven link held
+    #                              its finish, so its work was re-planned to
+    #                              start earlier (moved < 0, finish unchanged)
+    #   - "no_working_days_lost"   suspension-window event overlapping the
+    #                              activity, but every day it covers was
+    #                              already non-working or already suspended
+    #                              by an earlier event
     #   - "unknown"                fallback (should never fire — a
     #                              non-zero count means we missed a bucket)
     no_impact_reason: str = "unknown"
@@ -227,6 +238,11 @@ class ActivityShift(BaseModel):
     headline Net EOT / Total Slip even when activities use different
     calendars from the project default (e.g. a Mon–Fri engineering
     calendar vs. a Mon–Sat construction calendar).
+
+    Measured on the movable start. When the start did not move but the
+    activity carries a suspension window and kept its duration, the
+    early-finish shift is reported instead — a suspension that holds the
+    start still pushes the finish.
     """
 
     id: str

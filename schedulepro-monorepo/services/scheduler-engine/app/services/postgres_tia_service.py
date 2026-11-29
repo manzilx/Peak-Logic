@@ -203,7 +203,7 @@ def _chain_roots(
     """Return the activities in `affected_ids` that have NO transitive
     predecessor also in `affected_ids`.
 
-    Used by the suspension/added-activity model so we attach the synthetic
+    Used by the added-activity model so we attach the synthetic
     blocker only to the "leading edge" of each affected chain. Downstream
     affected activities propagate through their existing dependencies.
     Parallel chains each get their own anchor.
@@ -368,10 +368,13 @@ def _apply_delay_to_activities(
       multiply across serial activities on the critical path.
     - LATE_START: Push each affected activity's start forward by durationDays
       from its current CPM early start (site access restriction, permit delay, etc.)
-    - SUSPENSION: Insert a synthetic predecessor activity that blocks all affected
-      activities for the suspension duration. This correctly models work stoppage
-      without multiplying the delay across serial activities.
-    - ADDED_ACTIVITY: Insert a synthetic predecessor (same as suspension)
+    - SUSPENSION: Attach the delay window (see `_suspension_window`) to every
+      affected activity as a suspension. The CPM treats those dates as
+      non-working for that activity's own work: work pauses inside the
+      window and resumes after it, without multiplying the delay across
+      serial activities. No activity or dependency is added.
+    - ADDED_ACTIVITY: Insert a synthetic predecessor activity that blocks the
+      affected chain roots for the added work's duration.
     """
     affected_ids = set(delay_event["affectedActivityIds"])
     delay_type = delay_event["delayType"]
@@ -385,13 +388,13 @@ def _apply_delay_to_activities(
     # increase on each. Handle it via the SUSPENSION model so the impact is a
     # single delay_days shift instead of N × delay_days when the affected
     # activities are serial on the critical path.
-    if delay_type == "DURATION_EXTENSION" and len(affected_ids) > 1:
+    if _uses_window_model(delay_event):
         delay_type = "SUSPENSION"
 
     # NOTE: We deliberately do NOT collapse multi-activity LATE_START into
     # SUSPENSION. The SUSPENSION model only pushes activities whose work
-    # overlaps the synthetic blocker window — activities planned to start
-    # AFTER `delay_start + delay_days` are unchanged. For an EOT claim
+    # overlaps the delay window — activities planned to start AFTER the
+    # window ends are unchanged. For an EOT claim
     # like "Client Suspension of Work" the user's mental model is "every
     # affected activity slips by delay_days", which is exactly what
     # per-activity LATE_START does (each activity's startNotBefore pushed
@@ -414,9 +417,19 @@ def _apply_delay_to_activities(
                     if dur + delay_days > 0:
                         act["percentComplete"] = done / (dur + delay_days)
 
-    elif delay_type in ("SUSPENSION", "ADDED_ACTIVITY"):
+    elif delay_type == "SUSPENSION":
+        # Work stops for the window and resumes after it: every affected
+        # activity loses the window's dates from its own working time. The
+        # CPM unions overlapping windows, so a repeated day is lost once.
+        if delay_days > 0:
+            window = _suspension_window(delay_event, cal_cache)
+            for act in activities:
+                if act["id"] in affected_ids:
+                    act.setdefault("suspensions", []).append(window)
+
+    elif delay_type == "ADDED_ACTIVITY":
         # Insert a synthetic predecessor that all affected activities must wait for.
-        # This models "no work can proceed until the suspension/added work is done"
+        # This models "no work can proceed until the added work is done"
         # without inflating each activity's duration individually.
         synth_id = f"__DELAY_{delay_event['id']}"
 
@@ -532,11 +545,62 @@ def _event_span(
         start = date.fromisoformat(start)
     duration = ev["durationDays"]
     if cal_cache is not None:
-        # Match CPM: a blocker beginning on a weekend or holiday starts
-        # consuming its duration on the next working day.
+        # A delay beginning on a weekend or holiday starts consuming its
+        # duration on the next working day.
         start = cal_cache.next_working(start, cal_id)
         return start.toordinal(), cal_cache.add_days(start, duration, cal_id).toordinal()
     return start.toordinal(), start.toordinal() + duration
+
+
+def _uses_window_model(event: dict) -> bool:
+    """Whether ``event`` is modelled as a suspension window.
+
+    SUSPENSION, and a DURATION_EXTENSION on more than one distinct
+    activity (one physical delay blocking them all), pause the affected
+    work for a window of dates. Every other type keeps its own model.
+    """
+    delay_type = event.get("delayType")
+    if delay_type == "SUSPENSION":
+        return True
+    return (
+        delay_type == "DURATION_EXTENSION"
+        and len(set(event.get("affectedActivityIds") or ())) > 1
+    )
+
+
+def _suspension_window(event: dict, cal_cache) -> tuple[date, date]:
+    """Inclusive ``(start, end)`` calendar dates a window-model event suspends.
+
+    ``durationDays`` is working days of the project DEFAULT calendar, the
+    same span concurrency detection uses. The window opens on the event's
+    own start date (a weekend there is non-working anyway) and closes on
+    the last default-calendar working day of the span.
+    """
+    start = event["startDate"]
+    if isinstance(start, str):
+        start = date.fromisoformat(start)
+    _, end_ord = _event_span(event, cal_cache, None)
+    return start, cal_cache.add_days(date.fromordinal(end_ord), -1, None)
+
+
+def _activity_movement(pre_cpm, post_cpm, aid: str, cal_cache, cal_id) -> int:
+    """Signed working days ``aid`` moved, without counting one shift twice.
+
+    Both endpoints are compared — the movable start and the early finish —
+    because a suspension can hold the start and push only the finish. The
+    shift is counted in the activity's BASE calendar. The largest positive
+    shift wins; with none, the most negative (0 when nothing moved).
+    """
+    endpoints = (
+        (_movable_start(pre_cpm, aid), _movable_start(post_cpm, aid)),
+        (pre_cpm.early_finish.get(aid), post_cpm.early_finish.get(aid)),
+    )
+    shifts = []
+    for before, after in endpoints:
+        if before is None or after is None or before == after:
+            continue
+        shifts.append(cal_cache.signed_days(before, after, cal_id))
+    return max(shifts) if any(shift > 0 for shift in shifts) else min(shifts, default=0)
 
 
 def _detect_concurrency(
@@ -762,6 +826,13 @@ def _generate_narrative(
                 "starts_after_window": "scheduled to start AFTER the delay window ends",
                 "finishes_before_window":
                     "scheduled to finish BEFORE the delay window starts",
+                "started_earlier":
+                    "re-planned to start earlier around the delay window, "
+                    "finish unchanged (finish-driven link)",
+                "no_working_days_lost":
+                    "overlapping the delay window without losing a working "
+                    "day (already non-working or already suspended by an "
+                    "earlier event)",
                 "float_absorbed": "had enough float to absorb the delay",
                 "moved_no_finish":
                     "moved within the schedule but the project finish was held by a parallel path",
@@ -772,6 +843,8 @@ def _generate_narrative(
                 "in_progress_pinned",
                 "starts_after_window",
                 "finishes_before_window",
+                "started_earlier",
+                "no_working_days_lost",
                 "float_absorbed",
                 "moved_no_finish",
                 "unknown",
@@ -782,12 +855,24 @@ def _generate_narrative(
                 if n > 0:
                     line_parts.append(f"{n} {label_map[code]}")
             breakdown = "; ".join(line_parts) if line_parts else "no breakdown available"
+            if _uses_window_model(event):
+                # A window pauses work wherever it overlaps it, so the
+                # start date alone is not what decides whether it binds.
+                advice = (
+                    "For a meaningful EOT, re-pick activities whose "
+                    "remaining work overlaps the delay window AND whose "
+                    "total float is less than the delay duration."
+                )
+            else:
+                advice = (
+                    "For a meaningful EOT, re-pick activities that are "
+                    "in-progress or NOT-STARTED with planned start inside the "
+                    "delay window AND total float less than the delay duration."
+                )
             parts.append(
                 f"No impact on project completion. Of {affected_count} "
                 f"selected activities: {breakdown}. "
-                f"For a meaningful EOT, re-pick activities that are "
-                f"in-progress or NOT-STARTED with planned start inside the "
-                f"delay window AND total float less than the delay duration."
+                f"{advice}"
             )
         elif moved_count >= 0 and affected_count > 0:
             # Legacy path — bucket counts not supplied.
@@ -1219,6 +1304,16 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             # Reuse previous CPM result instead of running a redundant pass
             pre_cpm = prev_cpm
 
+            # Window-model events (see _uses_window_model) suspend one
+            # window of dates; the classification below measures every
+            # event type against the same event-level window.
+            window_model = _uses_window_model(event)
+            window = (
+                _suspension_window(event, cal_cache)
+                if (event.get("durationDays") or 0) > 0
+                else None
+            )
+
             # Get float for affected activities before the delay
             affected_ids = set(event["affectedActivityIds"])
             affected_codes = [
@@ -1269,10 +1364,40 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 )
                 continue
 
+            # Recorded progress already says what happened before the data
+            # date, so the CPM cannot pause work there. Say so rather than
+            # let the window's early days silently drop out. The first
+            # default-calendar working day of the window is what counts: a
+            # weekend start just before a Monday data date loses nothing.
+            if (
+                window_model
+                and window is not None
+                and tia_data_date is not None
+                and cal_cache.next_working(window[0], None) < tia_data_date
+            ):
+                if window[1] < tia_data_date:
+                    event_warnings.append(
+                        f"Delay event '{event['name']}': its window "
+                        f"{window[0].isoformat()} to {window[1].isoformat()} "
+                        f"lies wholly before the data date "
+                        f"{tia_data_date.isoformat()}. Those days are taken "
+                        "as already reflected in recorded progress, so the "
+                        "window suspends no remaining work."
+                    )
+                else:
+                    event_warnings.append(
+                        f"Delay event '{event['name']}': its window "
+                        f"{window[0].isoformat()} to {window[1].isoformat()} "
+                        f"starts before the data date "
+                        f"{tia_data_date.isoformat()}. Only the days on or "
+                        "after the data date suspend remaining work; the "
+                        "earlier days are taken as already reflected in "
+                        "recorded progress."
+                    )
+
             # ── Anchor post_cpm floats to the DB → pre_cpm view ──
-            # The post-CPM has run with the synthetic delay predecessor
-            # injected, so its early/late dates are CORRECT for the
-            # delayed schedule. But its float values come from its own
+            # The post-CPM has run with the delay applied, so its
+            # early/late dates are CORRECT for the delayed schedule. But its float values come from its own
             # backward pass, which (like baseline_cpm) can diverge from
             # P6. Recipe: DELTA the moved_days against the DB-anchored
             # pre-state float to get a calibrated post-state float.
@@ -1284,6 +1409,10 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             # that match P6 + the actual movement the CPM computed.
             # Gated on TIA_DB_FLOAT_ANCHOR — off, post_cpm keeps the
             # floats its own backward pass produced.
+            # Known limit: with the anchor ON, float consumption is still
+            # measured on the early-start shift only, so a suspension that
+            # pauses work without moving the start shows no float
+            # consumption here (nor a residual below). The flag defaults OFF.
             if TIA_DB_FLOAT_ANCHOR:
                 for a in current_activities:
                     aid = a["id"]
@@ -1395,16 +1524,22 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             float_consumed_min = min(per_activity_consumed, default=0)
             float_consumed_max = max(per_activity_consumed, default=0)
 
-            # Did the delay actually bind? Compare pre vs post ES for every
-            # affected activity. If zero activities moved, the synthetic
-            # suspension predecessor / LATE_START push had no effect —
-            # usually because selected activities are already complete or
-            # planned outside the delay window.
+            # Did the delay actually bind? Compare pre vs post start AND
+            # finish for every affected activity (_activity_movement). If
+            # zero activities moved, the delay had no effect — usually
+            # because selected activities are already complete or planned
+            # outside the delay window.
             moved_count = 0
             for aid in affected_ids:
-                pre_es = _movable_start(pre_cpm, aid)
-                post_es = _movable_start(post_cpm, aid)
-                if pre_es and post_es and post_es != pre_es:
+                cid = next(
+                    (a.get("calendarId") for a in data["activities"] if a["id"] == aid),
+                    None,
+                )
+                try:
+                    moved = _activity_movement(pre_cpm, post_cpm, aid, cal_cache, cid)
+                except Exception:
+                    moved = 0
+                if moved != 0:
                     moved_count += 1
             unbound = (
                 len(affected_ids) > 0 and moved_count == 0 and impact_days == 0
@@ -1442,23 +1577,16 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             # exactly why a delay produced the EOT it did, instead of
             # guessing from a "0 of N rescheduled" headline.
             #
-            # We also classify each activity into one of seven buckets via
+            # We also classify each activity into one of the buckets via
             # `no_impact_reason` so the web can render a structured "0 of
             # 14 selected activities — 8 complete, 4 start after the delay
             # window, 2 absorbed by float" breakdown rather than a single
             # vague paragraph. See ActivityImpact schema for the bucket list.
-            ev_start_for_window = event["startDate"]
-            if isinstance(ev_start_for_window, str):
-                ev_start_for_window = date.fromisoformat(ev_start_for_window)
-            ev_duration = max(0, int(event.get("durationDays") or 0))
-            # End of the delay's binding window in the calendar of the
-            # FIRST affected activity (a reasonable proxy when activities
-            # use mixed calendars). Computed on demand below.
             act_impacts: list[ActivityImpact] = []
             for aid in event["affectedActivityIds"]:
                 # Locate the activity's static data (status, etc.) — use the
                 # ORIGINAL data["activities"] list since current_activities
-                # has synthetic delay rows appended.
+                # may have added-activity delay rows appended.
                 act_static = next(
                     (a for a in data["activities"] if a["id"] == aid), None
                 )
@@ -1476,14 +1604,14 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 post_es = _movable_start(post_cpm, aid)
                 pre_tf = pre_cpm.total_float.get(aid, 0)
                 post_tf = post_cpm.total_float.get(aid, 0)
-                # Working-day shift in this activity's own calendar.
-                shift = 0
-                if pre_es and post_es and post_es != pre_es:
-                    cid = act_static.get("calendarId")
-                    try:
-                        shift = cal_cache.signed_days(pre_es, post_es, cid)
-                    except Exception:
-                        shift = 0
+                # Working-day shift of the start or the finish, in this
+                # activity's own (base) calendar — a suspension can hold
+                # the start and push only the finish.
+                cid = act_static.get("calendarId")
+                try:
+                    shift = _activity_movement(pre_cpm, post_cpm, aid, cal_cache, cid)
+                except Exception:
+                    shift = 0
                 # Pinned reason — explain WHY a row didn't move.
                 pinned = False
                 pinned_reason = None
@@ -1509,13 +1637,17 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                         )
                     # else: in-progress with data_date is re-schedulable for
                     # remaining work — not pinned.
-                elif shift == 0 and pre_es and post_es == pre_es:
+                elif (
+                    not window_model
+                    and shift == 0
+                    and pre_es
+                    and post_es == pre_es
+                ):
                     # NotStart but not moved — likely outside the delay window.
                     pinned_reason = (
                         f"Planned ES {pre_es} is outside the delay's "
-                        f"binding window — the synthetic predecessor "
-                        f"finishes before this activity was due to start, "
-                        f"so the delay doesn't push it."
+                        f"binding window — the delay is over before this "
+                        f"activity was due to start, so it doesn't push it."
                     )
                 # ── Classify the no-impact bucket ──
                 # The buckets mirror the schema doc on ActivityImpact and
@@ -1549,37 +1681,49 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                     # didn't budge. Decide whether the activity sat AFTER
                     # the delay window or BEFORE it — the difference
                     # matters for the narrative ("scheduled later" vs
-                    # "already finished by then").
-                    cid = act_static.get("calendarId")
-                    delay_window_end = None
-                    if ev_duration > 0:
-                        try:
-                            delay_window_end = cal_cache.add_days(
-                                ev_start_for_window, ev_duration, cid
-                            )
-                        except Exception:
-                            delay_window_end = None
-
+                    # "already finished by then"). A window-model event
+                    # that overlaps the activity yet cost it nothing gets
+                    # its own bucket.
                     pre_ef = pre_cpm.early_finish.get(aid)
-                    if delay_window_end and pre_es and pre_es > delay_window_end:
+                    if window is not None and pre_es and pre_es > window[1]:
                         no_impact_reason = "starts_after_window"
                         if pinned_reason is None:
                             pinned_reason = (
                                 f"Planned to start {pre_es.isoformat()} — "
                                 f"after the delay's binding window ends "
-                                f"({delay_window_end.isoformat()}). "
-                                f"The synthetic predecessor finishes before "
-                                f"this activity was due to start, so no push."
+                                f"({window[1].isoformat()}). "
+                                f"The delay is over before this activity "
+                                f"was due to start, so no push."
                             )
-                    elif pre_ef and pre_ef < ev_start_for_window:
+                    elif window is not None and pre_ef and pre_ef < window[0]:
                         no_impact_reason = "finishes_before_window"
                         if pinned_reason is None:
                             pinned_reason = (
                                 f"Planned to finish {pre_ef.isoformat()} — "
                                 f"before the delay window opens "
-                                f"({ev_start_for_window.isoformat()}). "
+                                f"({window[0].isoformat()}). "
                                 f"The activity was due to be done by the "
                                 f"time the delay starts."
+                            )
+                    elif window_model and shift < 0:
+                        # A finish-driven link held the finish, so the
+                        # kernel re-planned the paused work earlier.
+                        no_impact_reason = "started_earlier"
+                        if pinned_reason is None:
+                            pinned_reason = (
+                                "The delay window paused this activity, but "
+                                "its finish is held by a finish-driven link, "
+                                "so its work was re-planned to start earlier "
+                                "and the finish did not move."
+                            )
+                    elif window_model:
+                        no_impact_reason = "no_working_days_lost"
+                        if pinned_reason is None:
+                            pinned_reason = (
+                                "The delay window overlaps this activity, "
+                                "but it lost no working day — those days "
+                                "were already non-working or already "
+                                "suspended by an earlier event."
                             )
                     elif pinned_reason and "outside" in pinned_reason.lower():
                         # Existing "outside the delay's binding window"
@@ -1720,7 +1864,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 for a in data["activities"]:
                     aid = a["id"]
                     # Only act on real activities — skip the synthetic
-                    # __DELAY_* rows the suspension model injects.
+                    # __DELAY_* rows the added-activity model injects.
                     if aid not in real_ids:
                         continue
                     # Skip already-complete activities (pinned to actuals).
@@ -1812,12 +1956,23 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             Mirrors the CPM engine's per-activity calendar arithmetic so the
             Gantt's per-row '+Nd' labels add up to the headline Net EOT
             even when calendars differ across activities.
+
+            The shift is measured on the movable start. A suspension can
+            hold the start and push only the finish, so when the activity
+            carries suspensions and its scheduled duration is unchanged,
+            the `_activity_movement` value (start and finish both
+            compared, base calendar) is reported instead, matching the
+            row's moved_days.
             """
             if baseline_cpm is None or prev_cpm is None:
                 return []
             cal_of = {
                 a["id"]: a.get("calendarId") for a in data["activities"]
             }
+            baseline_duration = {
+                a["id"]: (a.get("duration", 0) or 0) for a in baseline_activities
+            }
+            current_of = {a["id"]: a for a in current_activities}
             out: list[ActivityShift] = []
             for aid in real_ids:
                 b = _movable_start(baseline_cpm, aid)
@@ -1847,6 +2002,27 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                         exc_info=True,
                     )
                     continue
+                current = current_of.get(aid)
+                if (
+                    current is not None
+                    and current.get("suspensions")
+                    and aid in baseline_duration
+                    and (current.get("duration", 0) or 0) == baseline_duration[aid]
+                ):
+                    b_ef = baseline_cpm.early_finish.get(aid)
+                    s_ef = prev_cpm.early_finish.get(aid)
+                    if b_ef is not None and s_ef is not None:
+                        try:
+                            shift = _activity_movement(
+                                baseline_cpm, prev_cpm, aid, cal_cache, cid
+                            )
+                        except Exception:
+                            logger.warning(
+                                "activity_shifts: skipping %s due to calendar error",
+                                aid,
+                                exc_info=True,
+                            )
+                            continue
                 if shift != 0:
                     out.append(ActivityShift(id=aid, shift_days=shift))
             return out

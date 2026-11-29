@@ -88,7 +88,7 @@ function delayLastDayIso(
 //     was supposed to be done before the delay even began)
 //   - planned/early start is strictly after the delay window ends
 //     (work scheduled to begin after the suspension is over — the
-//     synthetic predecessor doesn't bind, TIA reports 0 rescheduled)
+//     window never overlaps it, TIA reports 0 rescheduled)
 //
 // If `delayStart` is empty, only the completed check applies. If
 // `delayDays` is 0 / unknown, only the "finish before start" check applies.
@@ -106,6 +106,8 @@ type NoImpactReason =
   | "in_progress_pinned"
   | "starts_after_window"
   | "finishes_before_window"
+  | "started_earlier"
+  | "no_working_days_lost"
   | "unknown";
 
 const NO_IMPACT_REASON_LABELS: Record<NoImpactReason, string> = {
@@ -118,6 +120,10 @@ const NO_IMPACT_REASON_LABELS: Record<NoImpactReason, string> = {
   starts_after_window: "scheduled to start AFTER the delay window ends",
   finishes_before_window:
     "scheduled to finish BEFORE the delay window starts",
+  started_earlier:
+    "re-planned to start earlier around the delay window; finish unchanged",
+  no_working_days_lost:
+    "overlaps the delay window but lost no working day (already non-working or already suspended)",
   unknown: "unclassified",
 };
 
@@ -129,6 +135,8 @@ const NO_IMPACT_REASON_COLOR: Record<NoImpactReason, string> = {
   in_progress_pinned: "#9333ea",
   starts_after_window: "#dc2626",
   finishes_before_window: "#dc2626",
+  started_earlier: "#475569",
+  no_working_days_lost: "#475569",
   unknown: "#94a3b8",
 };
 
@@ -140,6 +148,8 @@ const NO_IMPACT_REASON_ORDER: ReadonlyArray<NoImpactReason> = [
   "in_progress_pinned",
   "starts_after_window",
   "finishes_before_window",
+  "started_earlier",
+  "no_working_days_lost",
   "float_absorbed",
   "moved_no_finish",
   "impacted_finish",
@@ -246,7 +256,7 @@ interface BackendActivityImpact {
   // Categorisation produced by the Python TIA engine. One of:
   //   impacted_finish | moved_no_finish | float_absorbed | complete |
   //   in_progress_pinned | starts_after_window | finishes_before_window |
-  //   unknown
+  //   started_earlier | no_working_days_lost | unknown
   // Optional + defaults to "unknown" so older engine builds don't break.
   no_impact_reason?: string;
 }
@@ -1317,6 +1327,8 @@ export function DelayAnalysisPanel({
       in_progress_pinned: 0,
       starts_after_window: 0,
       finishes_before_window: 0,
+      started_earlier: 0,
+      no_working_days_lost: 0,
       float_absorbed: 0,
       moved_no_finish: 0,
       impacted_finish: 0,
@@ -2873,12 +2885,20 @@ export function DelayAnalysisPanel({
                   >
                     <strong>
                       {formDelayType === "suspension"
-                        ? "Suspension"
-                        : "Late-start"}{" "}
-                      delays bind to active work.
+                        ? "Suspension delays pause work scheduled inside the window."
+                        : "Late-start delays bind to active work."}
                     </strong>{" "}
-                    Pick activities <em>in-progress</em> or with{" "}
-                    <em>planned start inside the delay window</em>{" "}
+                    {formDelayType === "suspension" ? (
+                      <>
+                        Pick activities whose work{" "}
+                        <em>overlaps the delay window</em>
+                      </>
+                    ) : (
+                      <>
+                        Pick activities <em>in-progress</em> or with{" "}
+                        <em>planned start inside the delay window</em>
+                      </>
+                    )}{" "}
                     {formStartDate && formDurationDays > 0 && (
                       <>
                         ({formStartDate} to{" "}
@@ -3763,10 +3783,10 @@ export function DelayAnalysisPanel({
                               fontStyle: "italic",
                             }}
                           >
-                            For a non-zero EOT, re-pick activities that are
-                            in-progress or NOT-STARTED with a planned start
-                            inside the delay window AND total float less than
-                            the delay duration.
+                            For a non-zero EOT, re-pick activities whose
+                            remaining work overlaps the delay window (for a
+                            late start: a planned start inside it) AND total
+                            float less than the delay duration.
                           </div>
                         </div>
                       );
@@ -3838,7 +3858,12 @@ export function DelayAnalysisPanel({
                             <div title="Start of the remaining work after the delay is applied.">
                               Movable start (after)
                             </div>
-                            <div style={{ textAlign: "right" }}>Moved</div>
+                            <div
+                              style={{ textAlign: "right" }}
+                              title="Working days this activity's start or finish moved. A suspension can pause work mid-activity: the start stays put and only the finish moves."
+                            >
+                              Moved
+                            </div>
                             <div style={{ textAlign: "right" }}>TF→</div>
                             <div style={{ textAlign: "right" }}>Used</div>
                             <div>Why pinned (if not moved)</div>
@@ -3895,8 +3920,16 @@ export function DelayAnalysisPanel({
                                 <div
                                   style={{
                                     fontVariantNumeric: "tabular-nums",
-                                    color: moved ? "#dc2626" : "inherit",
-                                    fontWeight: moved ? 600 : 400,
+                                    color:
+                                      ai.pre_early_start !==
+                                      ai.post_early_start
+                                        ? "#dc2626"
+                                        : "inherit",
+                                    fontWeight:
+                                      ai.pre_early_start !==
+                                      ai.post_early_start
+                                        ? 600
+                                        : 400,
                                   }}
                                 >
                                   {ai.post_early_start ?? "—"}
@@ -3910,7 +3943,7 @@ export function DelayAnalysisPanel({
                                   }}
                                 >
                                   {moved
-                                    ? `+${ai.moved_days}d`
+                                    ? `${ai.moved_days > 0 ? "+" : ""}${ai.moved_days}d`
                                     : "—"}
                                 </div>
                                 <div
@@ -4281,6 +4314,9 @@ export function DelayAnalysisPanel({
                           // the start of REMAINING work, so an in-progress
                           // activity can shift while the bar it is drawn on
                           // begins at an actual start that never moves.
+                          // Likewise the engine reports the finish shift when
+                          // a suspension paused the activity without moving
+                          // its start.
                           parts.push(
                             `${row.shiftDays > 0 ? "+" : ""}${row.shiftDays}d`
                           );

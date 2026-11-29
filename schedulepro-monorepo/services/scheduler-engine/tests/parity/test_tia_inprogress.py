@@ -228,7 +228,7 @@ def test_late_start_pushes_the_remaining_start_not_the_actual_start():
     assert delayed.project_finish == date(2026, 3, 21)
 
 
-@pytest.mark.parametrize("delay_type", ["SUSPENSION", "ADDED_ACTIVITY"])
+@pytest.mark.parametrize("delay_type", ["ADDED_ACTIVITY"])
 def test_synthetic_blocker_holds_the_remaining_work(delay_type):
     """The blocker occupies 03-02..03-11, so the remainder restarts 03-12."""
     activities, _, delayed = _apply(delay_type, 10)
@@ -238,6 +238,56 @@ def test_synthetic_blocker_holds_the_remaining_work(delay_type):
     assert delayed.early_finish[blocker["id"]] == date(2026, 3, 11)
     assert delayed.early_remaining_start["A"] == date(2026, 3, 12)
     assert delayed.project_finish == date(2026, 3, 21)
+
+
+def _suspend(duration: int, start: date):
+    """Baseline the in-progress chain, suspend A from ``start``, re-run."""
+    activities = _inprogress_activities()
+    dependencies: list[dict] = []
+    baseline = _run(activities, dependencies)
+    event = _event("SUSPENSION", duration)
+    event["startDate"] = start
+    _apply_delay_to_activities(
+        activities, dependencies, event, InMemoryCalCache(_CAL7), baseline
+    )
+    return activities, dependencies, _run(activities, dependencies)
+
+
+def test_suspension_pauses_the_remaining_work():
+    """03-02..03-11 is suspended, so the remainder restarts 03-12."""
+    activities, dependencies, delayed = _suspend(10, _DATA_DATE)
+
+    assert [a["id"] for a in activities] == ["A"]
+    assert dependencies == []
+    assert activities[0]["suspensions"] == [(date(2026, 3, 2), date(2026, 3, 11))]
+    assert delayed.early_start["A"] == date(2026, 2, 10)
+    assert delayed.early_remaining_start["A"] == date(2026, 3, 12)
+    assert delayed.project_finish == date(2026, 3, 21)
+
+
+def test_suspension_inside_the_remaining_work_pauses_it_midway():
+    """Work runs 03-02..03-04, stops 03-05..03-07, resumes to 03-14."""
+    _, _, delayed = _suspend(3, date(2026, 3, 5))
+
+    assert delayed.early_remaining_start["A"] == _DATA_DATE
+    assert delayed.project_finish == date(2026, 3, 14)
+
+
+def test_suspension_straddling_the_data_date_costs_only_later_days():
+    """02-20..03-11: only 03-02..03-11 is lost, the rest is history."""
+    activities, _, delayed = _suspend(20, date(2026, 2, 20))
+
+    assert activities[0]["suspensions"] == [(date(2026, 2, 20), date(2026, 3, 11))]
+    assert delayed.early_remaining_start["A"] == date(2026, 3, 12)
+    assert delayed.project_finish == date(2026, 3, 21)
+
+
+def test_suspension_wholly_before_the_data_date_costs_nothing():
+    """02-16..02-20 is already reflected in the recorded progress."""
+    _, _, delayed = _suspend(5, date(2026, 2, 16))
+
+    assert delayed.early_remaining_start["A"] == _DATA_DATE
+    assert delayed.project_finish == date(2026, 3, 11)
 
 
 def test_duration_extension_on_inprogress_adds_the_full_extension():

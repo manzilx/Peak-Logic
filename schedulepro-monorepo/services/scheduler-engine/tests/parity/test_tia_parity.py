@@ -256,7 +256,7 @@ def test_late_start_events_accumulate_from_refreshed_cpm():
     assert delayed.project_finish == date(2026, 1, 19)
 
 
-@pytest.mark.parametrize("delay_type", ["SUSPENSION", "ADDED_ACTIVITY"])
+@pytest.mark.parametrize("delay_type", ["ADDED_ACTIVITY"])
 def test_future_blocker_honors_event_start_not_before(delay_type):
     activities = [_act("A", 3)]
     dependencies: list[dict] = []
@@ -279,6 +279,32 @@ def test_future_blocker_honors_event_start_not_before(delay_type):
     assert blocker["plannedStart"] == blocker["startNotBefore"] == date(2026, 2, 1)
     assert delayed.early_start[blocker["id"]] == date(2026, 2, 1)
     assert delayed.early_start["A"] == date(2026, 2, 5)
+
+
+def test_future_suspension_is_a_window_not_a_blocker():
+    """A suspension after the activity finishes adds no row and no link."""
+    activities = [_act("A", 3)]
+    dependencies: list[dict] = []
+    _apply_delay_to_activities(
+        activities,
+        dependencies,
+        {
+            "id": "SUSPENSION",
+            "name": "SUSPENSION",
+            "affectedActivityIds": ["A"],
+            "delayType": "SUSPENSION",
+            "durationDays": 4,
+            "startDate": date(2026, 2, 1),
+        },
+        InMemoryCalCache(_CAL7),
+    )
+    delayed = run_inmemory_cpm(activities, dependencies, _CAL7, date(2026, 1, 5))
+
+    assert not [a for a in activities if a["id"].startswith("__DELAY_")]
+    assert dependencies == []
+    assert activities[0]["suspensions"] == [(date(2026, 2, 1), date(2026, 2, 4))]
+    assert delayed.early_start["A"] == date(2026, 1, 5)
+    assert delayed.early_finish["A"] == date(2026, 1, 7)
 
 
 # ── Engine data date + data-quality warnings ─────────────────────────

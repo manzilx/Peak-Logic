@@ -13,9 +13,14 @@ from __future__ import annotations
 import math
 from copy import deepcopy
 from datetime import date
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple, Union
 
 import networkx as nx
+
+# A calendar id is a loaded calendar's id, None for the project default, or
+# the tuple key of a per-activity suspension overlay (see
+# InMemoryCalCache.with_suspensions).
+CalId = Optional[Union[str, Tuple[str, str]]]
 
 
 # ── Calendar Utilities (same as postgres_cpm_service) ──────────────
@@ -164,7 +169,7 @@ class InMemoryCalCache:
     """
 
     def __init__(self, calendars: List[dict]):
-        self._cache: Dict[str, Tuple[Set[int], Set[date], Set[date]]] = {}
+        self._cache: Dict[CalId, Tuple[Set[int], Set[date], Set[date]]] = {}
         # Hard-coded final fallback: Mon–Sat, no holidays. Overwritten below
         # if the project has at least one calendar.
         self._default: Tuple[Set[int], Set[date], Set[date]] = (
@@ -199,28 +204,60 @@ class InMemoryCalCache:
         elif first_loaded is not None:
             self._default = first_loaded
 
-    def get(self, cal_id: Optional[str]) -> Tuple[Set[int], Set[date], Set[date]]:
+    def get(self, cal_id: CalId) -> Tuple[Set[int], Set[date], Set[date]]:
         if cal_id and cal_id in self._cache:
             return self._cache[cal_id]
         return self._default
 
-    def add_days(self, start: date, days: int, cal_id: Optional[str]) -> date:
+    def with_suspensions(
+        self, key: str, cal_id: CalId, intervals: List[Tuple[date, date]]
+    ) -> CalId:
+        """Register ``key``'s WORK calendar and return its id.
+
+        The work calendar is ``cal_id`` (with the usual default fallback)
+        minus every suspended date: each inclusive ``(start, end)`` interval
+        is added to the holidays and removed from the extra working days.
+        Overlapping intervals are a set union, so a day suspended twice is
+        lost once.
+        """
+        wd, hols, extra = self.get(cal_id)
+        suspended: Set[date] = set()
+        for start, end in intervals:
+            if isinstance(start, str):
+                start = date.fromisoformat(start)
+            if isinstance(end, str):
+                end = date.fromisoformat(end)
+            if start > end:
+                raise ValueError(f"Activity {key} has an invalid suspension interval")
+            suspended.update(
+                date.fromordinal(o)
+                for o in range(start.toordinal(), end.toordinal() + 1)
+            )
+        overlay = ("__suspended__", key)
+        self._cache[overlay] = (wd, hols | suspended, extra - suspended)
+        return overlay
+
+    def is_working(self, d: date, cal_id: CalId) -> bool:
+        wd, hols, extra = self.get(cal_id)
+        return _is_working_day(d, wd, hols, extra)
+
+    def add_days(self, start: date, days: int, cal_id: CalId) -> date:
         wd, hols, extra = self.get(cal_id)
         return _add_working_days(start, days, wd, hols, extra)
 
-    def next_working(self, d: date, cal_id: Optional[str]) -> date:
+    def next_working(self, d: date, cal_id: CalId) -> date:
         wd, hols, extra = self.get(cal_id)
         return _next_working_day(d, wd, hols, extra)
 
-    def floor_working(self, d: date, cal_id: Optional[str]) -> date:
+    def floor_working(self, d: date, cal_id: CalId) -> date:
         wd, hols, extra = self.get(cal_id)
         return _floor_working_day(d, wd, hols, extra)
 
-    def days_between(self, start: date, end: date, cal_id: Optional[str]) -> int:
+    def days_between(self, start: date, end: date, cal_id: CalId) -> int:
         wd, hols, extra = self.get(cal_id)
         return _working_days_between(start, end, wd, hols, extra)
 
-    def signed_days(self, a: date, b: date, cal_id: Optional[str]) -> int:
+    def signed_days(self, a: date, b: date, cal_id: CalId) -> int:
         """Working days from ``a`` to ``b``; negative when ``b`` precedes ``a``."""
         return _signed_days(self, a, b, cal_id)
 
@@ -228,7 +265,7 @@ class InMemoryCalCache:
 # ── Relationship Inversion ────────────────────────────────────────
 
 def _signed_days(
-    cal: InMemoryCalCache, a: date, b: date, cal_id: Optional[str]
+    cal: InMemoryCalCache, a: date, b: date, cal_id: CalId
 ) -> int:
     """Working days from ``a`` to ``b``, negative when ``b`` precedes ``a``.
 
@@ -247,8 +284,8 @@ def _pred_limit(
     dep_type: str,
     lag: int,
     limit_date: date,
-    succ_cid: Optional[str],
-    pred_cid: Optional[str],
+    succ_cid: CalId,
+    pred_cid: CalId,
 ) -> date:
     """Invert one relationship: the latest predecessor working date X such
     that the forward map for this edge, evaluated at X, leaves the
@@ -350,7 +387,39 @@ def run_inmemory_cpm(
       id, calendarId, duration, actualStart, actualFinish, plannedStart,
       constraintType, constraintDate, status
     Optional:
-      percentComplete (float 0.0–1.0), startNotBefore (date or ISO string)
+      percentComplete (float 0.0–1.0), startNotBefore (date or ISO string),
+      suspensions (list of inclusive ``(start, end)`` pairs, date or ISO
+      string)
+
+    Suspensions — work pauses and resumes:
+      An activity carrying ``suspensions`` gets a WORK calendar: its base
+      calendar minus the union of every suspended date (overlapping
+      windows are a set union, never summed). A ``start > end`` pair is
+      reported in ``result.errors``. The work calendar places and counts
+      the activity's OWN work — snapping its early start or remaining
+      start onto a working day, walking its duration forward and
+      backward, flooring the project end to its late finish, the
+      predecessor-side final step of every relationship inverse, and
+      total and free float. Relationship lag is NOT paused: it is counted
+      in the successor's BASE calendar, then snapped onto the work
+      calendar. Float is measured in the work calendar so that LS - ES
+      equals LF - EF.
+
+      Consequences: a window before the activity starts, before the data
+      date, or on days that were non-working anyway has no effect; one
+      straddling the data date costs only the days on or after it; one
+      after the finish moves no early date but reduces the late finish
+      and the float. A not-started milestone cannot land inside a window
+      and snaps to the next work-calendar day. In-progress remaining work
+      is placed and walked in the work calendar, ``early_remaining_start``
+      is the first day work is actually done, and float stays on the
+      finish. Completed work, a milestone with an actual start, and fully
+      progressed work are untouched (historic dates never move; the fully
+      progressed finish stays the last BASE working day before the data
+      date). A legacy pin (actualStart, no data date) walks its duration
+      in the work calendar; if its actual start is a base working day but
+      suspended, that day did no work and its float is measured on the
+      finish.
 
     Scheduling anchors — IMPORTANT:
       ``plannedStart`` is descriptive imported metadata and does not affect
@@ -431,6 +500,20 @@ def run_inmemory_cpm(
 
     act_map: Dict[str, dict] = {a["id"]: a for a in activities}
 
+    # Per-activity WORK calendars: the base calendar minus the activity's
+    # suspended dates. Only activities that carry suspensions get one, so
+    # everywhere else ``work_cal.get(act_id, cid)`` is just the base id.
+    work_cal: Dict[str, CalId] = {}
+    for a in activities:
+        if a.get("suspensions"):
+            try:
+                work_cal[a["id"]] = cal.with_suspensions(
+                    a["id"], a.get("calendarId"), a["suspensions"]
+                )
+            except (ValueError, TypeError) as error:
+                result.errors.append(str(error))
+                return result
+
     # Build graph. MultiDiGraph, not DiGraph: a pair of activities may be
     # joined by more than one relationship (the SS+FF "ladder" is standard
     # EPC logic) and DiGraph silently keeps only the last edge added, so
@@ -476,10 +559,14 @@ def run_inmemory_cpm(
     pinned: Set[str] = set()
     remaining_of: Dict[str, int] = {}
     early_remaining_start: Dict[str, date] = {}
+    #   finish_float          — legacy-pinned activities whose actual start
+    #                           fell on a suspended day: float on the finish.
+    finish_float: Set[str] = set()
 
     for act_id in topo_order:
         act = act_map[act_id]
         cid = act.get("calendarId")
+        wid = work_cal.get(act_id, cid)
         dur = act.get("duration", 0) or 0
 
         actual_start = act.get("actualStart")
@@ -573,11 +660,11 @@ def run_inmemory_cpm(
                     # Predecessor FF means my finish >= pred finish (+lag). Convert
                     # to required-start for the remainder: required_ef - (remaining - 1).
                     required_ef = cal.add_days(p_ef, lag, cid) if lag else p_ef
-                    rem_start = cal.add_days(required_ef, -(remaining - 1), cid)
+                    rem_start = cal.add_days(required_ef, -(remaining - 1), wid)
                     remain_start_constraints.append(rem_start)
                 elif dep_type == "SF":
                     required_ef = cal.add_days(p_es, lag, cid) if lag else p_es
-                    rem_start = cal.add_days(required_ef, -(remaining - 1), cid)
+                    rem_start = cal.add_days(required_ef, -(remaining - 1), wid)
                     remain_start_constraints.append(rem_start)
 
             snb = act.get("startNotBefore")
@@ -586,8 +673,8 @@ def run_inmemory_cpm(
                     snb = date.fromisoformat(snb)
                 remain_start_constraints.append(snb)
 
-            remain_start = cal.next_working(max(remain_start_constraints), cid)
-            ef[act_id] = cal.add_days(remain_start, remaining - 1, cid)
+            remain_start = cal.next_working(max(remain_start_constraints), wid)
+            ef[act_id] = cal.add_days(remain_start, remaining - 1, wid)
             remaining_of[act_id] = remaining
             early_remaining_start[act_id] = remain_start
             continue
@@ -600,7 +687,19 @@ def run_inmemory_cpm(
             if dur == 0:
                 ef[act_id] = es[act_id]
             else:
-                ef[act_id] = cal.add_days(es[act_id], dur - 1, cid)
+                # A suspended actual start did no work that day, so the
+                # duration walk takes one more work-calendar day and float
+                # is measured on the finish (the start is historic).
+                blocked = (
+                    wid != cid
+                    and cal.is_working(es[act_id], cid)
+                    and not cal.is_working(es[act_id], wid)
+                )
+                ef[act_id] = cal.add_days(
+                    es[act_id], dur - 1 + (1 if blocked else 0), wid
+                )
+                if blocked:
+                    finish_float.add(act_id)
             continue
 
         # ── NOT_STARTED: early dates come from the logic. ──
@@ -634,7 +733,7 @@ def run_inmemory_cpm(
         es_from_start = max(start_constraints) if start_constraints else None
         if finish_constraints:
             required_ef = max(finish_constraints)
-            es_from_finish = cal.add_days(required_ef, -(dur - 1), cid) if dur > 0 else required_ef
+            es_from_finish = cal.add_days(required_ef, -(dur - 1), wid) if dur > 0 else required_ef
         else:
             es_from_finish = None
 
@@ -655,18 +754,21 @@ def run_inmemory_cpm(
         base = max(candidates) if candidates else project_start
         if data_date is not None and data_date > base:
             base = data_date
-        es[act_id] = cal.next_working(base, cid)
+        es[act_id] = cal.next_working(base, wid)
 
         if dur == 0:
             ef_candidate = es[act_id]
             if finish_constraints:
                 required_ef = max(finish_constraints)
+                if wid != cid:
+                    # A milestone cannot land inside a suspension window.
+                    required_ef = cal.next_working(required_ef, wid)
                 if required_ef > ef_candidate:
                     ef_candidate = required_ef
                     es[act_id] = ef_candidate
             ef[act_id] = ef_candidate
         else:
-            ef[act_id] = cal.add_days(es[act_id], dur - 1, cid)
+            ef[act_id] = cal.add_days(es[act_id], dur - 1, wid)
 
     result.project_finish = max(ef.values()) if ef else project_start
 
@@ -682,6 +784,7 @@ def run_inmemory_cpm(
     for act_id in reversed(topo_order):
         act = act_map[act_id]
         cid = act.get("calendarId")
+        wid = work_cal.get(act_id, cid)
         dur = act.get("duration", 0) or 0
 
         # ── Pin immovable activities ──
@@ -728,7 +831,7 @@ def run_inmemory_cpm(
             else:
                 continue
 
-            limit = _pred_limit(cal, dep_type, lag, limit_date, succ_cid, cid)
+            limit = _pred_limit(cal, dep_type, lag, limit_date, succ_cid, wid)
             if dep_type in ("FS", "FF"):
                 finish_bw.append(limit)
             else:
@@ -737,7 +840,7 @@ def run_inmemory_cpm(
         # project_end belongs to whichever activity finishes last, on ITS
         # calendar. Floor it onto a day this activity can work, or a Mon–Fri
         # activity inherits a Saturday late finish and a day of phantom float.
-        lf[act_id] = min([cal.floor_working(project_end, cid)] + finish_bw)
+        lf[act_id] = min([cal.floor_working(project_end, wid)] + finish_bw)
 
         if act_id in remaining_of:
             # D6: the start is historic and cannot move, so P6 pins LS to
@@ -745,7 +848,7 @@ def run_inmemory_cpm(
             # start_bw is deliberately dropped — SS/SF links out of
             # in-progress work constrain nothing.
             late_remaining_start[act_id] = cal.add_days(
-                lf[act_id], -(remaining_of[act_id] - 1), cid
+                lf[act_id], -(remaining_of[act_id] - 1), wid
             )
             ls[act_id] = es[act_id]
             continue
@@ -753,7 +856,7 @@ def run_inmemory_cpm(
         if dur == 0:
             ls[act_id] = lf[act_id]
         else:
-            ls[act_id] = cal.add_days(lf[act_id], -(dur - 1), cid)
+            ls[act_id] = cal.add_days(lf[act_id], -(dur - 1), wid)
 
         if start_bw and min(start_bw) < ls[act_id]:
             ls[act_id] = min(start_bw)
@@ -761,11 +864,12 @@ def run_inmemory_cpm(
             if dur == 0:
                 lf[act_id] = ls[act_id]
             else:
-                lf[act_id] = cal.add_days(ls[act_id], dur - 1, cid)
+                lf[act_id] = cal.add_days(ls[act_id], dur - 1, wid)
 
     # ── Float Calculation ──
     for act_id in topo_order:
         cid = act_map[act_id].get("calendarId")
+        wid = work_cal.get(act_id, cid)
 
         if act_id in pinned:
             # Done is done: zero float, and nothing left that could slip
@@ -779,11 +883,14 @@ def run_inmemory_cpm(
             result.free_float[act_id] = 0
             continue
 
-        if act_id in remaining_of:
+        if act_id in remaining_of or act_id in finish_float:
             # D6: the start is historic, so float is measured on the finish.
-            tf = _signed_days(cal, ef[act_id], lf[act_id], cid)
+            # Same for a legacy pin whose actual start was suspended: that
+            # day did no work, so LS-ES no longer equals LF-EF. Float is
+            # counted in the WORK calendar, where the two agree otherwise.
+            tf = _signed_days(cal, ef[act_id], lf[act_id], wid)
         elif act_id in ls and act_id in es:
-            tf = _signed_days(cal, es[act_id], ls[act_id], cid)
+            tf = _signed_days(cal, es[act_id], ls[act_id], wid)
         else:
             tf = 0
 
@@ -825,8 +932,8 @@ def run_inmemory_cpm(
             else:
                 continue
 
-            limit = _pred_limit(cal, dep_type, lag, early, succ_cid, cid)
-            ff_candidates.append(_signed_days(cal, origin, limit, cid))
+            limit = _pred_limit(cal, dep_type, lag, early, succ_cid, wid)
+            ff_candidates.append(_signed_days(cal, origin, limit, wid))
 
         if ff_candidates:
             ff = min(ff_candidates)
