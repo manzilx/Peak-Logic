@@ -965,8 +965,18 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
         # complete. The constraint floor is recomputed as if the activity
         # had not started — the loader withholds it from started work, and
         # once the actual start is gone the SNET/MSO binds again.
+        # The activities that actually lost progress are counted so the
+        # baseline-drift disclosure below can say why the finish moved.
+        stripped_progress_count = 0
         if bl0_map:
             for act in data["activities"]:
+                if (
+                    act.get("actualStart") is not None
+                    or act.get("actualFinish") is not None
+                    or (act.get("status") or "NOT_STARTED") != "NOT_STARTED"
+                    or (act.get("percentComplete") or 0) > 0
+                ):
+                    stripped_progress_count += 1
                 bl_data = bl0_map.get(act["id"])
                 if bl_data:
                     act["plannedStart"] = bl_data["plannedStart"]
@@ -1102,8 +1112,11 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
         # falls back to a six-day week. Reporting a "baseline finish" that
         # is not the baseline's own finish, silently, is the same class of
         # misstatement as reporting a data date the engine never used.
-        # Disclose it; the cure is importing the real calendars, not
-        # bending these dates.
+        # Two causes, disclosed differently. If the overlay stripped
+        # progress (a progressed snapshot used as BL-0), the as-planned
+        # re-derivation differs for that reason, so any drift at all is
+        # reported as such. Otherwise drift beyond a week points at missing
+        # calendars; the cure is importing them, not bending these dates.
         if bl0_map and baseline_finish is not None:
             snapshot_finishes = [
                 bl["plannedFinish"]
@@ -1120,7 +1133,17 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 # are exactly what is in doubt when this fires, so counting
                 # in them would beg the question.
                 drift = (baseline_finish - snapshot_finish).days
-                if abs(drift) > 7:
+                n = stripped_progress_count
+                if n > 0 and drift != 0:
+                    event_warnings.append(
+                        f"Baseline finish {baseline_finish.isoformat()} was "
+                        "re-derived as-planned, without the progress recorded "
+                        f"on {n} activit{'y' if n == 1 else 'ies'}, and differs "
+                        "from the snapshot's own finish "
+                        f"{snapshot_finish.isoformat()} by {drift} calendar "
+                        "days. Delay is measured against the as-planned finish."
+                    )
+                elif abs(drift) > 7:
                     event_warnings.append(
                         f"Baseline finish {baseline_finish.isoformat()} was "
                         "re-derived from logic and differs from the snapshot's "

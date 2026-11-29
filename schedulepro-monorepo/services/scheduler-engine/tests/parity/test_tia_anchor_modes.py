@@ -290,6 +290,7 @@ class TestBaselineOverlayDoesNotFloorDates:
         drift = [w for w in warnings if "re-derived from logic" in w]
         assert len(drift) == 1
         assert "by -14 calendar days" in drift[0]
+        assert [w for w in warnings if "re-derived as-planned" in w] == []
         if anchor_mode:
             assert [
                 w
@@ -304,3 +305,46 @@ class TestBaselineOverlayDoesNotFloorDates:
         else:
             assert [w for w in warnings if "DB-anchored" in w] == []
             assert [w for w in warnings if "projected" in w] == []
+
+
+def _run_progressed_overlay(monkeypatch, session_factory, snapshot_finish):
+    """``tia_baseline_anchor`` with F100 progressed and F300's snapshot
+    finish moved to ``snapshot_finish``; the logic still derives 2026-02-27."""
+    data = load_fixture("tia_baseline_anchor")
+    f100 = data["activities"][0]
+    f100["status"] = "In Progress"
+    f100["actual_start"] = "2026-01-05"
+    f100["percent_complete"] = 50.0
+    data["baseline"]["activities"][2]["planned_finish"] = snapshot_finish
+    populate_session(session_factory(), data)
+    monkeypatch.setattr(
+        "app.services.postgres_tia_service.postgres_session_factory",
+        lambda: session_factory,
+    )
+    return run_tia_postgres(RunTiaRequest(project_id="7"))
+
+
+class TestProgressedBaselineDrift:
+    """A progressed snapshot used as BL-0: the overlay strips its progress,
+    so the re-derived finish can differ for that reason, not calendars."""
+
+    def test_small_drift_names_the_stripped_progress(
+        self, monkeypatch, session_factory
+    ):
+        """5 calendar days is under the calendar threshold, yet disclosed."""
+        result = _run_progressed_overlay(monkeypatch, session_factory, "2026-03-04")
+        assert result.status == "completed"
+        assert result.baseline_finish == "2026-02-27"
+        progress = [w for w in result.warnings if "re-derived as-planned" in w]
+        assert len(progress) == 1
+        assert "2026-02-27" in progress[0]
+        assert "2026-03-04" in progress[0]
+        assert "progress recorded on 1 activity," in progress[0]
+        assert "by -5 calendar days" in progress[0]
+        assert [w for w in result.warnings if "re-derived from logic" in w] == []
+
+    def test_no_drift_no_warning(self, monkeypatch, session_factory):
+        result = _run_progressed_overlay(monkeypatch, session_factory, "2026-02-27")
+        assert result.status == "completed"
+        assert result.baseline_finish == "2026-02-27"
+        assert [w for w in result.warnings if "re-derived" in w] == []
