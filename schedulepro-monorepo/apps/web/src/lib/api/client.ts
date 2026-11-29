@@ -43,8 +43,8 @@ const DEV_AUTH_HEADERS: Record<string, string> = {
  * Returns an ApiClient pre-configured with the API base URL and
  * development auth headers.  Works in both server and client components.
  */
-export function getApiClient(baseUrl?: string) {
+export function getApiClient(baseUrl?: string, extraHeaders?: Record<string, string>) {
   return new ApiClient(baseUrl ?? getApiBaseUrl(), {
-    headers: DEV_AUTH_HEADERS
+    headers: { ...DEV_AUTH_HEADERS, ...extraHeaders }
   });
 }

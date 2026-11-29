@@ -1,7 +1,8 @@
-import { Body, Controller, Delete, Get, Param, Post, Query } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Param, Post, Query, UseGuards } from "@nestjs/common";
 
 import type { CreateImportJob } from "@schedulepro/contracts";
 
+import { SchedulerAccessGuard } from "../../common/guards/scheduler-access.guard";
 import { ImportsService } from "./imports.service";
 
 /**
@@ -39,6 +40,8 @@ export class ImportsController {
   }
 
   @Post()
+  // All formats are gated: the guard is per route, and an XER import runs the engine on the worker's credential.
+  @UseGuards(SchedulerAccessGuard)
   createImportJob(@Body() body: CreateImportJob) {
     return this.importsService.createJob(body);
   }

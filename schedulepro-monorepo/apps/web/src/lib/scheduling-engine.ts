@@ -21,6 +21,12 @@ async function requireSchedulingAccess() {
   }
 }
 
+// Forwards only the access header the incoming request carried; never minted.
+export async function schedulerAccessHeaders(): Promise<Record<string, string>> {
+  const value = (await headers()).get("x-scheduler-access");
+  return value ? { "X-Scheduler-Access": value } : {};
+}
+
 export async function postToSchedulingEngine(
   path: "/cpm/run" | "/tia/run",
   payload: TiaRunRequest,

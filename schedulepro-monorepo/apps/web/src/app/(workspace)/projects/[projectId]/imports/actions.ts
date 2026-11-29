@@ -1,6 +1,7 @@
 "use server";
 
 import { getApiClient } from "../../../../../lib/api/client";
+import { schedulerAccessHeaders } from "../../../../../lib/scheduling-engine";
 
 export async function listImportJobsAction(projectId: string) {
   const api = getApiClient();
@@ -13,7 +14,7 @@ export async function createImportJobAction(input: {
   fileName: string;
   fileContent: string;
 }) {
-  const api = getApiClient();
+  const api = getApiClient(undefined, await schedulerAccessHeaders());
   return api.createImportJob(input);
 }
 
