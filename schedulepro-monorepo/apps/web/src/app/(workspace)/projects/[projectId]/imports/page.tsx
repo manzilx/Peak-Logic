@@ -1,4 +1,5 @@
 import { getApiClient } from "../../../../../lib/api/client";
+import type { XerImportSummary } from "@schedulepro/contracts";
 import { ImportUploadPanel } from "../../../../../components/imports/import-upload-panel";
 
 interface ImportsPageProps {
@@ -16,6 +17,7 @@ export default async function ImportsPage({ params }: ImportsPageProps) {
     fileName: string;
     activitiesCreated: number;
     errorLog?: string | null;
+    summary?: XerImportSummary | null;
     createdAt: string;
   }> = [];
   let error: string | null = null;
