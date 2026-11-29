@@ -55,6 +55,7 @@ export interface TiaActivityShift {
 // fields here is a strict improvement without weakening anything else.
 export interface TiaEngineResponse {
   status: string;
+  schedule_source?: "baseline" | "current" | null;
   errors?: string[];
   warnings?: string[];
   baseline_finish?: string | null;
@@ -89,7 +90,7 @@ export type ActionResult<T> =
   | { ok: false; error: string };
 
 export async function callEngine<T>(
-  path: string,
+  path: `/ai/${string}`,
   body: unknown,
   timeoutMs?: number
 ): Promise<ActionResult<T>> {

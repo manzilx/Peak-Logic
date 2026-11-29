@@ -1,7 +1,8 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Post } from "@nestjs/common";
+import { Body, Controller, Get, HttpCode, HttpStatus, Post, UseGuards } from "@nestjs/common";
 
 import type { BuildFromTemplateRequest } from "@schedulepro/contracts";
 
+import { SchedulerAccessGuard } from "../../common/guards/scheduler-access.guard";
 import { BuildFromTemplateService } from "./build-from-template.service";
 
 /**
@@ -20,6 +21,7 @@ export class BuildFromTemplateController {
   }
 
   @Post("projects/build-from-template")
+  @UseGuards(SchedulerAccessGuard)
   @HttpCode(HttpStatus.OK)
   build(@Body() body: BuildFromTemplateRequest) {
     return this.service.build(body);

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -79,9 +80,12 @@ class RunTiaRequest(BaseModel):
     delay_event_ids: list[str] | None = None
     include_stored_events: bool = True
     inline_events: list[InlineDelayEvent] | None = None
+    use_current_schedule: bool = False
 
     @model_validator(mode="after")
     def _check_event_sources(self) -> "RunTiaRequest":
+        if self.use_current_schedule and self.baseline_id is not None:
+            raise ValueError("Choose either a baseline or the current schedule")
         if not self.include_stored_events:
             if not self.inline_events:
                 raise ValueError(
@@ -100,7 +104,7 @@ class RunTiaRequest(BaseModel):
                 raise ValueError(
                     "DURATION_CHANGE must be the only inline event"
                 )
-            if self.baseline_id != "__CURRENT__":
+            if self.baseline_id != "__CURRENT__" and not self.use_current_schedule:
                 raise ValueError('DURATION_CHANGE requires baseline_id="__CURRENT__"')
         return self
 
@@ -232,6 +236,7 @@ class ActivityShift(BaseModel):
 class RunTiaResponse(BaseModel):
     project_id: str
     status: str
+    schedule_source: Literal["baseline", "current"] | None = None
     baseline_finish: str | None = None
     impacted_finish: str | None = None
     total_employer_delay: int = 0

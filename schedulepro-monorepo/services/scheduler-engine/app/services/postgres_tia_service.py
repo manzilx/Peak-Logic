@@ -110,7 +110,15 @@ def _load_baseline_activities(
         return None
 
     if baseline_id:
-        bl = session.query(Baseline).filter(Baseline.id == baseline_id).first()
+        # An explicit selection never falls back to the current schedule:
+        # a missing or empty baseline is an error, not a silent swap.
+        bl = (
+            session.query(Baseline)
+            .filter(Baseline.id == baseline_id, Baseline.projectId == project_id)
+            .first()
+        )
+        if not bl:
+            raise ValueError(f"Baseline {baseline_id} not found for project {project_id}")
     else:
         # Legacy default: Find the ORIGINAL baseline (BL-0) for this project
         bl = (
@@ -119,7 +127,7 @@ def _load_baseline_activities(
                 Baseline.projectId == project_id,
                 Baseline.baselineType == "ORIGINAL",
             )
-            .order_by(Baseline.createdAt.asc())
+            .order_by(Baseline.createdAt.asc(), Baseline.id)
             .first()
         )
 
@@ -133,6 +141,8 @@ def _load_baseline_activities(
     )
 
     if not bl_activities:
+        if baseline_id:
+            raise ValueError(f"Baseline {baseline_id} has no baseline activities")
         return None
 
     return {
@@ -160,7 +170,9 @@ def _load_delay_events(
     if delay_event_ids:
         query = query.filter(DelayEvent.id.in_(delay_event_ids))
 
-    events_orm = query.order_by(DelayEvent.startDate.asc()).all()
+    events_orm = query.order_by(DelayEvent.startDate.asc(), DelayEvent.id).all()
+    if delay_event_ids and set(delay_event_ids) != {ev.id for ev in events_orm}:
+        raise ValueError("One or more delay events do not belong to this project")
 
     events = []
     for ev in events_orm:
@@ -841,6 +853,20 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
         # Load all project data
         data = _load_project_data(session, payload.project_id)
 
+        # Load BL-0 (Original Baseline) activity snapshots. Resolved before
+        # the no-events early returns so a bad explicit baseline is always
+        # reported, never masked by an empty event list.
+        explicit_current = (
+            payload.use_current_schedule
+            or payload.baseline_id == CURRENT_SCHEDULE_SENTINEL
+        )
+        bl0_map = _load_baseline_activities(
+            session,
+            payload.project_id,
+            CURRENT_SCHEDULE_SENTINEL if explicit_current else payload.baseline_id or None,
+        )
+        schedule_source = "baseline" if bl0_map else "current"
+
         # Load delay events (chronologically sorted)
         stored = (
             _load_delay_events(
@@ -862,6 +888,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             return RunTiaResponse(
                 project_id=payload.project_id,
                 status="completed",
+                schedule_source=schedule_source,
                 errors=["No delay events found for this project"],
             )
 
@@ -890,6 +917,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             return RunTiaResponse(
                 project_id=payload.project_id,
                 status="completed",
+                schedule_source=schedule_source,
                 errors=["No valid delay events found for this project"],
                 warnings=event_warnings,
             )
@@ -922,11 +950,6 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 "(SNLT/FNET/FNLT/MFO) that the TIA engine does not model — "
                 "results may differ from P6."
             )
-
-        # Load BL-0 (Original Baseline) activity snapshots
-        bl0_map = _load_baseline_activities(
-            session, payload.project_id, payload.baseline_id or None
-        )
 
         # If BL-0 exists, overlay the baseline's DURATIONS and wipe actuals
         # so the pre-delay state is the as-planned schedule rather than the
@@ -1073,6 +1096,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             return RunTiaResponse(
                 project_id=payload.project_id,
                 status="failed",
+                schedule_source=schedule_source,
                 errors=baseline_cpm.errors,
                 warnings=event_warnings,
             )
@@ -1834,6 +1858,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
         return RunTiaResponse(
             project_id=payload.project_id,
             status="completed",
+            schedule_source=schedule_source,
             baseline_finish=baseline_finish.isoformat() if baseline_finish else None,
             impacted_finish=current_finish.isoformat() if current_finish else None,
             total_employer_delay=total_employer,

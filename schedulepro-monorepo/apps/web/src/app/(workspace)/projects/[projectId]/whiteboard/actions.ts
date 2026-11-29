@@ -1,13 +1,9 @@
 "use server";
 
-const ENGINE_URL = process.env.SCHEDULER_ENGINE_URL ?? "http://localhost:8000";
+import { postToSchedulingEngine } from "../../../../../lib/scheduling-engine";
 
 export async function runCpmOnWhiteboardAction(projectId: string) {
-  const res = await fetch(`${ENGINE_URL}/cpm/run`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ project_id: projectId }),
-  });
+  const res = await postToSchedulingEngine("/cpm/run", { project_id: projectId });
   if (!res.ok) {
     const text = await res.text();
     throw new Error(`CPM failed (${res.status}): ${text}`);

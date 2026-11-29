@@ -10,6 +10,7 @@ import os
 from functools import lru_cache
 
 from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 logger = logging.getLogger(__name__)
@@ -34,8 +35,11 @@ def postgres_session_factory():
         "DATABASE_URL",
         "postgresql://schedulepro:schedulepro@localhost:5432/schedulepro",
     )
+    url = make_url(database_url)
+    if url.drivername == "postgresql":
+        url = url.set(drivername="postgresql+psycopg2")
     engine = create_engine(
-        database_url,
+        url,
         echo=False,
         pool_pre_ping=True,
         connect_args={"connect_timeout": _env_int("DB_CONNECT_TIMEOUT_SECONDS", 5)},

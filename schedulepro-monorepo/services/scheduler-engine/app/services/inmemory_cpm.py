@@ -175,7 +175,14 @@ class InMemoryCalCache:
         first_loaded: Optional[Tuple[Set[int], Set[date], Set[date]]] = None
         project_default: Optional[Tuple[Set[int], Set[date], Set[date]]] = None
         for cal in calendars:
-            wd = _get_work_day_set(cal.get("workDays", 63))
+            # A null mask means "not set": take the Mon–Sat default. Anything
+            # outside 1..127 would yield no working days at all.
+            mask = cal.get("workDays")
+            if mask is None:
+                mask = 63
+            if not isinstance(mask, int) or not 1 <= mask <= 127:
+                raise ValueError(f"Calendar {cal.get('id')} has an invalid workDays mask")
+            wd = _get_work_day_set(mask)
             hols: Set[date] = set()
             extra: Set[date] = set()
             for exc in cal.get("exceptions", []):
@@ -412,7 +419,11 @@ def run_inmemory_cpm(
       float on work that hasn't started.
     """
     result = InMemoryCPMResult()
-    cal = InMemoryCalCache(calendars)
+    try:
+        cal = InMemoryCalCache(calendars)
+    except ValueError as error:
+        result.errors.append(str(error))
+        return result
 
     if not activities:
         result.errors.append("No activities")
@@ -746,6 +757,11 @@ def run_inmemory_cpm(
 
         if start_bw and min(start_bw) < ls[act_id]:
             ls[act_id] = min(start_bw)
+            # Keep the late finish consistent with the tightened late start.
+            if dur == 0:
+                lf[act_id] = ls[act_id]
+            else:
+                lf[act_id] = cal.add_days(ls[act_id], dur - 1, cid)
 
     # ── Float Calculation ──
     for act_id in topo_order:

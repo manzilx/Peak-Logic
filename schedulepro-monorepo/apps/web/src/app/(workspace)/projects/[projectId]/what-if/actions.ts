@@ -1,10 +1,10 @@
 "use server";
 
-import { callEngine } from "../../../../../lib/engine/tia";
 import type {
   ActionResult,
   TiaEngineResponse,
 } from "../../../../../lib/engine/tia";
+import { callSchedulingEngine } from "../../../../../lib/scheduling-engine";
 import {
   buildWhatIfRequest,
   summariseWhatIf,
@@ -16,7 +16,7 @@ export async function runWhatIfScenarioAction(args: {
   projectId: string;
   change: WhatIfChange;
 }): Promise<ActionResult<WhatIfScenarioSummary>> {
-  const res = await callEngine<TiaEngineResponse>(
+  const res = await callSchedulingEngine<TiaEngineResponse>(
     "/tia/run",
     buildWhatIfRequest(args.projectId, args.change),
     60_000

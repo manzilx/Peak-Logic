@@ -1,7 +1,12 @@
 "use server";
 
 import { callEngine } from "../../../../../lib/engine/tia";
-import type { ActionResult, TiaEngineResponse } from "../../../../../lib/engine/tia";
+import type {
+  ActionResult,
+  TiaEngineResponse,
+  TiaRunRequest,
+} from "../../../../../lib/engine/tia";
+import { callSchedulingEngine } from "../../../../../lib/scheduling-engine";
 
 export async function runTiaAction(input: {
   projectId: string;
@@ -12,7 +17,7 @@ export async function runTiaAction(input: {
   // behaviour (try ORIGINAL baseline, fall back to current).
   baselineId?: string | null;
 }): Promise<ActionResult<TiaEngineResponse>> {
-  const body: Record<string, unknown> = {
+  const body: TiaRunRequest = {
     project_id: input.projectId,
     delay_event_ids: input.delayEventIds,
   };
@@ -24,7 +29,7 @@ export async function runTiaAction(input: {
   // many events can take a while — 180s gives the engine plenty of room
   // while still failing fast (with a readable message) instead of hanging
   // the request indefinitely if the engine is stuck.
-  return callEngine<TiaEngineResponse>("/tia/run", body, 180_000);
+  return callSchedulingEngine<TiaEngineResponse>("/tia/run", body, 180_000);
 }
 
 export async function identifyDelayScopeAction(input: {

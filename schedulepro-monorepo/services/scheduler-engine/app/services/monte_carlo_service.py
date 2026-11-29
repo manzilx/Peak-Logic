@@ -14,9 +14,9 @@ def _run_legacy_monte_carlo(
     uncertainty: float,
     seed: int | None,
 ):
+    session_factory = legacy_session_factory("monte_carlo")
     from engine.monte_carlo import run_monte_carlo as legacy_run_monte_carlo
 
-    session_factory = legacy_session_factory()
     session = session_factory()
     try:
         return legacy_run_monte_carlo(session, project_id, iterations, uncertainty, seed)

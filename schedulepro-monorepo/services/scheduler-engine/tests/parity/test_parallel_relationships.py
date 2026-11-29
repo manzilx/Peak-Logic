@@ -123,11 +123,17 @@ def test_ss_and_ff_ladder_both_honoured(shape, order):
         assert r.early_finish["S"] == date(2026, 1, 12)
         assert r.project_finish == date(2026, 1, 12)
         assert r.total_float["S"] == 0
-        # FF+2 pulls P's late finish back to 01-10, and SS+2 pulls its
-        # late start back to 01-01 — the ladder pins both ends of P.
+        # FF+2 alone would bound P's late finish at 01-10, but SS+2 pulls
+        # its late start back to 01-01, and under contiguous scheduling
+        # LF is re-derived from that tightened LS: LF = min(FF bound,
+        # LS + dur - 1) = min(01-10, 01-05) = 01-05.
+        assert r.early_finish["S"] >= date(2026, 1, 7)  # FF+2 from P.EF 01-05
         assert r.total_float["P"] == 0
-        assert r.late_finish["P"] == date(2026, 1, 10)
         assert r.late_start["P"] == date(2026, 1, 1)
+        assert r.late_finish["P"] == date(2026, 1, 5)
+        # 7-day calendar: working-day offset equals calendar-day offset.
+        assert (r.late_finish["P"] - r.late_start["P"]).days == dur_p - 1
+        assert r.late_finish["P"] <= date(2026, 1, 10)
         assert r.free_float["P"] == 0
 
 

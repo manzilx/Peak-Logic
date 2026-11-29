@@ -48,6 +48,22 @@ Start the Python scheduler engine separately:
 corepack pnpm dev:engine
 ```
 
+Set `SCHEDULER_ENGINE_TOKEN` in the monorepo `.env` to the output of
+`openssl rand -hex 32` before running CPM or TIA. The web server and Python
+engine share this server credential. The engine limits Postgres compute to
+`SCHEDULER_ENGINE_ORGANIZATION_ID` (defaults to `demo-org`).
+
+For local use, bind the web and API servers to loopback and set
+`SCHEDULER_LOCAL_ACCESS=true`. For remote use, leave it disabled and set
+`SCHEDULER_WEB_PROXY_TOKEN` to a separate secret generated the same way.
+The trusted proxy must strip incoming `X-Scheduler-Access` headers and add
+its own with this secret on web and API requests only for users allowed to
+run schedules. The app currently has a shared demo identity.
+
+Apply the Prisma schema update with the existing `corepack pnpm db:push` workflow. New baselines also store a full schedule snapshot (`Baseline.scheduleSnapshot`). Time Impact Analysis does not read it yet: a baseline run overlays the baseline's durations on the live network and re-derives the dates as-planned. Select the current schedule in Delay Events to analyze the live schedule.
+
+The container serves Postgres schedules by default. CPM and TIA always run on the Postgres engine; numeric legacy project ids are rejected with HTTP 400. Legacy compute remains for Monte Carlo, optioneering, resource leveling and the optimizer only: set `SCHEDULER_ENGINE_ENABLE_LEGACY=true` and call the engine directly with its server credential. For a custom container, provide the legacy source tree and SQLite database via `LEGACY_PROJECT_ROOT` and `LEGACY_DATABASE_PATH` and install the legacy engine's Python dependencies.
+
 If you specifically want hot reload for the Python service, use:
 
 ```bash

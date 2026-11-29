@@ -18,15 +18,21 @@ from app.main import app
 client = TestClient(app)
 
 LEGACY_DETAIL = "Legacy numeric project ids are no longer supported"
+TOKEN = "test-credential-with-more-than-32-characters"
+HEADERS = {"Authorization": f"Bearer {TOKEN}"}
 
 
-def test_cpm_run_rejects_legacy_numeric_id():
-    resp = client.post("/cpm/run", json={"project_id": "4"})
+def test_cpm_run_rejects_legacy_numeric_id(monkeypatch):
+    monkeypatch.setenv("SCHEDULER_ENGINE_TOKEN", TOKEN)
+    resp = client.post("/cpm/run", json={"project_id": "4"}, headers=HEADERS)
     assert resp.status_code == 400
     assert resp.json()["detail"] == LEGACY_DETAIL
 
 
-def test_tia_run_rejects_legacy_numeric_id():
-    resp = client.post("/tia/run", json={"project_id": "4", "baseline_id": "1"})
+def test_tia_run_rejects_legacy_numeric_id(monkeypatch):
+    monkeypatch.setenv("SCHEDULER_ENGINE_TOKEN", TOKEN)
+    resp = client.post(
+        "/tia/run", json={"project_id": "4", "baseline_id": "1"}, headers=HEADERS
+    )
     assert resp.status_code == 400
     assert resp.json()["detail"] == LEGACY_DETAIL

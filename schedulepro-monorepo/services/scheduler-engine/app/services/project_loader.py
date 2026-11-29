@@ -88,6 +88,7 @@ def load_project_data(session: Session, project_id: str) -> dict:
     calendars_orm = (
         session.query(Calendar)
         .filter(Calendar.projectId == project_id)
+        .order_by(Calendar.id)
         .all()
     )
 
@@ -140,7 +141,7 @@ def load_project_data(session: Session, project_id: str) -> dict:
             })
         calendars.append({
             "id": c.id,
-            "workDays": c.workDays or 63,
+            "workDays": 63 if c.workDays is None else c.workDays,
             "isDefault": bool(getattr(c, "isDefault", False)),
             "exceptions": exceptions,
         })
