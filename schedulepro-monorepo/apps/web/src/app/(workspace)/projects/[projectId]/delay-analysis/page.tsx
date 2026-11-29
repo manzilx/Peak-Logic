@@ -31,13 +31,6 @@ export default async function DelayAnalysisPage({ params }: Props) {
     actualFinish: string | null;
     percentComplete: number;
   }> = [];
-  let dependencies: Array<{
-    id: string;
-    predecessorId: string;
-    successorId: string;
-    type: string;
-    lagDays: number;
-  }> = [];
   let delayEvents: Array<{
     id: string;
     name: string;
@@ -56,12 +49,11 @@ export default async function DelayAnalysisPage({ params }: Props) {
   let error: string | null = null;
 
   try {
-    const [projects, actResult, events, deps, calendars, quality] =
+    const [projects, actResult, events, calendars, quality] =
       await Promise.all([
         api.getProjects(),
         api.listActivities(projectId, { pageSize: 2000 }),
         api.listDelayEvents(projectId),
-        api.listDependencies(projectId),
         api.listCalendars(projectId).catch(() => []),
         // Quality is best-effort: if the project predates the feature or
         // the worker assessment failed we still want the page to render
@@ -116,17 +108,6 @@ export default async function DelayAnalysisPage({ params }: Props) {
       };
     });
 
-    dependencies = deps.map((d) => {
-      const raw = d as Record<string, unknown>;
-      return {
-        id: raw.id as string,
-        predecessorId: raw.predecessorId as string,
-        successorId: raw.successorId as string,
-        type: (raw.type as string) ?? "fs",
-        lagDays: (raw.lagDays as number) ?? 0,
-      };
-    });
-
     delayEvents = events.map((e) => {
       const raw = e as Record<string, unknown>;
       return {
@@ -165,7 +146,6 @@ export default async function DelayAnalysisPage({ params }: Props) {
           projectId={projectId}
           apiBaseUrl={getBrowserApiBaseUrl()}
           initialActivities={activities}
-          initialDependencies={dependencies}
           initialDelayEvents={delayEvents}
           initialQualityReport={qualityReport}
           calendar={calendar}

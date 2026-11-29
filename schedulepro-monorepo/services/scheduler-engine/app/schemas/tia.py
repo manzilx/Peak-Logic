@@ -1,12 +1,108 @@
 from __future__ import annotations
 
-from pydantic import BaseModel
+from datetime import date
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+
+STANDARD_DELAY_TYPES = (
+    "DURATION_EXTENSION",
+    "LATE_START",
+    "SUSPENSION",
+    "ADDED_ACTIVITY",
+)
+# Inline-only what-if: set one activity's total duration. Not a delay
+# event — it never creates or reduces entitlement.
+DURATION_CHANGE = "DURATION_CHANGE"
+RESPONSIBILITIES = ("EMPLOYER", "CONTRACTOR", "NEUTRAL")
+
+
+class InlineDelayEvent(BaseModel):
+    """An unsaved delay event sent with the request instead of loaded from the DB.
+
+    Runs through the same TIA code path as a stored event. Never persisted.
+    """
+
+    name: str = Field(min_length=1)
+    description: str = ""
+    delay_type: str
+    responsibility: str | None = None
+    category: str = "OTHER"
+    start_date: date | None = None
+    duration_days: int | None = None  # working days
+    new_duration: int | None = None  # DURATION_CHANGE only
+    affected_activity_ids: list[str] = Field(min_length=1)
+
+    @field_validator("delay_type")
+    @classmethod
+    def _upper_delay_type(cls, v: str) -> str:
+        v = v.upper()
+        if v not in STANDARD_DELAY_TYPES and v != DURATION_CHANGE:
+            raise ValueError(f"unknown delay_type {v!r}")
+        return v
+
+    @field_validator("responsibility")
+    @classmethod
+    def _upper_responsibility(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.upper()
+        if v not in RESPONSIBILITIES:
+            raise ValueError(f"unknown responsibility {v!r}")
+        return v
+
+    @model_validator(mode="after")
+    def _check_type_fields(self) -> "InlineDelayEvent":
+        if self.delay_type == DURATION_CHANGE:
+            if self.new_duration is None or self.new_duration < 1:
+                raise ValueError("DURATION_CHANGE requires new_duration >= 1")
+            if len(self.affected_activity_ids) != 1:
+                raise ValueError(
+                    "DURATION_CHANGE requires exactly one affected activity"
+                )
+            if self.duration_days is not None:
+                raise ValueError("DURATION_CHANGE does not take duration_days")
+        else:
+            if self.responsibility is None:
+                raise ValueError(f"{self.delay_type} requires responsibility")
+            if self.duration_days is None:
+                raise ValueError(f"{self.delay_type} requires duration_days")
+            if self.new_duration is not None:
+                raise ValueError(f"{self.delay_type} does not take new_duration")
+        return self
 
 
 class RunTiaRequest(BaseModel):
     project_id: str
     baseline_id: str | None = None
+    # None or [] = every stored event on the project.
     delay_event_ids: list[str] | None = None
+    include_stored_events: bool = True
+    inline_events: list[InlineDelayEvent] | None = None
+
+    @model_validator(mode="after")
+    def _check_event_sources(self) -> "RunTiaRequest":
+        if not self.include_stored_events:
+            if not self.inline_events:
+                raise ValueError(
+                    "include_stored_events=False requires non-empty inline_events"
+                )
+            if self.delay_event_ids:
+                raise ValueError(
+                    "include_stored_events=False forbids delay_event_ids"
+                )
+        if any(ev.delay_type == DURATION_CHANGE for ev in self.inline_events or []):
+            if self.include_stored_events:
+                raise ValueError(
+                    "DURATION_CHANGE requires include_stored_events=False"
+                )
+            if len(self.inline_events or []) != 1:
+                raise ValueError(
+                    "DURATION_CHANGE must be the only inline event"
+                )
+            if self.baseline_id != "__CURRENT__":
+                raise ValueError('DURATION_CHANGE requires baseline_id="__CURRENT__"')
+        return self
 
 
 class ActivityImpact(BaseModel):
@@ -115,6 +211,8 @@ class ActivityDates(BaseModel):
     id: str
     early_start: str | None = None
     early_finish: str | None = None
+    # Total duration scheduled in that pass.
+    duration: int | None = None
 
 
 class ActivityShift(BaseModel):
@@ -140,6 +238,9 @@ class RunTiaResponse(BaseModel):
     total_contractor_delay: int = 0
     total_neutral_delay: int = 0
     net_eot: int = 0
+    # Signed working days baseline_finish → impacted_finish in the project
+    # default calendar. Negative when a what-if pulls the finish earlier.
+    finish_delta_days: int | None = None
     delay_impacts: list[DelayImpactResponse] = []
     waterfall_steps: list[WaterfallStep] = []
     errors: list[str] = []
@@ -160,8 +261,8 @@ class RunTiaResponse(BaseModel):
     data_date_source: str | None = None
     # Critical-path activity ID sets + per-activity dates for the Gantt.
     # Optional so older callers that don't need them aren't forced to handle
-    # the extra payload; frontends that DO use them fall back to the
-    # client-side simulator when absent.
+    # the extra payload; the web's Critical Path Impact chart draws nothing
+    # without them.
     baseline_critical_ids: list[str] = []
     impacted_critical_ids: list[str] = []
     baseline_activity_dates: list[ActivityDates] = []

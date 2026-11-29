@@ -1,9 +1,9 @@
 /**
- * Working-day calendar utilities for the frontend what-if simulator.
- *
- * Mirrors the logic in `services/scheduler-engine/app/services/postgres_cpm_service.py`
- * so the in-browser preview agrees with the authoritative backend CPM for
- * projects that use non-7-day calendars (e.g. Mon–Fri with holidays).
+ * Working-day calendar utilities for the web app's own date math (the Delay
+ * Analysis event form's delay-window ends, local-date parsing for the Critical
+ * Path Impact chart). Mirrors the engine's working-day logic so those dates
+ * agree with it on non-7-day calendars. This is not a scheduler: every
+ * schedule figure comes from the engine.
  *
  * Day-of-week convention matches Prisma + Python backend:
  *   Mon=0, Tue=1, Wed=2, Thu=3, Fri=4, Sat=5, Sun=6

@@ -242,6 +242,103 @@ def _movable_start(cpm, aid: str) -> Optional[date]:
     return cpm.early_remaining_start.get(aid) or cpm.early_start.get(aid)
 
 
+def _completed_days(act: dict) -> int:
+    """Working days already done on ``act``: floor(duration × percentComplete).
+
+    percentComplete is normalised the same way inmemory_cpm reads it —
+    None is 0, a value above 1 is a percentage, and it is clamped to 0..1.
+    """
+    dur = act.get("duration", 0) or 0
+    pct = act.get("percentComplete")
+    if pct is None:
+        pct = 0.0
+    try:
+        pct_f = float(pct)
+    except (TypeError, ValueError):
+        pct_f = 0.0
+    if pct_f > 1.0:
+        pct_f = pct_f / 100.0
+    pct_f = max(0.0, min(1.0, pct_f))
+    return math.floor(dur * pct_f + 1e-9)
+
+
+def _normalise_inline_events(
+    inline: list, data: dict
+) -> tuple[List[dict], List[str]]:
+    """Turn request inline events into ``_load_delay_events``-shaped dicts.
+
+    Each gets ``id = "__INLINE_<i>"`` (its request index) and
+    ``"inline": True``. Events naming an activity the project doesn't have,
+    and DURATION_CHANGE what-ifs the schedule can't take, are skipped with
+    a named warning — the same way ``_validate_events`` reports skips.
+    """
+    acts_by_id = {a["id"]: a for a in data["activities"]}
+    events: List[dict] = []
+    warnings: List[str] = []
+    for i, ev in enumerate(inline):
+        affected = list(dict.fromkeys(ev.affected_activity_ids))
+        missing = [aid for aid in affected if aid not in acts_by_id]
+        if missing:
+            warnings.append(
+                f'Delay event "{ev.name}" was skipped — affected activity '
+                f'{", ".join(missing)} is not in this project.'
+            )
+            continue
+
+        out = {
+            "id": f"__INLINE_{i}",
+            "name": ev.name,
+            "description": ev.description or "",
+            "delayType": ev.delay_type.upper(),
+            "responsibility": (ev.responsibility or "EMPLOYER").upper(),
+            "category": (ev.category or "OTHER").upper(),
+            "startDate": ev.start_date,
+            "durationDays": ev.duration_days or 0,
+            "status": "DRAFT",
+            "affectedActivityIds": affected,
+            "inline": True,
+        }
+
+        if out["delayType"] == "DURATION_CHANGE":
+            act = acts_by_id[affected[0]]
+            code = act.get("code") or act["id"]
+            current = act.get("duration", 0) or 0
+            in_progress = bool(act.get("actualStart")) and not act.get("actualFinish")
+            if act.get("actualFinish") or (act.get("status") or "").upper() == "COMPLETE":
+                warnings.append(
+                    f'Duration change "{ev.name}" was skipped — {code} is '
+                    "already complete."
+                )
+                continue
+            if current == 0:
+                warnings.append(
+                    f'Duration change "{ev.name}" was skipped — {code} is a '
+                    "milestone (0d duration)."
+                )
+                continue
+            done = _completed_days(act)
+            if in_progress and ev.new_duration <= done:
+                warnings.append(
+                    f'Duration change "{ev.name}" was skipped — {code} has '
+                    f"{done}d already completed, so the new duration must be "
+                    f"greater than {done}d."
+                )
+                continue
+            start = data["cpm_data_date"] or data["project_start"]
+            if start is None:
+                warnings.append(
+                    f'Duration change "{ev.name}" was skipped — the project '
+                    "has no data date or start date."
+                )
+                continue
+            out["newDuration"] = ev.new_duration
+            out["durationDays"] = ev.new_duration - current
+            out["startDate"] = start
+
+        events.append(out)
+    return events, warnings
+
+
 def _apply_delay_to_activities(
     activities: List[dict],
     dependencies: List[dict],
@@ -294,25 +391,14 @@ def _apply_delay_to_activities(
         for act in activities:
             if act["id"] in affected_ids:
                 dur = act.get("duration", 0) or 0
+                done = _completed_days(act)
                 act["duration"] = dur + delay_days
                 if act.get("actualStart") and not act.get("actualFinish"):
                     # The CPM re-applies percentComplete to the NEW total,
                     # which would count part of the extension as already
                     # done (a 10d extension on 50%-done work moved the
                     # finish 5d). Keep the completed days fixed instead, so
-                    # remaining grows by exactly the extension. Normalised
-                    # the same way inmemory_cpm reads it.
-                    pct = act.get("percentComplete")
-                    if pct is None:
-                        pct = 0.0
-                    try:
-                        pct_f = float(pct)
-                    except (TypeError, ValueError):
-                        pct_f = 0.0
-                    if pct_f > 1.0:
-                        pct_f = pct_f / 100.0
-                    pct_f = max(0.0, min(1.0, pct_f))
-                    done = math.floor(dur * pct_f + 1e-9)
+                    # remaining grows by exactly the extension.
                     if dur + delay_days > 0:
                         act["percentComplete"] = done / (dur + delay_days)
 
@@ -404,6 +490,19 @@ def _apply_delay_to_activities(
                 new_start = cal_cache.add_days(delay_start, delay_days, cid)
                 act["startNotBefore"] = new_start
 
+    elif delay_type == "DURATION_CHANGE":
+        # Inline what-if: the activity's total duration becomes newDuration.
+        # Completed days are facts — they stay fixed and the new duration
+        # is the new TOTAL (20d at 50% changed to 15d leaves 5d remaining).
+        new_duration = delay_event["newDuration"]
+        for act in activities:
+            if act["id"] not in affected_ids:
+                continue
+            done = _completed_days(act)
+            if act.get("actualStart") and not act.get("actualFinish"):
+                act["percentComplete"] = done / new_duration
+            act["duration"] = new_duration
+
 
 def _event_span(
     ev: dict, cal_cache=None, cal_id: Optional[str] = None
@@ -475,6 +574,10 @@ def _validate_events(events: List[dict]) -> tuple[List[dict], List[str]]:
                 f'Delay event "{ev["name"]}" was skipped — it has no start date. '
                 "Set a start date to include it in the analysis."
             )
+        elif ev.get("delayType") == "DURATION_CHANGE":
+            # A what-if's durationDays is the signed duration delta, so a
+            # shortening (≤ 0) is legitimate.
+            valid.append(ev)
         elif (ev.get("durationDays") or 0) <= 0:
             warnings.append(
                 f'Delay event "{ev["name"]}" was skipped — its duration is '
@@ -739,13 +842,23 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
         data = _load_project_data(session, payload.project_id)
 
         # Load delay events (chronologically sorted)
-        events = _load_delay_events(
-            session,
-            payload.project_id,
-            payload.delay_event_ids,
+        stored = (
+            _load_delay_events(
+                session,
+                payload.project_id,
+                payload.delay_event_ids,
+            )
+            if payload.include_stored_events
+            else []
         )
+        # The __INLINE_ prefix marks request-index ids; a stored id carrying
+        # it would make impact rows ambiguous.
+        if any(str(ev["id"]).startswith("__INLINE_") for ev in stored):
+            raise ValueError(
+                "Stored delay event ids must not start with __INLINE_"
+            )
 
-        if not events:
+        if not stored and not payload.inline_events:
             return RunTiaResponse(
                 project_id=payload.project_id,
                 status="completed",
@@ -756,7 +869,22 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
         # duration) BEFORE anything touches them — a null start date used
         # to crash the whole run inside _detect_concurrency. Named
         # warnings replace the silent drop / hard failure.
-        events, event_warnings = _validate_events(events)
+        events, event_warnings = _validate_events(stored)
+
+        # Inline (unsaved) events run through the same path. They are
+        # never persisted, and never REJECTED (they are always DRAFT).
+        if payload.inline_events:
+            inline_events, inline_warnings = _normalise_inline_events(
+                payload.inline_events, data
+            )
+            event_warnings.extend(inline_warnings)
+            inline_valid, inline_warnings = _validate_events(inline_events)
+            event_warnings.extend(inline_warnings)
+            if inline_valid:
+                # Stable sort: stored events stay first on a tied start.
+                events = sorted(
+                    events + inline_valid, key=lambda e: e["startDate"]
+                )
 
         if not events:
             return RunTiaResponse(
@@ -764,6 +892,13 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 status="completed",
                 errors=["No valid delay events found for this project"],
                 warnings=event_warnings,
+            )
+
+        if TIA_DB_FLOAT_ANCHOR and any(
+            ev["delayType"] == "DURATION_CHANGE" for ev in events
+        ):
+            raise ValueError(
+                "Duration what-if is not supported in TIA_DB_FLOAT_ANCHOR mode"
             )
 
         # Hard date constraints the loader turns into startNotBefore floors
@@ -1022,6 +1157,17 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
 
         for idx, event in enumerate(events):
             finish_before = current_finish
+            is_scenario = event["delayType"] == "DURATION_CHANGE"
+            if is_scenario:
+                # Captured before the apply mutates the duration.
+                scenario_old_duration = next(
+                    (
+                        a.get("duration", 0) or 0
+                        for a in current_activities
+                        if a["id"] == event["affectedActivityIds"][0]
+                    ),
+                    0,
+                )
 
             # Reuse previous CPM result instead of running a redundant pass
             pre_cpm = prev_cpm
@@ -1231,7 +1377,12 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                     events, idx, impact_days, cal_cache=cal_cache, cal_id=None
                 )
             )
-            if resp == "EMPLOYER":
+            if is_scenario:
+                # A what-if is not a delay event: it never creates or
+                # reduces entitlement and stays out of every total.
+                eot_entitled = 0
+                concurrency_note = ""
+            elif resp == "EMPLOYER":
                 total_employer += impact_days
             elif resp == "CONTRACTOR":
                 total_contractor += impact_days
@@ -1433,6 +1584,19 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 float_consumed_max=float_consumed_max,
                 concurrent_employer=concurrent_employer,
             )
+            eot_reason = f"{'Employer' if resp == 'EMPLOYER' else 'Neutral' if resp == 'NEUTRAL' else 'Contractor'}-responsible: {'+' + str(eot_entitled) + 'd EOT' if eot_entitled > 0 else 'no EOT'}"
+            if is_scenario:
+                eot_reason = (
+                    "Scenario change — not a delay event; no entitlement assessed"
+                )
+                before_s = finish_before.isoformat() if finish_before else "—"
+                after_s = finish_after.isoformat() if finish_after else "—"
+                narrative = (
+                    f"Scenario: {affected_codes[0]} duration "
+                    f"{scenario_old_duration}d → {event['newDuration']}d. "
+                    f"Project finish {before_s} → {after_s} "
+                    f"({impact_days:+d} working days)."
+                )
 
             delay_impacts.append(DelayImpactResponse(
                 delay_event_id=event["id"],
@@ -1453,11 +1617,11 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 float_consumed_min=float_consumed_min,
                 float_consumed_max=float_consumed_max,
                 eot_entitled=eot_entitled,
-                eot_reason=f"{'Employer' if resp == 'EMPLOYER' else 'Neutral' if resp == 'NEUTRAL' else 'Contractor'}-responsible: {'+' + str(eot_entitled) + 'd EOT' if eot_entitled > 0 else 'no EOT'}",
+                eot_reason=eot_reason,
                 concurrent_with=concurrent,
                 concurrency_note=concurrency_note,
                 narrative=narrative,
-                activity_impacts=act_impacts,
+                activity_impacts=[] if is_scenario else act_impacts,
             ))
 
             waterfall_steps.append(WaterfallStep(
@@ -1573,9 +1737,14 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 if crit and aid in real_ids
             ]
 
-        def _activity_dates(cpm) -> list[ActivityDates]:
+        def _activity_dates(cpm, activities: List[dict]) -> list[ActivityDates]:
+            """ES/EF plus the duration scheduled in that pass. `activities`
+            is the list the pass ran on, so a what-if's new duration shows."""
             if cpm is None:
                 return []
+            duration_of = {
+                a["id"]: (a.get("duration", 0) or 0) for a in activities
+            }
             out: list[ActivityDates] = []
             for aid in real_ids:
                 es = cpm.early_start.get(aid)
@@ -1585,6 +1754,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                         id=aid,
                         early_start=es.isoformat() if es else None,
                         early_finish=ef.isoformat() if ef else None,
+                        duration=duration_of.get(aid),
                     )
                 )
             return out
@@ -1647,6 +1817,12 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             total_contractor_delay=total_contractor,
             total_neutral_delay=total_neutral,
             net_eot=net_eot,
+            # Signed, never clamped: a shortening what-if is negative.
+            finish_delta_days=(
+                cal_cache.signed_days(baseline_finish, current_finish, None)
+                if baseline_finish and current_finish
+                else None
+            ),
             delay_impacts=delay_impacts,
             waterfall_steps=waterfall_steps,
             warnings=event_warnings,
@@ -1658,8 +1834,12 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             ),
             baseline_critical_ids=_critical_ids(baseline_cpm),
             impacted_critical_ids=_critical_ids(prev_cpm),
-            baseline_activity_dates=_activity_dates(baseline_cpm),
-            impacted_activity_dates=_activity_dates(prev_cpm),
+            baseline_activity_dates=_activity_dates(
+                baseline_cpm, baseline_activities
+            ),
+            impacted_activity_dates=_activity_dates(
+                prev_cpm, current_activities
+            ),
             activity_shifts=_activity_shifts(),
         )
 

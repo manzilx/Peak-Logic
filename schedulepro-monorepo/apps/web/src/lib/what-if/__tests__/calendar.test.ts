@@ -1,10 +1,9 @@
 /**
  * Characterization tests for the working-day calendar utilities.
  *
- * These functions are the arithmetic foundation under the what-if
- * simulator and the in-browser CPM preview, and are written to mirror the
- * backend engine's working-day math (see calendar.ts header), but were
- * untested. This suite locks in the core, unambiguous behaviours:
+ * These functions are the arithmetic foundation under the web app's
+ * delay-window date math, and are written to mirror the backend engine's
+ * working-day math (see calendar.ts header), but were untested. This suite locks in the core, unambiguous behaviours:
  * bitmask→working-days, weekend/holiday/extra-work-day classification,
  * addWorkingDays (forward / backward / zero-snap / holiday skip /
  * degenerate fallback), signed workingDaysBetween, and snapToWorkingDay.
