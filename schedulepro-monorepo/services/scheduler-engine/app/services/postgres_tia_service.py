@@ -20,6 +20,7 @@ Malmaison approach for concurrent delays:
 from __future__ import annotations
 
 import logging
+import math
 import os
 from copy import deepcopy
 from datetime import date
@@ -49,7 +50,11 @@ from app.services.inmemory_cpm import run_inmemory_cpm
 # The loader now lives in `project_loader` so the CPM run, the TIA and the
 # schedule-quality diagnostics all read the schedule the same way. Re-exported
 # under its old private name for the callers already importing it from here.
-from app.services.project_loader import load_project_data as _load_project_data
+from app.services.project_loader import (
+    START_FLOOR_CONSTRAINTS,
+    load_project_data as _load_project_data,
+    start_not_before_for_constraint,
+)
 
 
 CURRENT_SCHEDULE_SENTINEL = "__CURRENT__"
@@ -58,12 +63,27 @@ CURRENT_SCHEDULE_SENTINEL = "__CURRENT__"
 # override the in-memory CPM's float/criticality with P6's stored values,
 # derive impact from a DB-anchored residual instead of the CPM finish
 # delta, and project the finish push onto DB-critical activities the CPM
-# left alone. They exist because the in-memory CPM diverges from P6 on
-# real imports (see the HYDRO_EPC case documented at each site), but they
-# make the engine's own arithmetic invisible. Default ON (unchanged
-# behaviour); set TIA_DB_FLOAT_ANCHOR=0 to run pure CPM and compare.
+# left alone. Default OFF: the CPM underneath is correct now, so the
+# anchoring blocks distort the result instead of compensating for a
+# divergence that is no longer there. All four gated blocks are kept so
+# the legacy numbers stay reproducible for one comparison — set
+# TIA_DB_FLOAT_ANCHOR=1 to get them back.
+# Two known properties of the legacy mode, left as-is because these
+# blocks exist to reproduce the old numbers, not to be fixed:
+#   1. The first block's `int(db_tf) <= 0` test flips completed work back
+#      to critical, because the engine now persists TF=0 /
+#      is_critical=False for completed activities.
+#   2. The projection block skips an activity when the CPM already moved
+#      it, testing `p_es != b_es` on `early_start`. For an IN_PROGRESS
+#      activity `early_start` is the immovable actual start, so those are
+#      always equal and the projection ALWAYS fires on DB-critical
+#      in-progress rows — fabricating a historic start later than the one
+#      actually recorded. It also leaves the bar and the "+Nd" label
+#      derived from different schedules, because `_activity_shifts` reads
+#      the remaining start while `_activity_dates` reads the projected
+#      `early_start`.
 TIA_DB_FLOAT_ANCHOR: bool = os.environ.get(
-    "TIA_DB_FLOAT_ANCHOR", "1"
+    "TIA_DB_FLOAT_ANCHOR", "0"
 ).lower() not in ("0", "false", "off")
 
 
@@ -210,6 +230,18 @@ def _chain_roots(
     return {aid for aid in affected_ids if not has_affected_ancestor(aid)}
 
 
+def _movable_start(cpm, aid: str) -> Optional[date]:
+    """The start a delay can actually move.
+
+    For in-progress work under a data date the early start is the historic
+    actualStart and never moves; the remaining-work start is what a delay
+    shifts. Comparing early starts there measures nothing.
+    """
+    if cpm is None:
+        return None
+    return cpm.early_remaining_start.get(aid) or cpm.early_start.get(aid)
+
+
 def _apply_delay_to_activities(
     activities: List[dict],
     dependencies: List[dict],
@@ -261,7 +293,28 @@ def _apply_delay_to_activities(
         # Exactly one activity affected — it genuinely takes longer
         for act in activities:
             if act["id"] in affected_ids:
-                act["duration"] = (act.get("duration", 0) or 0) + delay_days
+                dur = act.get("duration", 0) or 0
+                act["duration"] = dur + delay_days
+                if act.get("actualStart") and not act.get("actualFinish"):
+                    # The CPM re-applies percentComplete to the NEW total,
+                    # which would count part of the extension as already
+                    # done (a 10d extension on 50%-done work moved the
+                    # finish 5d). Keep the completed days fixed instead, so
+                    # remaining grows by exactly the extension. Normalised
+                    # the same way inmemory_cpm reads it.
+                    pct = act.get("percentComplete")
+                    if pct is None:
+                        pct = 0.0
+                    try:
+                        pct_f = float(pct)
+                    except (TypeError, ValueError):
+                        pct_f = 0.0
+                    if pct_f > 1.0:
+                        pct_f = pct_f / 100.0
+                    pct_f = max(0.0, min(1.0, pct_f))
+                    done = math.floor(dur * pct_f + 1e-9)
+                    if dur + delay_days > 0:
+                        act["percentComplete"] = done / (dur + delay_days)
 
     elif delay_type in ("SUSPENSION", "ADDED_ACTIVITY"):
         # Insert a synthetic predecessor that all affected activities must wait for.
@@ -338,9 +391,7 @@ def _apply_delay_to_activities(
             cid = act.get("calendarId")
 
             # Determine current start from CPM result, then raw fields
-            current_start = None
-            if cpm_result and act["id"] in cpm_result.early_start:
-                current_start = cpm_result.early_start[act["id"]]
+            current_start = _movable_start(cpm_result, act["id"])
             if current_start is None:
                 current_start = act.get("plannedStart") or act.get("earlyStart")
             if current_start and isinstance(current_start, str):
@@ -510,8 +561,13 @@ def _generate_narrative(
     no_impact_buckets: dict | None = None,
     float_consumed_min: int | None = None,
     float_consumed_max: int | None = None,
+    concurrent_employer: bool = False,
 ) -> str:
     """Generate a human-readable narrative per SCL Protocol.
+
+    `concurrent_employer` comes from `_classify_entitlement` and is the
+    only thing that can add the Malmaison LD-shield note to a contractor
+    delay — a concurrent CONTRACTOR delay shields nobody.
 
     `no_impact_buckets` (when provided) is a map from `no_impact_reason`
     to the count of selected activities in that bucket. We use it to
@@ -574,8 +630,9 @@ def _generate_narrative(
         #   - All selected activities are already COMPLETE (can't un-finish).
         #   - Selected activities are NOT_STARTED but planned to begin AFTER
         #     the delay window ends.
-        #   - Selected activities are IN_PROGRESS but Project.dataDate is not
-        #     set, so the CPM pins them in place (legacy mode).
+        #   - Selected activities are IN_PROGRESS but no progress-derived
+        #     data date applied, so the CPM pins them at their actual start
+        #     (legacy mode).
         if no_impact_buckets and affected_count > 0:
             # Render a structured count of why each activity was no-impact.
             # The order matches the worst-to-best journey for an EOT claim:
@@ -585,7 +642,8 @@ def _generate_narrative(
             label_map = {
                 "complete": "already complete",
                 "in_progress_pinned":
-                    "in-progress and pinned (set Project.dataDate to allow rescheduling)",
+                    "in-progress and pinned at their actual start (no "
+                    "progress-derived data date applied)",
                 "starts_after_window": "scheduled to start AFTER the delay window ends",
                 "finishes_before_window":
                     "scheduled to finish BEFORE the delay window starts",
@@ -655,15 +713,11 @@ def _generate_narrative(
             )
     elif resp == "CONTRACTOR":
         parts.append("Contractor-responsible delay — no EOT entitlement.")
-        if concurrent_names:
-            employer_concurrent = any(
-                True for n in concurrent_names
-                # We can't check responsibility here, but the note is informational
+        if concurrent_employer:
+            parts.append(
+                "Note: a concurrent employer delay may shield the contractor "
+                "from LD liability (Malmaison)."
             )
-            if employer_concurrent:
-                parts.append(
-                    "Note: Concurrent employer delays may shield contractor from LD liability."
-                )
     else:
         parts.append("Neutral/force majeure delay — EOT may be granted per contract terms.")
 
@@ -712,21 +766,25 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 warnings=event_warnings,
             )
 
-        # Hard date constraints (SNET/SNLT/FNET/FNLT/MSO/MFO) aren't
-        # modelled by the in-memory CPM (see
-        # tests/parity/test_constraint_behavior.py). Warn once up front so
-        # results carrying such
-        # activities aren't mistaken for a P6-identical forensic result.
+        # Hard date constraints the loader turns into startNotBefore floors
+        # (START_FLOOR_CONSTRAINTS) ARE modelled now, so only the rest are
+        # unmodelled (see tests/parity/test_constraint_behavior.py). Warn
+        # once up front so results carrying such activities aren't mistaken
+        # for a P6-identical forensic result.
         HARD_CONSTRAINTS = {"SNET", "SNLT", "FNET", "FNLT", "MSO", "MFO"}
+        UNMODELLED_CONSTRAINTS = HARD_CONSTRAINTS - START_FLOOR_CONSTRAINTS
+        # A constraint type with no date does nothing in P6 either, so it
+        # cannot be a source of divergence — counting it would be noise.
         constrained_count = sum(
             1
             for a in data["activities"]
-            if (a.get("constraintType") or "").upper() in HARD_CONSTRAINTS
+            if (a.get("constraintType") or "").upper() in UNMODELLED_CONSTRAINTS
+            and a.get("constraintDate")
         )
         if constrained_count:
             event_warnings.append(
                 f"{constrained_count} activities have date constraints "
-                "(SNET/MSO/…) that the TIA engine does not model — "
+                "(SNLT/FNET/FNLT/MFO) that the TIA engine does not model — "
                 "results may differ from P6."
             )
 
@@ -735,31 +793,126 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             session, payload.project_id, payload.baseline_id or None
         )
 
-        # If BL-0 exists, overlay baseline dates onto activities for the
-        # "pre-delay" state — this ensures TIA measures impact relative to
-        # the original as-planned schedule, not the current (possibly updated) one.
-        # Those planned dates remain metadata; the overlay never derives a
-        # startNotBefore constraint from them.
+        # If BL-0 exists, overlay the baseline's DURATIONS and wipe actuals
+        # so the pre-delay state is the as-planned schedule rather than the
+        # current, progressed one.
+        #
+        # The overlay deliberately does NOT turn the snapshot's planned
+        # starts into startNotBefore floors, and that is worth explaining
+        # because it looks like an obvious improvement.
+        #
+        # Flooring every activity at its snapshot date pins the EARLY dates
+        # to the snapshot while the backward pass still derives LATE dates
+        # from our own logic and calendars. Total float is then measured
+        # between two different schedules, and the result is incoherent:
+        # on CFSPP_1X660_BTG it manufactured 42 days of float on activities
+        # P6 itself reports at zero float and on its critical path, cutting
+        # a 150-day extension-of-time claim to 108. That is the same defect
+        # TIA_DB_FLOAT_ANCHOR was built to paper over, one layer down.
+        #
+        # It is also the wrong cure for the right complaint. The reason a
+        # logic-derived baseline drifts from the snapshot is that imported
+        # projects carry no calendars (the XER importer does not read the
+        # CALENDAR table), so the engine falls back to Mon–Sat. Given the
+        # correct calendar the engine reproduces P6's project finish to the
+        # day from logic alone, with coherent float and no floors at all.
+        # Fix the calendars, not the dates.
+        #
+        # An auto-created BL-0 is in any case a verbatim copy of the import,
+        # not a separately agreed programme: on BTG its plannedStart equals
+        # the activity's own earlyStart on 527 of 527 rows.
+        #
+        # Progress is wiped on EVERY activity, not only the snapshot's rows:
+        # the whole run has no data date, so an in-progress activity added
+        # after the baseline would otherwise be legacy-pinned at its actual
+        # start with its full duration. Status and percentComplete go with
+        # the actuals so nothing downstream reads an as-planned row as
+        # complete. The constraint floor is recomputed as if the activity
+        # had not started — the loader withholds it from started work, and
+        # once the actual start is gone the SNET/MSO binds again.
         if bl0_map:
             for act in data["activities"]:
                 bl_data = bl0_map.get(act["id"])
                 if bl_data:
                     act["plannedStart"] = bl_data["plannedStart"]
                     act["plannedFinish"] = bl_data["plannedFinish"]
-                    act["earlyStart"] = bl_data["plannedStart"]
-                    act["earlyFinish"] = bl_data["plannedFinish"]
                     act["duration"] = bl_data["duration"]
+                    # Only the legacy TIA_DB_FLOAT_ANCHOR blocks read these.
                     act["totalFloat"] = bl_data["totalFloat"]
                     act["isCritical"] = bl_data["isCritical"]
-                    # Reset actuals so baseline CPM starts clean
-                    act["actualStart"] = None
-                    act["actualFinish"] = None
+                # Reset progress so baseline CPM starts clean
+                act["actualStart"] = None
+                act["actualFinish"] = None
+                act["status"] = "NOT_STARTED"
+                act["percentComplete"] = 0.0
+                act["startNotBefore"] = start_not_before_for_constraint(
+                    act.get("constraintType"), act.get("constraintDate"), None
+                )
+
+        # MSO is honoured, but only as a start FLOOR. Must-Start-On is
+        # really a floor AND a ceiling, and the missing ceiling is the half
+        # with claim consequence: a delay that pushes logic PAST the MSO
+        # date propagates straight through the activity here, where a
+        # mandatory constraint would hold it and surface the pressure as
+        # negative float upstream.
+        # The warning says a floor WAS applied, so only MSOs that actually
+        # became one count: dated, and either not started or wiped back to
+        # as-planned by the overlay. Counted here, after the overlay, from
+        # the final startNotBefore values for exactly that reason.
+        mso_count = sum(
+            1
+            for a in data["activities"]
+            if (a.get("constraintType") or "").upper() == "MSO"
+            and a.get("startNotBefore") is not None
+        )
+        if mso_count:
+            event_warnings.append(
+                f"{mso_count} activities have Must-Start-On constraints; the "
+                "engine applies them as start floors only. An MSO that pulls "
+                "work earlier than its logic allows is not reproduced, and a "
+                "delay pushing work past the MSO date propagates through it "
+                "instead of surfacing as negative float."
+            )
 
         # The baseline overlay has just wiped every actual, so the schedule
         # is as-planned again — feeding it a data date would re-schedule
         # "remaining" work that the overlay says hasn't started. Only a
         # contemporaneous (no-overlay) run gets the progress-gated date.
         tia_data_date = None if bl0_map else data["cpm_data_date"]
+
+        # ── Data quality: an actual recorded AFTER the status date ──
+        # Only this direction is worth a warning. The compute worker stamps
+        # Project.dataDate with `now` after every run, so a derived date
+        # EARLIER than the project date is true of every project a week
+        # after its last progress update and would fire permanently. An
+        # actual recorded AFTER the status date is the genuine signal —
+        # someone typed a stray start/finish the status report doesn't know
+        # about, and it drags the whole remaining schedule with it.
+        #
+        # The 7 days is one reporting cycle: progress is normally recorded
+        # weekly, so an actual up to a week past the stamped status date is
+        # ordinary lag between the site and the update, while anything
+        # beyond it is a date nobody reported. It is a disclosure threshold,
+        # not a correctness one — the schedule is computed from the derived
+        # date either way; this only governs whether we say so.
+        STRAY_ACTUAL_TOLERANCE_DAYS = 7
+        proj_data_date = data["data_date"]
+        cpm_data_date = data["cpm_data_date"]
+        if (
+            data["data_date_source"] == "project"
+            and cpm_data_date
+            and (cpm_data_date - proj_data_date).days > STRAY_ACTUAL_TOLERANCE_DAYS
+        ):
+            drift = (cpm_data_date - proj_data_date).days
+            stray = (
+                f"Recorded actuals imply a data date of "
+                f"{cpm_data_date.isoformat()} — {drift} days after the "
+                f"project data date {proj_data_date.isoformat()}. Check for "
+                f"a stray actual start/finish date."
+            )
+            if not bl0_map:
+                stray += f" The TIA scheduled against {cpm_data_date.isoformat()}."
+            event_warnings.append(stray)
 
         # Step 1: Run baseline CPM (pre-delay state from BL-0)
         baseline_activities = deepcopy(data["activities"])
@@ -805,6 +958,42 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                     )
 
         baseline_finish = baseline_cpm.project_finish
+
+        # The overlay takes the snapshot's durations but re-derives its
+        # DATES from logic (see the overlay comment above for why it must
+        # not floor them). That re-derivation can drift from the snapshot
+        # the user thinks they are measuring against — on an imported
+        # project with no calendars it drifts by months, because the engine
+        # falls back to a six-day week. Reporting a "baseline finish" that
+        # is not the baseline's own finish, silently, is the same class of
+        # misstatement as reporting a data date the engine never used.
+        # Disclose it; the cure is importing the real calendars, not
+        # bending these dates.
+        if bl0_map and baseline_finish is not None:
+            snapshot_finishes = [
+                bl["plannedFinish"]
+                for bl in bl0_map.values()
+                if bl.get("plannedFinish") is not None
+            ]
+            if snapshot_finishes:
+                snapshot_finish = max(snapshot_finishes)
+                if isinstance(snapshot_finish, str):
+                    snapshot_finish = date.fromisoformat(snapshot_finish)
+                if hasattr(snapshot_finish, "date"):
+                    snapshot_finish = snapshot_finish.date()
+                # Calendar days, deliberately: the per-activity calendars
+                # are exactly what is in doubt when this fires, so counting
+                # in them would beg the question.
+                drift = (baseline_finish - snapshot_finish).days
+                if abs(drift) > 7:
+                    event_warnings.append(
+                        f"Baseline finish {baseline_finish.isoformat()} was "
+                        "re-derived from logic and differs from the snapshot's "
+                        f"own finish {snapshot_finish.isoformat()} by {drift} "
+                        "calendar days. Check the project's calendars — an "
+                        "imported schedule with no calendar records is "
+                        "scheduled on a default working week."
+                    )
 
         # Build code lookup
         act_code_map: Dict[str, str] = {
@@ -975,14 +1164,16 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                     )
                 else:
                     current_finish = cpm_finish
-                if impact_days != naive_delta:
-                    # Make the override visible: when the two signals
-                    # disagree the reported EOT is NOT what the CPM
-                    # computed, and the user deserves to know which
-                    # number they're looking at.
+                if cascade_residual != naive_delta:
+                    # Make the disagreement visible: this fires on ANY
+                    # difference between the two signals, whichever is
+                    # larger. When the residual is the bigger one the
+                    # reported EOT is not what the CPM computed; when it is
+                    # the smaller one the CPM delta was reported as-is. The
+                    # message carries which figure was reported either way.
                     event_warnings.append(
                         f"Delay event '{event['name']}': DB-anchored residual "
-                        f"{cascade_residual}d overrode the CPM finish delta "
+                        f"{cascade_residual}d disagrees with the CPM finish delta "
                         f"{naive_delta}d (impact reported as {impact_days}d)."
                     )
             else:
@@ -1018,8 +1209,8 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             # planned outside the delay window.
             moved_count = 0
             for aid in affected_ids:
-                pre_es = pre_cpm.early_start.get(aid)
-                post_es = post_cpm.early_start.get(aid)
+                pre_es = _movable_start(pre_cpm, aid)
+                post_es = _movable_start(post_cpm, aid)
                 if pre_es and post_es and post_es != pre_es:
                     moved_count += 1
             unbound = (
@@ -1075,8 +1266,16 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 )
                 if act_static is None:
                     continue
-                pre_es = pre_cpm.early_start.get(aid)
-                post_es = post_cpm.early_start.get(aid)
+                # For an in-progress row these two dates are the
+                # REMAINING-work start, not the historic actual start: the
+                # actual start never moves, so comparing early starts there
+                # reports every delay as zero movement. They feed moved_days,
+                # pre/post_early_start, the window classification and
+                # pinned_reason below. The Gantt's activity_dates stay on
+                # ES/EF — the historic start is the right bar start, it is
+                # just not the date a delay can push.
+                pre_es = _movable_start(pre_cpm, aid)
+                post_es = _movable_start(post_cpm, aid)
                 pre_tf = pre_cpm.total_float.get(aid, 0)
                 post_tf = post_cpm.total_float.get(aid, 0)
                 # Working-day shift in this activity's own calendar.
@@ -1099,13 +1298,16 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                         f"Cannot be re-scheduled by a future delay."
                     )
                 elif act_static.get("actualStart") and not act_static.get("actualFinish"):
+                    # Defensive only: unreachable from run_tia_postgres today.
+                    # Overlay runs wipe actualStart, and a contemporaneous run always
+                    # has a derived data date whenever any actualStart exists.
                     if tia_data_date is None:
                         pinned = True
                         pinned_reason = (
                             f"In-progress (started {act_static['actualStart']}) "
-                            f"but project has no data date set — legacy CPM "
-                            f"pins it to actualStart. Set Project.dataDate to "
-                            f"reschedule remaining work."
+                            f"and pinned at its actual start — no "
+                            f"progress-derived data date applied, so its "
+                            f"remaining work could not be rescheduled."
                         )
                     # else: in-progress with data_date is re-schedulable for
                     # remaining work — not pinned.
@@ -1140,6 +1342,9 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                     and not act_static.get("actualFinish")
                     and tia_data_date is None
                 ):
+                    # Defensive only: unreachable from run_tia_postgres today.
+                    # Overlay runs wipe actualStart, and a contemporaneous run always
+                    # has a derived data date whenever any actualStart exists.
                     no_impact_reason = "in_progress_pinned"
                 else:
                     # Last branch: NOT_STARTED but didn't move and float
@@ -1226,6 +1431,7 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                 no_impact_buckets=bucket_counts,
                 float_consumed_min=float_consumed_min,
                 float_consumed_max=float_consumed_max,
+                concurrent_employer=concurrent_employer,
             )
 
             delay_impacts.append(DelayImpactResponse(
@@ -1397,8 +1603,8 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             }
             out: list[ActivityShift] = []
             for aid in real_ids:
-                b = baseline_cpm.early_start.get(aid)
-                s = prev_cpm.early_start.get(aid)
+                b = _movable_start(baseline_cpm, aid)
+                s = _movable_start(prev_cpm, aid)
                 if b is None or s is None:
                     continue
                 # Coerce ISO strings to date — early_start should always hold
@@ -1428,7 +1634,10 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
                     out.append(ActivityShift(id=aid, shift_days=shift))
             return out
 
-        data_date_val = data.get("data_date")
+        # Report the data date the ENGINE ran with, not the one the loader
+        # resolved for provenance. `Project.dataDate` is stamped with `now`
+        # by the compute worker after every run, so reporting it told the
+        # user the TIA scheduled against a date it never saw.
         return RunTiaResponse(
             project_id=payload.project_id,
             status="completed",
@@ -1441,8 +1650,12 @@ def run_tia_postgres(payload: RunTiaRequest) -> RunTiaResponse:
             delay_impacts=delay_impacts,
             waterfall_steps=waterfall_steps,
             warnings=event_warnings,
-            data_date=data_date_val.isoformat() if data_date_val else None,
-            data_date_source=data.get("data_date_source"),
+            data_date=tia_data_date.isoformat() if tia_data_date else None,
+            data_date_source=(
+                "baseline_overlay"
+                if bl0_map
+                else ("derived_actuals" if tia_data_date else "none")
+            ),
             baseline_critical_ids=_critical_ids(baseline_cpm),
             impacted_critical_ids=_critical_ids(prev_cpm),
             baseline_activity_dates=_activity_dates(baseline_cpm),

@@ -19,6 +19,12 @@ class ActivityImpact(BaseModel):
     appears to have no impact: the user can immediately tell whether
     each affected activity was pinned (completed / in-progress) or
     simply outside the delay window.
+
+    For an IN_PROGRESS row `pre_early_start` / `post_early_start` are the
+    REMAINING-work start, not the historic actual start: the actual start
+    never moves, so it is the remaining work a delay can push. The Gantt's
+    ActivityDates stay on ES/EF, where the historic start is the correct
+    bar start.
     """
 
     id: str
@@ -141,10 +147,15 @@ class RunTiaResponse(BaseModel):
     # date / non-positive duration) and modelling gaps (hard date
     # constraints the engine ignores). Additive — old clients unaffected.
     warnings: list[str] = []
-    # Provenance of the data date the TIA actually used. "project" =
-    # Project.dataDate was set; "derived_actuals" = derived from actual
-    # start/finish dates; "today" = no signal at all. Lets the UI say
-    # "TIA used data date X — set the Project data date to override".
+    # Provenance of the data date the TIA actually SCHEDULED against — not
+    # the loader's always-populated provenance date. One of:
+    #   - "baseline_overlay"  a baseline was overlaid, so the actuals were
+    #                         wiped and the CPM ran date-less (data_date None)
+    #   - "derived_actuals"   derived from recorded actual start/finish dates
+    #   - "none"              no baseline and no actuals, so no data date
+    # "project" and "today" are no longer emitted: the engine never
+    # schedules against Project.dataDate (the compute worker stamps it with
+    # `now`) nor against today. Lets the UI say "TIA used data date X".
     data_date: str | None = None
     data_date_source: str | None = None
     # Critical-path activity ID sets + per-activity dates for the Gantt.

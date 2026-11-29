@@ -303,7 +303,6 @@ export function GeneratorStudio({
           calendarId: null,
           actualStart: null,
           actualFinish: null,
-          plannedStart: null,
           // Pass set_constraint results through so the live finish
           // preview reflects them (enums match InlineActivitySchema).
           constraintType: a.constraintType ?? null,

@@ -46,7 +46,6 @@ export class CpmService {
         calendar_id: a.calendarId ?? null,
         actual_start: a.actualStart ?? null,
         actual_finish: a.actualFinish ?? null,
-        planned_start: a.plannedStart ?? null,
         constraint_type: a.constraintType ?? null,
         constraint_date: a.constraintDate ?? null,
         status: a.status ?? null,

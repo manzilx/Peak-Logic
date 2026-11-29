@@ -65,6 +65,17 @@ function isoDate(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
+/** Exported name for {@link isoDate}: YYYY-MM-DD from LOCAL y/m/d (never toISOString). */
+export const toLocalIso = isoDate;
+
+/** Local-midnight Date from the first 10 chars (YYYY-MM-DD) of an ISO string. */
+export function parseLocalIso(iso: string): Date {
+  const y = Number(iso.slice(0, 4));
+  const m = Number(iso.slice(5, 7));
+  const day = Number(iso.slice(8, 10));
+  return new Date(y, m - 1, day);
+}
+
 /**
  * Pre-compiled calendar for fast lookups during CPM. Keeps a bitmask set
  * and two Maps (holidays, extra work days) derived from exceptions.
@@ -146,6 +157,23 @@ export function addWorkingDays(
     if (isWorkingDay(cur, cc)) remaining -= 1;
   }
   return cur;
+}
+
+/**
+ * ISO-string wrapper around {@link addWorkingDays}. Only the first 10 chars
+ * (YYYY-MM-DD) of `iso` are used, as a local date.
+ *
+ * "start + n" follows `addWorkingDays`: the start day is NOT counted; the
+ * result is the n-th working day after the start (e.g. Mon + 4 = Fri on a
+ * Mon–Fri calendar). n = 0 snaps forward to the start day or the next
+ * working day; n < 0 steps backwards.
+ */
+export function addWorkingDaysIso(
+  iso: string,
+  n: number,
+  cal: CompiledCalendar = compileCalendar(DEFAULT_CALENDAR)
+): string {
+  return toLocalIso(addWorkingDays(parseLocalIso(iso), n, cal));
 }
 
 /**

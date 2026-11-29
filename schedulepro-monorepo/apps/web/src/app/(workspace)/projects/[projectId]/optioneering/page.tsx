@@ -27,10 +27,10 @@ export default async function OptioneeringPage({ params }: Props) {
   let error: string | null = null;
 
   try {
-    const [projects, actResult, jobs] = await Promise.all([
+    const [projects, actResult, stats] = await Promise.all([
       api.getProjects(),
       api.listActivities(projectId, { pageSize: 500 }),
-      api.listComputeJobs(projectId),
+      api.getActivityStats(projectId),
     ]);
     allProjects = projects.map((p) => ({ id: p.id, name: p.name }));
 
@@ -50,18 +50,7 @@ export default async function OptioneeringPage({ params }: Props) {
       };
     });
 
-    // Get project finish from latest completed CPM job
-    const latestCpm = jobs.find(
-      (j) => {
-        const raw = j as Record<string, unknown>;
-        return (raw.type as string)?.toLowerCase() === "cpm" &&
-               (raw.status as string)?.toLowerCase() === "completed";
-      }
-    );
-    if (latestCpm) {
-      const result = (latestCpm as Record<string, unknown>).result as Record<string, unknown> | null;
-      projectFinish = (result?.projectFinish as string) ?? null;
-    }
+    projectFinish = stats.projectFinish;
   } catch (e) {
     error = e instanceof Error ? e.message : "Failed to load data";
   }

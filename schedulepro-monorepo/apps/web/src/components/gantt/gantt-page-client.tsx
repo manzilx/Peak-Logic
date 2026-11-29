@@ -9,6 +9,10 @@ interface GanttActivity {
   name: string;
   duration: number;
   plannedStart: string | null;
+  earlyStart: string | null;
+  earlyFinish: string | null;
+  actualStart: string | null;
+  actualFinish: string | null;
   status: string;
   isCritical: boolean;
   percentComplete: number;

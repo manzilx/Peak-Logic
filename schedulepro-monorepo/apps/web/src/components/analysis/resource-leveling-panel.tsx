@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Button } from "@schedulepro/ui";
+import { compileCalendar, DEFAULT_CALENDAR, isWorkingDay, parseLocalIso, toLocalIso } from "../../lib/what-if/calendar";
 import { aiLevelingAction, type LevelingRecommendation } from "../../app/(workspace)/projects/[projectId]/resource-leveling/actions";
 
 // ── Types ────────────────────────────────────
@@ -64,9 +65,8 @@ function fmtDate(d: Date | string): string {
   return `${String(dt.getDate()).padStart(2, "0")}-${months[dt.getMonth()]}-${String(dt.getFullYear()).slice(2)}`;
 }
 
-function dateKey(d: Date): string {
-  return d.toISOString().split("T")[0];
-}
+// Panel has no project calendar prop, so demand is counted on the default calendar.
+const DEFAULT_COMPILED_CALENDAR = compileCalendar(DEFAULT_CALENDAR);
 
 // ── Overallocation analysis ──────────────────
 
@@ -82,11 +82,12 @@ function analyzeResourceOverallocations(resources: ResourceWithAssignments[]): O
       if (!a.earlyStart || !a.earlyFinish || a.status === "complete") continue;
       if (a.duration <= 0) continue;
 
-      const start = toDate(a.earlyStart);
-      const end = toDate(a.earlyFinish);
+      const start = parseLocalIso(a.earlyStart);
+      const end = parseLocalIso(a.earlyFinish);
 
       for (let d = new Date(start); d <= end; d = addDays(d, 1)) {
-        const key = dateKey(d);
+        if (!isWorkingDay(d, DEFAULT_COMPILED_CALENDAR)) continue;
+        const key = toLocalIso(d);
         const entry = dailyDemand.get(key) ?? { total: 0, activities: [] };
         entry.total += a.units;
         entry.activities.push({ code: a.activityCode, name: a.activityName, units: a.units });
@@ -529,6 +530,9 @@ export function ResourceLevelingPanel({ projectName, resources }: ResourceLeveli
           <p className="muted" style={{ marginBottom: "0.75rem", fontSize: "0.85rem" }}>
             {overallocations.length} resource{overallocations.length !== 1 ? "s" : ""} exceed capacity based on actual assignment data and schedule dates.
           </p>
+          <p className="muted" style={{ marginBottom: "0.75rem", fontSize: "0.8rem" }}>
+            Demand is counted on a default Mon&ndash;Sat working week; activities on other calendars may differ.
+          </p>
           <div style={{ overflowX: "auto" }}>
             <table className="data-table">
               <thead>
@@ -582,6 +586,10 @@ export function ResourceLevelingPanel({ projectName, resources }: ResourceLeveli
       {/* AI Recommendations Tab */}
       {activeTab === "ai-recommendations" && aiResult && (
         <>
+          <p className="muted" style={{ marginBottom: "1rem", fontSize: "0.8rem" }}>
+            Proposed shifts are AI suggestions, not engine results. The schedule only changes when dates are re-run through the scheduling engine.
+          </p>
+
           {/* Resource severity assessment */}
           <div className="card" style={{ marginBottom: "1rem" }}>
             <h3 style={{ marginBottom: "0.75rem" }}>Resource Severity Assessment</h3>

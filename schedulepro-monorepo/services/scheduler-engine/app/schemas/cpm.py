@@ -27,7 +27,6 @@ class InlineActivity(BaseModel):
     calendar_id: str | None = None
     actual_start: date | None = None
     actual_finish: date | None = None
-    planned_start: date | None = None
     constraint_type: str | None = None
     constraint_date: date | None = None
     status: str | None = None

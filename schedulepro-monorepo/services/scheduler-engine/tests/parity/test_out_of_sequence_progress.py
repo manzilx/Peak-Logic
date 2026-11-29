@@ -132,8 +132,9 @@ def test_legacy_pinned_inprogress_successor_is_skipped():
 
 def test_fully_progressed_successor_with_data_date_is_skipped():
     # S is 100% progressed but not marked COMPLETE, so with a data date it
-    # finishes ON the data date and has no remaining work — immovable, and
-    # its incoming link is dead. P and G are floored to the data date
+    # finished the day BEFORE the data date (01-09) and has no remaining
+    # work — immovable, and its incoming link is dead. P and G are
+    # floored to the data date
     # (D5), so P runs 01-10..01-14 against a project finish of 01-29.
     r = run_inmemory_cpm(
         [
@@ -163,4 +164,4 @@ def test_fully_progressed_successor_with_data_date_is_skipped():
     assert r.total_float["P"] == 15
 
     assert r.total_float["S"] == 0
-    assert r.late_finish["S"] == date(2026, 1, 10)
+    assert r.late_finish["S"] == date(2026, 1, 9)

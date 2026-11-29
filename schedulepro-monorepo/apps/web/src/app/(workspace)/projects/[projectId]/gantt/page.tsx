@@ -16,6 +16,10 @@ export default async function ProjectGanttPage({ params }: GanttPageProps) {
     name: string;
     duration: number;
     plannedStart: string | null;
+    earlyStart: string | null;
+    earlyFinish: string | null;
+    actualStart: string | null;
+    actualFinish: string | null;
     status: string;
     isCritical: boolean;
     percentComplete: number;
@@ -46,8 +50,13 @@ export default async function ProjectGanttPage({ params }: GanttPageProps) {
         code: raw.code as string ?? "",
         name: a.name,
         duration: raw.duration as number ?? 0,
-        // Use earlyStart (from CPM) as fallback when plannedStart is missing
-        plannedStart: (raw.plannedStart as string | null) ?? (raw.earlyStart as string | null) ?? null,
+        // Bars draw the engine's dates (actual ?? early); plannedStart is
+        // imported metadata, only the fallback for never-scheduled rows
+        plannedStart: (raw.plannedStart as string | null) ?? null,
+        earlyStart: (raw.earlyStart as string | null) ?? null,
+        earlyFinish: (raw.earlyFinish as string | null) ?? null,
+        actualStart: (raw.actualStart as string | null) ?? null,
+        actualFinish: (raw.actualFinish as string | null) ?? null,
         status: raw.status as string ?? "not_started",
         isCritical: raw.isCritical as boolean ?? false,
         percentComplete: raw.percentComplete as number ?? 0,

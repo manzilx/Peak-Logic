@@ -9,6 +9,8 @@ import {
 } from "../../lib/what-if/simulator";
 import {
   DEFAULT_CALENDAR,
+  compileCalendar,
+  workingDaysBetween,
   type WorkCalendar,
 } from "../../lib/what-if/calendar";
 
@@ -24,6 +26,8 @@ interface Activity {
   earlyFinish: string | null;
   plannedStart: string | null;
   plannedFinish: string | null;
+  actualStart: string | null;
+  actualFinish: string | null;
   percentComplete: number;
 }
 
@@ -50,7 +54,6 @@ interface WhatIfPanelProps {
   apiBaseUrl: string;
   initialActivities: Activity[];
   initialDependencies: Dependency[];
-  projectFinish: string | null;
   /** Project calendar used for working-day math in the simulator. */
   calendar?: WorkCalendar;
 }
@@ -58,7 +61,6 @@ interface WhatIfPanelProps {
 export function WhatIfPanel({
   initialActivities,
   initialDependencies,
-  projectFinish,
   calendar,
 }: WhatIfPanelProps) {
   const workCalendar: WorkCalendar = calendar ?? DEFAULT_CALENDAR;
@@ -73,7 +75,13 @@ export function WhatIfPanel({
   const [error, setError] = useState<string | null>(null);
 
   const selectedAct = activities.find((a) => a.id === selectedActivity);
-  const baseline = projectFinish ?? "N/A";
+
+  // The simulator pins any started activity to its actual dates and ignores
+  // changes applied to it, so only unstarted work can be offered here.
+  const selectableActivities = useMemo(
+    () => activities.filter((a) => !a.actualStart && a.status !== "complete"),
+    [activities]
+  );
 
   // Convert current activities to SimActivity shape for the simulator.
   const baselineSimActivities: SimActivity[] = useMemo(
@@ -86,10 +94,12 @@ export function WhatIfPanel({
         plannedStart: a.plannedStart ?? a.earlyStart ?? null,
         earlyStart: a.earlyStart,
         earlyFinish: a.earlyFinish,
+        actualStart: a.actualStart ?? null,
+        actualFinish: a.actualFinish ?? null,
         totalFloat: a.totalFloat,
         isCritical: a.isCritical,
         status: a.status,
-        percentComplete: a.percentComplete,
+        percentComplete: a.percentComplete ?? 0,
       })),
     [activities]
   );
@@ -104,6 +114,22 @@ export function WhatIfPanel({
         lagDays: d.lagDays,
       })),
     [dependencies]
+  );
+
+  // No-change run of the same simulator on the same inputs. "Original
+  // Finish" comes from here (not the stored engine result) so original,
+  // new and delta in every scenario row are produced by one model.
+  const baselineSim = useMemo(
+    () =>
+      simulateWhatIf(baselineSimActivities, simDependencies, [], {
+        calendar: workCalendar,
+      }),
+    [baselineSimActivities, simDependencies, workCalendar]
+  );
+  const baselineFinish = baselineSim.projectFinish;
+  const compiledCalendar = useMemo(
+    () => compileCalendar(workCalendar),
+    [workCalendar]
   );
 
   function runScenario() {
@@ -156,6 +182,16 @@ export function WhatIfPanel({
       });
       const criticalPathChanged = addedCount > 0 || removedCount > 0;
 
+      // Signed working-day delta between the two displayed finishes, so a
+      // shortened duration that pulls the finish in is shown as negative
+      // rather than clamped to zero.
+      const originalDate = parseLocalDate(baselineFinish);
+      const newDate = parseLocalDate(sim.projectFinish);
+      const deltaDays =
+        originalDate && newDate
+          ? workingDaysBetween(originalDate, newDate, compiledCalendar)
+          : 0;
+
       const scenario: ScenarioResult = {
         name: `Scenario ${scenarios.length + 1}: ${selectedAct.code} ${
           changeType === "delay"
@@ -168,9 +204,9 @@ export function WhatIfPanel({
             ...changeDesc,
           },
         ],
-        originalFinish: projectFinish ?? "-",
-        newFinish: sim.projectFinish,
-        deltaDays: sim.deltaDays,
+        originalFinish: formatLocalDate(baselineFinish),
+        newFinish: formatLocalDate(sim.projectFinish),
+        deltaDays,
         criticalPathChanged,
         impactedActivities: sim.impactedCount,
       };
@@ -226,16 +262,19 @@ export function WhatIfPanel({
               }}
             >
               <option value="">Select activity...</option>
-              {activities
-                .filter((a) => a.status !== "complete")
-                .map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.code} — {a.name} ({a.duration}d, TF=
-                    {a.totalFloat ?? 0}d
-                    {a.isCritical ? ", CRITICAL" : ""})
-                  </option>
-                ))}
+              {selectableActivities.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.code} — {a.name} ({a.duration}d, engine TF=
+                  {a.totalFloat ?? 0}d
+                  {a.isCritical ? ", CRITICAL" : ""})
+                </option>
+              ))}
             </select>
+            <div style={{ marginTop: 4, fontSize: 12, color: "#64748b" }}>
+              In-progress and completed activities are not available here.
+              Use Delay Analysis, which runs the scheduling engine and
+              reschedules remaining work.
+            </div>
           </div>
 
           {/* Change Type */}
@@ -362,7 +401,7 @@ export function WhatIfPanel({
             >
               <div style={{ fontSize: 12, color: "#64748b" }}>Current</div>
               <div style={{ fontWeight: 600 }}>
-                {selectedAct.code}: {selectedAct.duration}d, TF=
+                {selectedAct.code}: {selectedAct.duration}d, engine TF=
                 {selectedAct.totalFloat ?? 0}d
               </div>
               <div style={{ fontSize: 12 }}>
@@ -392,17 +431,34 @@ export function WhatIfPanel({
         )}
       </div>
 
+      {/* Estimate notice */}
+      <div
+        className="card"
+        style={{
+          marginBottom: "1.5rem",
+          padding: "8px 12px",
+          background: "#f1f5f9",
+          fontSize: 13,
+        }}
+      >
+        This is a quick browser estimate, not the scheduling engine. It
+        ignores progress on in-progress work, the data date and per-activity
+        calendars. Run Delay Analysis for figures you can rely on.
+      </div>
+
       {/* Baseline Info */}
       <div className="row" style={{ gap: "1rem", marginBottom: "1.5rem" }}>
         <div className="card" style={{ flex: 1, textAlign: "center" }}>
-          <div style={{ fontSize: "1.5rem", fontWeight: 700 }}>{baseline}</div>
-          <div className="muted">Current Project Finish</div>
+          <div style={{ fontSize: "1.5rem", fontWeight: 700 }}>
+            {formatLocalDate(baselineFinish)}
+          </div>
+          <div className="muted">Estimated Finish (no changes)</div>
         </div>
         <div className="card" style={{ flex: 1, textAlign: "center" }}>
           <div style={{ fontSize: "1.5rem", fontWeight: 700 }}>
             {activities.filter((a) => a.isCritical).length}
           </div>
-          <div className="muted">Critical Activities</div>
+          <div className="muted">Critical Activities (last engine run)</div>
         </div>
         <div className="card" style={{ flex: 1, textAlign: "center" }}>
           <div style={{ fontSize: "1.5rem", fontWeight: 700 }}>
@@ -458,6 +514,10 @@ export function WhatIfPanel({
                       <span style={{ color: "#dc2626", fontWeight: 700 }}>
                         +{s.deltaDays}d
                       </span>
+                    ) : s.deltaDays < 0 ? (
+                      <span style={{ color: "#16a34a", fontWeight: 700 }}>
+                        {s.deltaDays}d
+                      </span>
                     ) : (
                       <span style={{ color: "#16a34a", fontWeight: 700 }}>
                         0d (absorbed by float)
@@ -486,4 +546,21 @@ export function WhatIfPanel({
 
     </>
   );
+}
+
+/** Parse a YYYY-MM-DD (or longer ISO) string as a local-midnight Date. */
+function parseLocalDate(iso: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  if (!m) return null;
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
+/** Format a date string from its local date parts (never toISOString()). */
+function formatLocalDate(iso: string): string {
+  const d = parseLocalDate(iso);
+  if (!d) return "N/A";
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }

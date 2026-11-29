@@ -29,7 +29,7 @@ export interface TiaEngineResponse {
   impacted_activity_dates?: unknown[];
   activity_shifts?: unknown[];
   data_date?: string | null;
-  data_date_source?: "project" | "derived_actuals" | "today" | null;
+  data_date_source?: "derived_actuals" | "baseline_overlay" | "none" | null;
 }
 
 export async function runTiaAction(input: {
@@ -359,9 +359,9 @@ export async function aiChatAction(input: {
     "You have access to FOUR analysis views for this project and MUST reason across all of them when answering:\n" +
     "  1. DELAY EVENTS   — the raw events logged by the user (type, responsibility, category, dates, affected activities).\n" +
     "  2. TIA RESULTS    — forensic iterative SCL Protocol analysis. Each event is applied one at a time against the then-current schedule, a fresh CPM forward pass runs after each, and per-event impacts are summed. Net EOT = employer + neutral.\n" +
-    "  3. CRITICAL PATH IMPACT — a client-side stacked preview. Every selected delay is applied at once in a SINGLE CPM pass; the reported slip is the net project-finish shift. This is typically SMALLER than the iterative TIA total because parallel critical paths collapse into one at the finish.\n" +
+    "  3. CRITICAL PATH IMPACT — a rough browser-side estimate that may be absent. It stacks the selected delays in the browser and ignores progress on in-progress work, the data date and per-activity calendars. It is NOT authoritative: never cite it as an EOT figure, never quote it in a narrative, and never use it to contradict the engine TIA.\n" +
     "  4. EOT SUMMARY    — derived view of TIA broken down by responsibility (employer / contractor / neutral) with SCL Protocol reasoning.\n\n" +
-    "When the user asks a question, synthesise across all four tabs. If the iterative TIA Net EOT and the stacked Critical Path Impact slip disagree, explicitly explain why (parallel paths, float absorption, working-day rounding) — do not treat one as wrong. When drafting claims, cite the forensic iterative number. When discussing what the project team will actually see in the schedule, cite the stacked slip. Always ground every figure in the data provided below and state the tab each figure came from.";
+    "When the user asks a question, synthesise across the tabs. The backend engine TIA result is the ONLY citable figure for delay, EOT, finish dates and critical path. If no engine TIA result is present in the data below, state that the analysis has not been run and ask the user to run it; do not quote estimates in its place. When drafting claims, cite only the engine TIA figures. Always ground every figure in the data provided below and state the tab each figure came from.";
 
   if (input.context) {
     systemPrompt += "\n\n=== LIVE PROJECT DATA (all four tabs) ===\n" + input.context;

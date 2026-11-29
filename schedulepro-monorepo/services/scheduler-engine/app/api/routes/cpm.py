@@ -8,6 +8,7 @@ from app.schemas.cpm import (
     RunInlineCpmResponse,
 )
 from app.services.inmemory_cpm import run_inmemory_cpm
+from app.services.project_loader import start_not_before_for_constraint
 
 router = APIRouter()
 
@@ -50,9 +51,13 @@ def run_cpm_inline(payload: RunInlineCpmRequest) -> RunInlineCpmResponse:
             "calendarId": a.calendar_id,
             "actualStart": a.actual_start,
             "actualFinish": a.actual_finish,
-            "plannedStart": a.planned_start,
             "constraintType": a.constraint_type,
             "constraintDate": a.constraint_date,
+            # Same translation the loader applies, so the wizard's preview
+            # and the commit-time engine read constraints identically.
+            "startNotBefore": start_not_before_for_constraint(
+                a.constraint_type, a.constraint_date, a.actual_start
+            ),
             "status": a.status,
             "percentComplete": a.percent_complete,
         }

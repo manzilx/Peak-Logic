@@ -302,7 +302,6 @@ export function ActivityEditor({
             calendarId: null,
             actualStart: null,
             actualFinish: null,
-            plannedStart: null,
             constraintType: constraintValid ? (r.constraintType ?? null) : null,
             constraintDate: constraintValid ? (r.constraintDate ?? null) : null,
             status: "not_started",

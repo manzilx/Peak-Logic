@@ -1,0 +1,109 @@
+{
+  "description": "TIA scenario with recorded progress: P100 complete, P200 half-done and in progress, P300 not started. A 10d employer late start hits the in-progress P200. Deliberately carries NO baseline \u2014 a BL-0 overlay wipes the actuals this fixture exists to exercise.",
+  "project": {
+    "id": 5,
+    "name": "TIA In-Progress Project",
+    "start_date": "2026-02-02"
+  },
+  "calendar": {
+    "id": 5,
+    "project_id": 5,
+    "name": "Seven-Day",
+    "work_days": 127,
+    "hours_per_day": 8.0,
+    "is_default": true
+  },
+  "calendar_exceptions": [],
+  "wbs_nodes": [
+    {
+      "id": 50,
+      "project_id": 5,
+      "parent_id": null,
+      "code": "1",
+      "name": "Root",
+      "sort_order": 0
+    }
+  ],
+  "activities": [
+    {
+      "id": 50,
+      "wbs_id": 50,
+      "calendar_id": 5,
+      "activity_code": "P100",
+      "name": "Enabling Works",
+      "duration": 7,
+      "status": "Complete",
+      "actual_start": "2026-02-23",
+      "actual_finish": "2026-03-01"
+    },
+    {
+      "id": 51,
+      "wbs_id": 50,
+      "calendar_id": 5,
+      "activity_code": "P200",
+      "name": "Piling",
+      "duration": 20,
+      "status": "In Progress",
+      "actual_start": "2026-02-10",
+      "percent_complete": 50
+    },
+    {
+      "id": 52,
+      "wbs_id": 50,
+      "calendar_id": 5,
+      "activity_code": "P300",
+      "name": "Pile Caps",
+      "duration": 5,
+      "status": "Not Started"
+    }
+  ],
+  "dependencies": [
+    {
+      "id": 50,
+      "predecessor_id": 51,
+      "successor_id": 52,
+      "dependency_type": "FS",
+      "lag": 0
+    }
+  ],
+  "delay_events": [
+    {
+      "id": 2,
+      "project_id": 5,
+      "name": "Access Restriction",
+      "description": "Employer withheld site access to the piling rig",
+      "delay_type": "late_start",
+      "responsibility": "employer",
+      "category": "access",
+      "start_date": "2026-03-02",
+      "duration_days": 10,
+      "status": "approved",
+      "affected_activity_ids": [
+        51
+      ]
+    }
+  ],
+  "expected": {
+    "_comment": "Derived data date = max(latest actual finish + 1, latest actual start) = max(2026-03-01 + 1, 2026-02-23) = 2026-03-02. P200 is 50% of 20d done, so 10d remain and they run 2026-03-02..2026-03-11; P300 follows to 2026-03-16. The 10d late start pushes P200's REMAINING work to 2026-03-12, so the project finishes 2026-03-26.",
+    "_pre_fix_comment": "Before the movable-start fix the TIA compared P200's pre/post EARLY START, which is the historic actualStart 2026-02-10 in both runs. It never moves, so the late start was measured from 2026-02-10 and floored the remaining work at 2026-02-20 - already behind the data date, hence no effect at all: impact_days 0, moved_days 0, activity_shifts empty, impacted_finish unchanged at 2026-03-16. That defect is what this fixture pins.",
+    "data_date": "2026-03-02",
+    "data_date_source": "derived_actuals",
+    "baseline_finish": "2026-03-16",
+    "tia": {
+      "net_eot": 10,
+      "total_employer_delay": 10,
+      "total_contractor_delay": 0,
+      "total_neutral_delay": 0,
+      "impacted_finish": "2026-03-26",
+      "delay_impacts": [
+        {
+          "delay_event_name": "Access Restriction",
+          "impact_days": 10,
+          "was_critical": true,
+          "eot_entitled": 10,
+          "responsibility": "employer"
+        }
+      ]
+    }
+  }
+}

@@ -2,7 +2,7 @@
 
 import React, { useState, useCallback, useRef, useEffect } from "react";
 import { Button } from "@schedulepro/ui";
-import { getApiClient } from "../../lib/api/client";
+import { parseLocalIso, toLocalIso } from "../../lib/what-if/calendar";
 import { optioneeringChatAction } from "../../app/(workspace)/projects/[projectId]/optioneering/actions";
 
 interface Activity {
@@ -100,16 +100,10 @@ export function OptioneeringPanel({
     setError(null);
 
     try {
-      const api = getApiClient(apiBaseUrl);
-      await api.createComputeJob({
-        projectId,
-        type: "optioneering" as "cpm",
-      });
-
       // Generate analysis based on actual activity data
       const critical = activities.filter((a) => a.isCritical && a.duration > 0);
       const nonCritical = activities.filter((a) => !a.isCritical && a.duration > 0);
-      const baseDate = projectFinish ? new Date(projectFinish) : new Date();
+      const baseDate = projectFinish ? parseLocalIso(projectFinish) : new Date();
 
       // ── Crashable Activities Ranking ──
       const crashableList: CrashableActivity[] = critical
@@ -179,7 +173,7 @@ export function OptioneeringPanel({
           description: `Crash top ${topCrashable.length} critical activities to their minimum durations`,
           activitiesChanged: topCrashable.length,
           totalDurationReduction: totalReduction,
-          projectedFinish: newDate.toISOString().split("T")[0],
+          projectedFinish: toLocalIso(newDate),
           deltaDays: -totalReduction,
           feasibility: "medium",
           costImpact: `+${(topCrashable.reduce((s, c) => s + c.maxCrash * c.costPerDay, 0) / 1000).toFixed(0)}K`,
@@ -211,7 +205,7 @@ export function OptioneeringPanel({
           description: `Resequence ${parallel.length} non-critical activities for parallel execution`,
           activitiesChanged: parallel.length,
           totalDurationReduction: reductionDays,
-          projectedFinish: newDate.toISOString().split("T")[0],
+          projectedFinish: toLocalIso(newDate),
           deltaDays: -reductionDays,
           feasibility: "high",
           costImpact: "Neutral",
@@ -242,7 +236,7 @@ export function OptioneeringPanel({
           description: `Crash 6 critical activities + add overtime + additional resources`,
           activitiesChanged: aggressiveSet.length,
           totalDurationReduction: Math.floor(totalReduction * 0.8),
-          projectedFinish: newDate.toISOString().split("T")[0],
+          projectedFinish: toLocalIso(newDate),
           deltaDays: -Math.floor(totalReduction * 0.8),
           feasibility: "low",
           costImpact: `+${(aggressiveSet.reduce((s, c) => s + c.maxCrash * c.costPerDay * 1.5, 0) / 1000).toFixed(0)}K`,
@@ -413,6 +407,25 @@ export function OptioneeringPanel({
         {error && <p className="error-text" style={{ marginTop: 8 }}>{error}</p>}
       </div>
 
+      {/* Illustrative-results banner */}
+      {isDone && (
+        <div
+          style={{
+            marginBottom: "1rem",
+            padding: "0.75rem 1rem",
+            borderRadius: 8,
+            background: "#fffbeb",
+            border: "1px solid #fde047",
+            fontSize: 13,
+            color: "#92400e",
+            lineHeight: 1.5,
+          }}
+        >
+          <strong>Illustrative heuristic</strong> — not computed by the scheduling engine. Crash limits, costs and
+          projected finishes are rough placeholders, not schedule results.
+        </div>
+      )}
+
       {/* Tab Bar */}
       {isDone && (
         <div
@@ -457,7 +470,7 @@ export function OptioneeringPanel({
               <div style={{ fontSize: "1.5rem", fontWeight: 700 }}>
                 {scenarios[0]?.projectedFinish ?? "-"}
               </div>
-              <div className="muted">Best Scenario Finish</div>
+              <div className="muted">Best Scenario Finish (illustrative)</div>
             </div>
             <div className="card" style={{ flex: 1, textAlign: "center" }}>
               <div style={{ fontSize: "1.5rem", fontWeight: 700, color: "#16a34a" }}>
@@ -536,9 +549,9 @@ export function OptioneeringPanel({
                 <th>Scenario</th>
                 <th>Activities Changed</th>
                 <th>Duration Reduction</th>
-                <th>Projected Finish</th>
+                <th>Projected Finish (illustrative)</th>
                 <th>Delta</th>
-                <th>Cost Impact</th>
+                <th>Cost Impact (illustrative)</th>
                 <th>Feasibility</th>
               </tr>
             </thead>
@@ -629,7 +642,7 @@ export function OptioneeringPanel({
                 <th>Current Duration</th>
                 <th>Min Duration</th>
                 <th>Max Crash</th>
-                <th>Cost/Day</th>
+                <th>Cost/Day (illustrative)</th>
                 <th>Critical Path</th>
                 <th>Priority Score</th>
               </tr>

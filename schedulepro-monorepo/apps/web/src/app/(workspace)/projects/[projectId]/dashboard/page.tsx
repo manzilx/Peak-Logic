@@ -72,7 +72,7 @@ export default async function ProjectDashboardPage({
       api.listBaselines(projectId).catch(() => [] as typeof baselines),
     ]);
 
-    // Fetch stats and compute jobs for all projects in parallel (not nested)
+    // Fetch stats for all projects in parallel (not nested)
     const statsPromises = projects.map(async (p) => {
       const fallback = {
         id: p.id,
@@ -90,19 +90,8 @@ export default async function ProjectDashboardPage({
         projectFinish: null as string | null,
       };
       try {
-        const [stats, jobs] = await Promise.all([
-          api.getActivityStats(p.id),
-          api.listComputeJobs(p.id).catch(() => []),
-        ]);
-        const cpmJob = jobs.find(
-          (j) => j.type === "cpm" && j.status === "completed"
-        );
-        const result = cpmJob?.result as { projectFinish?: string } | null | undefined;
-        return {
-          ...fallback,
-          ...stats,
-          projectFinish: result?.projectFinish ?? null,
-        };
+        const stats = await api.getActivityStats(p.id);
+        return { ...fallback, ...stats };
       } catch {
         return fallback;
       }

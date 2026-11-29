@@ -17,7 +17,6 @@ export const InlineActivitySchema = z.object({
   calendarId: z.string().nullable().optional(),
   actualStart: z.string().regex(ISO_DATE).nullable().optional(),
   actualFinish: z.string().regex(ISO_DATE).nullable().optional(),
-  plannedStart: z.string().regex(ISO_DATE).nullable().optional(),
   constraintType: z
     .enum(["asap", "alap", "snet", "snlt", "fnet", "fnlt", "mso", "mfo"])
     .nullable()

@@ -10,6 +10,7 @@ The algorithm mirrors postgres_cpm_service.py but works on plain dicts.
 
 from __future__ import annotations
 
+import math
 from copy import deepcopy
 from datetime import date
 from typing import Dict, List, Optional, Set, Tuple
@@ -279,6 +280,30 @@ def _pred_limit(
     return cal.floor_working(cal.add_days(lim, -lag, succ_cid), pred_cid)
 
 
+# ── Progress Arithmetic ───────────────────────────────────────────
+
+def _remaining_duration(duration: int, pct_complete: float) -> int:
+    """Working days still to do on a ``pct_complete``-progressed activity.
+
+    ``ceil(duration * (1 - pct_complete))``, expressed as
+    ``duration - floor(done)`` so that a started-but-unfinished activity
+    always keeps at least one day of work. ``int(round(...))`` sent 40% of
+    a one-day activity to zero remaining, which pinned it and killed every
+    link hanging off it.
+
+    Deliberately NOT ``math.ceil(duration * (1 - pct_complete))``:
+    ``10 * (1 - 0.7)`` is ``3.0000000000000004`` in IEEE-754, so the naive
+    ceiling bills a 70%-done ten-day activity for four remaining days.
+    Percentages reach us normalised as ``70 / 100.0``, so that is the
+    ordinary case rather than a corner one — hence the tolerance on the
+    completed half, where the error is small and one-sided.
+    """
+    if duration <= 0 or pct_complete >= 1.0:
+        return 0
+    done = math.floor(duration * pct_complete + 1e-9)
+    return max(1, duration - done)
+
+
 # ── In-Memory CPM Result ──────────────────────────────────────────
 
 class InMemoryCPMResult:
@@ -290,6 +315,15 @@ class InMemoryCPMResult:
         self.total_float: Dict[str, int] = {}
         self.free_float: Dict[str, int] = {}
         self.is_critical: Dict[str, bool] = {}
+        # Where the remaining work of in-progress activities starts, at the
+        # earliest and at the latest. Populated ONLY for IN_PROGRESS
+        # activities scheduled under a ``data_date`` that still have
+        # remaining work (the ``remaining_of`` set): NOT_STARTED, COMPLETE,
+        # fully-progressed, milestone-with-actual-start and legacy-pinned
+        # activities are absent from both. A missing key means "no movable
+        # remaining work", not zero.
+        self.early_remaining_start: Dict[str, date] = {}
+        self.late_remaining_start: Dict[str, date] = {}
         self.project_finish: Optional[date] = None
         self.errors: List[str] = []
 
@@ -314,16 +348,22 @@ def run_inmemory_cpm(
     Scheduling anchors — IMPORTANT:
       ``plannedStart`` is descriptive imported metadata and does not affect
       scheduling. ``startNotBefore`` is the internal Start-Not-Earlier-Than
-      anchor used for an intentional TIA delay. ``constraintType`` /
-      ``constraintDate`` are accepted for payload compatibility but are NOT
-      applied here. Hard constraints
-      (MSO/MFO/SNET/SNLT/FNET/FNLT) are therefore NOT honoured by the
-      Python backend; only the in-browser preview engine
-      (packages/domain/.../cpm.ts) currently implements them. Any future
+      anchor and the ONLY start constraint this engine reads. It carries
+      two things: an intentional TIA delay, and the floor half of a
+      Primavera SNET/MSO, which callers translate before calling us via
+      ``project_loader.start_not_before_for_constraint`` (shared by the
+      persisted CPM run, the TIA and the inline route).
+
+      ``constraintType`` / ``constraintDate`` are accepted on the payload
+      but are never read here — there is exactly one translation point and
+      it sits outside this engine. So SNLT/FNET/FNLT/MFO, and MSO's
+      "not later than" half, are NOT honoured by the Python backend at
+      all; only the in-browser preview engine
+      (packages/domain/.../cpm.ts) implements the full set. Any future
       backend constraint support must land in BOTH CPM engines together
       to keep TIA, the inline preview and the committed schedule in
       agreement. See tests/parity/test_constraint_behavior.py, which pins
-      this behaviour so the gap can't be closed by accident.
+      this split so it can't drift by accident.
 
     Each dependency dict must have keys:
       predecessorId, successorId, type (FS/SS/FF/SF), lagDays
@@ -352,7 +392,17 @@ def run_inmemory_cpm(
       which is what predecessors are held back by. SS/SF links out of it
       are ignored in both the backward pass and free float. An activity
       that is fully progressed (no remaining duration) is pinned outright
-      with zero total AND free float, exactly like a COMPLETE one.
+      with zero total AND free float, exactly like a COMPLETE one. The data
+      date is start-of-day, so such an activity finished on the last
+      working day strictly BEFORE ``data_date`` in its own calendar (never
+      earlier than ``actualStart``), not on the data date itself.
+      Remaining duration is ``ceil(duration * (1 - percentComplete))`` and
+      never falls below 1 for a started, unfinished activity — a 60%-done
+      one-day activity still has a day left in it. A zero-duration activity
+      with an actual start is a milestone that has already happened: it is
+      pinned at ``actualStart`` with no remaining work at all. Remaining
+      work never starts before ``actualStart`` either, so an actual start
+      recorded after the data date can't yield ``EF < ES``.
 
       D7 — out-of-sequence logic. The backward pass may only use a link
       whose SUCCESSOR actually derived its early dates from its
@@ -456,13 +506,29 @@ def run_inmemory_cpm(
             if pct_f > 1.0:
                 pct_f = pct_f / 100.0
             pct_f = max(0.0, min(1.0, pct_f))
-            remaining = int(round((dur or 0) * (1.0 - pct_f)))
+
+            if dur == 0:
+                # A milestone with an actual start happened on that date and
+                # has no remaining work to reschedule (D6). Checked before
+                # the remaining duration so it can never be dragged onto the
+                # data date.
+                ef[act_id] = actual_start
+                pinned.add(act_id)
+                continue
+
+            remaining = _remaining_duration(dur, pct_f)
 
             if remaining <= 0:
-                # Fully progressed but not marked complete — finish on data_date.
-                # There is no work left to move, so this is as immovable as a
-                # COMPLETE activity (D6).
-                ef[act_id] = data_date
+                # Fully progressed but not marked complete. The data date is
+                # start-of-day — remaining work elsewhere starts ON it — so
+                # work that is all done finished by the last working day
+                # strictly before it, in this activity's calendar. There is
+                # no work left to move, so this is as immovable as a
+                # COMPLETE activity (D6). An actual start on or after the
+                # status date (it defined the data date, or is bad data)
+                # leaves no earlier day to finish on, and EF < ES is never a
+                # legal answer, so the later of the two wins.
+                ef[act_id] = max(cal.add_days(data_date, -1, cid), actual_start)
                 pinned.add(act_id)
                 continue
 
@@ -471,7 +537,10 @@ def run_inmemory_cpm(
             # earlier than X" — i.e. treat them like a SNET for the remaining
             # portion.
             logic_driven.add(act_id)
-            remain_start_constraints: List[date] = [data_date]
+            # Remaining work starts at the data date at the earliest — and
+            # never before the actual start, which a bad-data actualStart
+            # after the status date would otherwise force it to.
+            remain_start_constraints: List[date] = [max(data_date, actual_start)]
 
             for pred_id, _, data_edge in G.in_edges(act_id, data=True):
                 dep = data_edge["dep"]
@@ -753,5 +822,7 @@ def run_inmemory_cpm(
     result.early_finish = ef
     result.late_start = ls
     result.late_finish = lf
+    result.early_remaining_start = early_remaining_start
+    result.late_remaining_start = late_remaining_start
 
     return result

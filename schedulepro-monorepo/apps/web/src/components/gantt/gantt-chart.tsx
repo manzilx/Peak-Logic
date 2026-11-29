@@ -11,7 +11,12 @@ interface GanttActivity {
   code: string;
   name: string;
   duration: number;
+  /** Imported metadata; only used as a fallback for never-scheduled rows. */
   plannedStart: string | null;
+  earlyStart: string | null;
+  earlyFinish: string | null;
+  actualStart: string | null;
+  actualFinish: string | null;
   status: string;
   isCritical: boolean;
   percentComplete: number;
@@ -59,8 +64,9 @@ const MAX_CANVAS_DIM = 16384;
 /*  Helpers                                                            */
 /* ------------------------------------------------------------------ */
 
+// Parse the YYYY-MM-DD part as a LOCAL date so no end shifts by time zone.
 function toDate(s: string): Date {
-  return new Date(s + "T00:00:00");
+  return new Date(s.slice(0, 10) + "T00:00:00");
 }
 
 function daysBetween(a: Date, b: Date): number {
@@ -71,6 +77,40 @@ function addDays(d: Date, n: number): Date {
   const r = new Date(d);
   r.setDate(r.getDate() + n);
   return r;
+}
+
+interface BarSpan {
+  start: Date;
+  /** Exclusive end: the day AFTER the inclusive finish date. */
+  endExclusive: Date;
+  /** False when the engine never scheduled the row (plannedStart fallback). */
+  scheduled: boolean;
+}
+
+/**
+ * The bar draws what the engine computed: actual ?? early on both ends,
+ * finish inclusive. Only never-scheduled rows (no earlyStart) fall back to
+ * plannedStart + duration calendar days. Returns null when there is no date.
+ */
+function barSpan(a: GanttActivity): BarSpan | null {
+  if (a.earlyStart) {
+    const start = toDate(a.actualStart ?? a.earlyStart);
+    const finishStr = a.actualFinish ?? a.earlyFinish;
+    const finish = finishStr ? toDate(finishStr) : start;
+    const endExclusive = addDays(finish < start ? start : finish, 1);
+    return { start, endExclusive, scheduled: true };
+  }
+  if (a.plannedStart) {
+    const start = toDate(a.plannedStart);
+    return { start, endExclusive: addDays(start, Math.max(a.duration, 1)), scheduled: false };
+  }
+  return null;
+}
+
+function formatDay(d: Date): string {
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${m}-${day}`;
 }
 
 function formatMonth(d: Date): string {
@@ -119,12 +159,19 @@ export function GanttChart({
     activity: GanttActivity;
   } | null>(null);
 
-  // Sort activities by planned start
-  const sorted = [...activities]
-    .filter((a) => a.plannedStart)
+  // Bar spans (the single source for sort, timeline, bars, arrows, hover)
+  const spans = new Map<string, BarSpan>();
+  activities.forEach((a) => {
+    const span = barSpan(a);
+    if (span) spans.set(a.id, span);
+  });
+
+  // Sort activities by bar start
+  const sorted = activities
+    .filter((a) => spans.has(a.id))
     .sort(
       (a, b) =>
-        toDate(a.plannedStart!).getTime() - toDate(b.plannedStart!).getTime()
+        spans.get(a.id)!.start.getTime() - spans.get(b.id)!.start.getTime()
     );
 
   const isEmpty = sorted.length === 0;
@@ -145,11 +192,11 @@ export function GanttChart({
   // When baseline is present, ensure timeline spans BOTH sets so slipped
   // bars remain visible.
   const defaultDate = new Date();
-  let projectStart = isEmpty ? defaultDate : toDate(sorted[0].plannedStart!);
+  let projectStart = isEmpty ? defaultDate : spans.get(sorted[0].id)!.start;
   let projectEnd = isEmpty
     ? addDays(defaultDate, 30)
     : sorted.reduce((latest, a) => {
-        const end = addDays(toDate(a.plannedStart!), Math.max(a.duration, 1));
+        const end = spans.get(a.id)!.endExclusive;
         return end > latest ? end : latest;
       }, projectStart);
 
@@ -423,8 +470,13 @@ export function GanttChart({
         i * ROW_HEIGHT +
         BAR_Y_OFFSET +
         (hasBaseline ? 4 : 0);
-      const startDay = daysBetween(timelineStart, toDate(activity.plannedStart!));
+      const span = spans.get(activity.id)!;
+      const startDay = daysBetween(timelineStart, span.start);
       const x = LABEL_WIDTH + startDay * DAY_WIDTH;
+      // Never-scheduled rows (plannedStart fallback) draw muted and dashed
+      const rowAlpha = span.scheduled ? 1 : 0.5;
+      ctx.globalAlpha = rowAlpha;
+      if (!span.scheduled) ctx.setLineDash([4, 3]);
 
       if (activity.duration === 0) {
         // Milestone diamond
@@ -439,7 +491,10 @@ export function GanttChart({
         ctx.closePath();
         ctx.fill();
       } else {
-        const barWidth = Math.max(activity.duration * DAY_WIDTH, 4);
+        const barWidth = Math.max(
+          daysBetween(span.start, span.endExclusive) * DAY_WIDTH,
+          4
+        );
 
         // Bar background
         ctx.fillStyle = statusBg(activity.status, activity.isCritical);
@@ -456,7 +511,7 @@ export function GanttChart({
         if (activity.percentComplete > 0) {
           const progressWidth = barWidth * (activity.percentComplete / 100);
           ctx.fillStyle = statusColor(activity.status, activity.isCritical);
-          ctx.globalAlpha = 0.3;
+          ctx.globalAlpha = 0.3 * rowAlpha;
           roundRect(
             ctx,
             x,
@@ -466,7 +521,7 @@ export function GanttChart({
             4
           );
           ctx.fill();
-          ctx.globalAlpha = 1;
+          ctx.globalAlpha = rowAlpha;
         }
 
         // Percentage text (if bar is wide enough)
@@ -476,12 +531,24 @@ export function GanttChart({
           ctx.fillText(`${activity.percentComplete}%`, x + 3, y + BAR_HEIGHT / 2 + 3);
         }
       }
+      ctx.globalAlpha = 1;
+      ctx.setLineDash([]);
     });
 
     // ── Dependency arrows ──
     ctx.strokeStyle = "#94a3b8";
     ctx.lineWidth = 1;
     ctx.fillStyle = "#94a3b8";
+
+    // Anchor on the drawn bar: start edge, and the right edge of the
+    // inclusive finish day (a milestone diamond sits at its start)
+    const startX = (a: GanttActivity) =>
+      LABEL_WIDTH + daysBetween(timelineStart, spans.get(a.id)!.start) * DAY_WIDTH;
+    const endX = (a: GanttActivity) =>
+      a.duration === 0
+        ? startX(a)
+        : LABEL_WIDTH +
+          daysBetween(timelineStart, spans.get(a.id)!.endExclusive) * DAY_WIDTH;
 
     dependencies.forEach((dep) => {
       const predIdx = activityIndex.get(dep.predecessorId);
@@ -490,46 +557,25 @@ export function GanttChart({
 
       const pred = sorted[predIdx];
       const succ = sorted[succIdx];
-      if (!pred.plannedStart || !succ.plannedStart) return;
-
-      const predStartDay = daysBetween(timelineStart, toDate(pred.plannedStart));
-      const succStartDay = daysBetween(timelineStart, toDate(succ.plannedStart));
-
+      const fromY = HEADER_HEIGHT + predIdx * ROW_HEIGHT + ROW_HEIGHT / 2;
+      const toY = HEADER_HEIGHT + succIdx * ROW_HEIGHT + ROW_HEIGHT / 2;
       let fromX: number;
-      let fromY: number;
       let toX: number;
-      let toY: number;
 
       // For FS (most common): end of predecessor → start of successor
       if (dep.type === "fs") {
-        fromX =
-          LABEL_WIDTH +
-          (predStartDay + Math.max(pred.duration, 1)) * DAY_WIDTH;
-        fromY = HEADER_HEIGHT + predIdx * ROW_HEIGHT + ROW_HEIGHT / 2;
-        toX = LABEL_WIDTH + succStartDay * DAY_WIDTH;
-        toY = HEADER_HEIGHT + succIdx * ROW_HEIGHT + ROW_HEIGHT / 2;
+        fromX = endX(pred);
+        toX = startX(succ);
       } else if (dep.type === "ss") {
-        fromX = LABEL_WIDTH + predStartDay * DAY_WIDTH;
-        fromY = HEADER_HEIGHT + predIdx * ROW_HEIGHT + ROW_HEIGHT / 2;
-        toX = LABEL_WIDTH + succStartDay * DAY_WIDTH;
-        toY = HEADER_HEIGHT + succIdx * ROW_HEIGHT + ROW_HEIGHT / 2;
+        fromX = startX(pred);
+        toX = startX(succ);
       } else if (dep.type === "ff") {
-        fromX =
-          LABEL_WIDTH +
-          (predStartDay + Math.max(pred.duration, 1)) * DAY_WIDTH;
-        fromY = HEADER_HEIGHT + predIdx * ROW_HEIGHT + ROW_HEIGHT / 2;
-        toX =
-          LABEL_WIDTH +
-          (succStartDay + Math.max(succ.duration, 1)) * DAY_WIDTH;
-        toY = HEADER_HEIGHT + succIdx * ROW_HEIGHT + ROW_HEIGHT / 2;
+        fromX = endX(pred);
+        toX = endX(succ);
       } else {
         // SF
-        fromX = LABEL_WIDTH + predStartDay * DAY_WIDTH;
-        fromY = HEADER_HEIGHT + predIdx * ROW_HEIGHT + ROW_HEIGHT / 2;
-        toX =
-          LABEL_WIDTH +
-          (succStartDay + Math.max(succ.duration, 1)) * DAY_WIDTH;
-        toY = HEADER_HEIGHT + succIdx * ROW_HEIGHT + ROW_HEIGHT / 2;
+        fromX = startX(pred);
+        toX = endX(succ);
       }
 
       // Draw L-shaped connector
@@ -550,7 +596,7 @@ export function GanttChart({
       ctx.closePath();
       ctx.fill();
     });
-  }, [sorted, dependencies, totalWidth, totalHeight, isEmpty, hasBaseline, baselineMap]);
+  }, [sorted, spans, dependencies, totalWidth, totalHeight, isEmpty, hasBaseline, baselineMap]);
 
   // Empty state — rendered after all hooks to satisfy Rules of Hooks
   if (isEmpty) {
@@ -573,11 +619,14 @@ export function GanttChart({
     // Check if hovering over a bar
     for (let i = 0; i < sorted.length; i++) {
       const activity = sorted[i];
-      if (!activity.plannedStart) continue;
-      const startDay = daysBetween(timelineStart, toDate(activity.plannedStart));
+      const span = spans.get(activity.id)!;
+      const startDay = daysBetween(timelineStart, span.start);
       const x = LABEL_WIDTH + startDay * DAY_WIDTH;
       const y = HEADER_HEIGHT + i * ROW_HEIGHT + BAR_Y_OFFSET;
-      const barWidth = Math.max(activity.duration * DAY_WIDTH, 8);
+      const barWidth = Math.max(
+        daysBetween(span.start, span.endExclusive) * DAY_WIDTH,
+        8
+      );
 
       if (mx >= x && mx <= x + barWidth && my >= y && my <= y + BAR_HEIGHT) {
         setTooltip({ x: e.clientX, y: e.clientY, activity });
@@ -586,6 +635,8 @@ export function GanttChart({
     }
     setTooltip(null);
   }
+
+  const tipSpan = tooltip ? spans.get(tooltip.activity.id) : undefined;
 
   return (
     <div
@@ -606,7 +657,7 @@ export function GanttChart({
       />
 
       {/* Tooltip */}
-      {tooltip && (
+      {tooltip && tipSpan && (
         <div
           style={{
             position: "fixed",
@@ -628,10 +679,16 @@ export function GanttChart({
             {tooltip.activity.code} — {tooltip.activity.name}
           </div>
           <div style={{ color: "#94a3b8", marginTop: 2 }}>
-            Start: {tooltip.activity.plannedStart} &middot; Duration:{" "}
+            Start: {formatDay(tipSpan.start)} &middot; Finish:{" "}
+            {formatDay(addDays(tipSpan.endExclusive, -1))} &middot; Duration:{" "}
             {tooltip.activity.duration}d &middot;{" "}
             {tooltip.activity.percentComplete}% complete
           </div>
+          {!tipSpan.scheduled && (
+            <div style={{ color: "#f59e0b", marginTop: 2, fontWeight: 700 }}>
+              Unscheduled: planned start shown, run CPM to compute dates
+            </div>
+          )}
         </div>
       )}
 
