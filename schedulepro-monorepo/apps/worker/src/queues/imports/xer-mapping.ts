@@ -80,7 +80,7 @@ const DEFAULT_LAG_CALENDAR = "rcal_Predecessor";
 const legacyDurationDays = (hours: number): number => Math.round(hours / 8.5);
 
 export function parseXerTables(text: string): XerTables {
-  const lines = text.replace(/^﻿/, "").split(/\r?\n/);
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
 
   // XER format: %T <tablename>, %F <fields...>, %R <values...>
   const tables: XerTables = {};

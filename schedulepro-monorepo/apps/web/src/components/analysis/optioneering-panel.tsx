@@ -60,15 +60,11 @@ interface ChangeEntry {
 }
 
 interface OptioneeringPanelProps {
-  projectId: string;
-  apiBaseUrl: string;
   initialActivities: Activity[];
   projectFinish: string | null;
 }
 
 export function OptioneeringPanel({
-  projectId,
-  apiBaseUrl,
   initialActivities,
   projectFinish,
 }: OptioneeringPanelProps) {

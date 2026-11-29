@@ -1,4 +1,4 @@
-import { getApiClient, getBrowserApiBaseUrl } from "../../../../../lib/api/client";
+import { getApiClient } from "../../../../../lib/api/client";
 import { OptioneeringPanel } from "../../../../../components/analysis/optioneering-panel";
 import { ProjectSwitcher } from "../../../../../components/layout/project-switcher";
 
@@ -69,8 +69,6 @@ export default async function OptioneeringPage({ params }: Props) {
         </div>
       ) : (
         <OptioneeringPanel
-          projectId={projectId}
-          apiBaseUrl={getBrowserApiBaseUrl()}
           initialActivities={activities}
           projectFinish={projectFinish}
         />
